@@ -1,8 +1,8 @@
 # Arbiter
 
-[![Watch the Arbiter walkthrough on YouTube](https://img.youtube.com/vi/cwhCaseSk-8/maxresdefault.jpg)](https://youtu.be/cwhCaseSk-8)
+[![Watch the Arbiter walkthrough on YouTube](https://img.youtube.com/vi/ZDBqtw9IRuM/sddefault.jpg)](https://youtu.be/ZDBqtw9IRuM)
 
-*Click to watch the 2-minute walkthrough on YouTube.*
+*Click to watch the 1-minute walkthrough on YouTube.*
 
 I got tired of playing Path of Exile 2 with twenty trade tabs, a mod site, a regex generator, and a rough guess of whether my farming strat was even making money. So I built Arbiter.
 
