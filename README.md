@@ -1,5 +1,9 @@
 # Arbiter
 
+[![Watch the Arbiter walkthrough on YouTube](https://img.youtube.com/vi/cwhCaseSk-8/maxresdefault.jpg)](https://youtu.be/cwhCaseSk-8)
+
+*Click to watch the 2-minute walkthrough on YouTube.*
+
 I got tired of playing Path of Exile 2 with twenty trade tabs, a mod site, a regex generator, and a rough guess of whether my farming strat was even making money. So I built Arbiter.
 
 Arbiter puts the PoE 2 economy in one local desktop app, all running off the same live exchange rates. You can organize real trade searches into folders, snipe live pings from one hotkey, and reprice listings into whichever currency is actually cheapest. It tracks your stash, Ange merchant shop listings, and farming div/hr, finds Currency Exchange arbitrage after gold fees, and ranks which currencies hold value against league inflation. When you're rolling maps or gear, it handles waystone regexes and crafting mod odds with live essence prices too.
