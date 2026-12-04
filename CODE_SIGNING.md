@@ -6,23 +6,23 @@ This document describes how official Arbiter desktop releases are built, verifie
 
 Arbiter will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. Stable desktop builds run locally on the user's machine and send zero telemetry. See [`SECURITY.md`](SECURITY.md) for the complete list of external game/economy APIs and GitHub update hosts contacted during normal operation.
 
-## Signing status and provider
+## Signing status
 
-- **Windows (x64):** Official Windows installers (`Arbiter-Setup-<version>.exe` and `Arbiter-<version>-win.zip`) are built from public tagged commits in GitHub Actions ([`.github/workflows/release-desktop-win.yml`](.github/workflows/release-desktop-win.yml)). We are applying for free open-source code signing through **SignPath.io** with a certificate issued by the **SignPath Foundation**. Until SignPath signing is active, Windows builds are unsigned and attested with GitHub Artifact Attestations (`actions/attest-build-provenance`) plus published SHA-256 checksums and VirusTotal scan links on every release.
-- **macOS (Apple Silicon `arm64`):** Builds are packaged locally from the same tagged commit and are currently ad-hoc signed (not Apple-notarized).
+- **Windows (x64):** Official Windows installers (`Arbiter-Setup-<version>.exe` and portable `Arbiter-<version>-win.zip`) are built publicly from tagged commits in GitHub Actions ([`.github/workflows/release-desktop-win.yml`](.github/workflows/release-desktop-win.yml)). **Windows builds are currently unsigned** (we applied for free open-source signing, which was not approved), so Windows SmartScreen will show an "Unknown publisher" warning on first run (**More info -> Run anyway**). Every release publishes SHA-256 checksums for its assets, and releases built after `desktop-v0.3.18` include GitHub Artifact Attestations (`actions/attest-build-provenance`).
+- **macOS (Apple Silicon `arm64`):** Builds are packaged from the same tagged commit and are currently ad-hoc signed (not Apple-notarized). On first run, open **System Settings -> Privacy & Security -> Open Anyway** (or run `xattr -cr /Applications/Arbiter.app` if macOS blocks the unnotarized app).
 
 ## Roles and access control
 
-- **Maintainer, author, and approver:** `Shazambom` (repository owner).
-- Multi-factor authentication (MFA) is required on GitHub and SignPath accounts with release or signing access.
+- **Maintainer and release publisher:** `Shazambom` (repository owner).
+- Multi-factor authentication (MFA) is required on the GitHub account with release access.
 - Every GitHub Actions workflow pins third-party actions to full commit SHAs and runs with least-privilege permissions.
 
 ## Build and release process
 
 1. All releases are built from public commits in `https://github.com/Shazambom/shazam-poe2-dashboard` after passing the automated test, lint, and market regression gates (`ops/run-tests.sh`).
-2. Windows binaries are compiled and packaged exclusively inside GitHub Actions from the exact commit SHA targeted by the release.
-3. Once SignPath Foundation signing is active, CI submits release artifacts to SignPath and requires explicit manual approval from the maintainer before signed binaries are published to GitHub Releases.
-4. Release assets are verified for integrity (`desktop/scripts/release-assets.mjs`) before the draft GitHub Release is published as Latest.
+2. Windows binaries are compiled and packaged publicly inside GitHub Actions from the exact commit SHA targeted by the release.
+3. Release assets are verified for integrity (`desktop/scripts/release-assets.mjs`) before the GitHub Release is published as Latest.
+4. Anyone who prefers not to run an unsigned binary can inspect the MIT source code and build Arbiter locally (see [`docs/self-hosted-dev-quickstart.md`](docs/self-hosted-dev-quickstart.md)).
 
 ## Third-party code
 

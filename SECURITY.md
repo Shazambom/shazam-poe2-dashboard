@@ -42,13 +42,13 @@ A stable Arbiter install only talks to these external hosts:
 
 ## Build provenance and code signing
 
-- Windows installers are built publicly in GitHub Actions ([`.github/workflows/release-desktop-win.yml`](.github/workflows/release-desktop-win.yml)) with every action pinned to a commit SHA and build provenance attested via `actions/attest-build-provenance`. You can verify a downloaded installer with:
+- Desktop releases are currently unsigned. Windows installers are built publicly in GitHub Actions ([`.github/workflows/release-desktop-win.yml`](.github/workflows/release-desktop-win.yml)) with every action pinned to a commit SHA, SHA-256 digests published on each GitHub Release, and GitHub Artifact Attestations (`actions/attest-build-provenance`) enabled for releases built after `desktop-v0.3.18`:
 
   ```sh
   gh attestation verify Arbiter-Setup-<version>.exe -R Shazambom/shazam-poe2-dashboard
   ```
 
-- See [`CODE_SIGNING.md`](CODE_SIGNING.md) for our Code Signing Policy and current signing status.
+- See [`CODE_SIGNING.md`](CODE_SIGNING.md) for current signing status and first-run OS warning steps.
 
 ## Reporting a vulnerability
 
