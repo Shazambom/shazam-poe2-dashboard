@@ -1,11 +1,14 @@
 # The differences the next release intends, checked by ops/regression-diff.py inside
 # desktop/publish-github.sh. It is valid for ONE version, and every line must still match a reported
 # difference. Anything not listed blocks the release. Whole-line comments only.
-version: 0.3.18
-# Arbitrage route-only 6h flow cap, 24h stability/recency guard, unified cap sizing, and commit-trimming
+version: 0.3.19-beta.1
+# Hold confidence switched from absolute 30M floor to scale-free relative liquidity (ranking, hold scores, and returns unchanged)
+hold     *: scores/returns changed (top5 *)
+# Arbitrage 6h recent window off-by-one fix, trimmed 24h range preserving 2h step re-pricings, and skipping blocked edges during search (6c85bcb)
 loops    exchange-only loop changed: *
-loops    recipe loop gone: *
-# Arbitrage pool changes from cap sizing, scale-invariant velocity, cycle rotation dedup, flow guard, and AS-Hill margin scaling
+loops    recipe loop: *
 pool     joined: *
+pool     joined (recipe): *
 pool     left: *
 pool     margin changed: *
+pool     score/rank shifts only (margins unchanged): *

@@ -1,7 +1,7 @@
 {
   "name": "poe2-dashboard-desktop",
   "productName": "Arbiter",
-  "version": "0.3.18",
+  "version": "0.3.19-beta.1",
   "description": "Exchange-loop dashboard for Path of Exile 2 — desktop app",
   "main": "src/main.js",
   "author": "Shazambom",
@@ -34,8 +34,12 @@
     "ws": "^8.23.0"
   },
   "overrides": {
-    "minimatch@^9.0.0": "^11.0.1",
-    "minimatch@^10.0.0": "^11.0.1"
+    "minimatch@^9.0.0": "^11.0.10",
+    "minimatch@^10.0.0": "^11.0.10",
+    "@electron/asar": "^4.3.4",
+    "glob": "^14.0.8",
+    "rimraf": "^6.1.4",
+    "tar": "^8.1.4"
   },
   "build": {
     "appId": "com.shazambom.poe2dashboard",
