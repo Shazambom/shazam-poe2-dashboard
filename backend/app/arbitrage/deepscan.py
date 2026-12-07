@@ -56,14 +56,21 @@ def _load():
 
 
 def deep_loops(
-    g: Graph, ref_value: dict[str, float], max_loops: int = MAX_LOOPS
+    g: Graph,
+    ref_value: dict[str, float],
+    max_loops: int = MAX_LOOPS,
+    blocked: set[tuple[str, str]] | None = None,
 ) -> list[list[Edge]]:
     """Up to `max_loops` distinct profitable loops (by top-of-book rate), each a closed chain of
     the graph's own Edges: loop[i].dst == loop[i+1].src, and the last hops back to the first."""
     loaded = _load()
     # Markets only (a recipe's pair reads the market it took the slot from): recipes never crowd a market
     # loop out of the MAX_LOOPS runs. Recipe loops come from the DFS (routes._iter_candidates).
-    edges = [e for _k, e in g.market_edges() if e.rate > 0]
+    edges = [
+        e
+        for k, e in g.market_edges()
+        if e.rate > 0 and (not blocked or k not in blocked)
+    ]
     if loaded is None:
         _report("numpy=missing (scan skipped)")
         return []

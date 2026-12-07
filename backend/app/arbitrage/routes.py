@@ -509,14 +509,24 @@ def _search_setup(filters: dict | None, start_currencies: list[str] | None):
     return g, s, f, ref_value, capital, starts, notional
 
 
-def cycles_shortest_first(g: Graph, starts: list[str], max_steps: int, cap: int):
+def cycles_shortest_first(
+    g: Graph,
+    starts: list[str],
+    max_steps: int,
+    cap: int,
+    blocked: set[tuple[str, str]] | None = None,
+):
     """Up to `cap` simple cycles from `starts`: every 2-hop loop, then every 3-hop, … , the held currencies taking
     turns within a length. So the cap only ever cuts the longest loops, and fairly: depth-first from the first held
     currency let its 4–5-hop loops fill the whole cap, and raising max_steps SHRANK the list (QA, 2026-10-05)."""
     n = 0
     for length in range(2, max_steps + 1):
         gens = [
-            (c for c in g.iter_cycles(start, length) if len(c) == length)
+            (
+                c
+                for c in g.iter_cycles(start, length, blocked=blocked)
+                if len(c) == length
+            )
             for start in starts
         ]
         while gens:
@@ -531,16 +541,22 @@ def cycles_shortest_first(g: Graph, starts: list[str], max_steps: int, cap: int)
                     return
 
 
-def search_cycles(g: Graph, starts: list[str], max_steps: int, cap: int):
+def search_cycles(
+    g: Graph,
+    starts: list[str],
+    max_steps: int,
+    cap: int,
+    blocked: set[tuple[str, str]] | None = None,
+):
     """The cycles the loop search simulates. Under the cap (every preset: 3 steps) the original order, each held
     currency depth-first in turn, kept exactly, since the composite score ranks ties by it. Only a search the cap
     would cut (4–5 steps) switches to shortest-first, so the cap drops the longest loops, never the shorter ones."""
     original = []
     for start in starts:
-        for cyc in g.iter_cycles(start, max_steps):
+        for cyc in g.iter_cycles(start, max_steps, blocked=blocked):
             original.append(cyc)
             if len(original) > cap:
-                return cycles_shortest_first(g, starts, max_steps, cap)
+                return cycles_shortest_first(g, starts, max_steps, cap, blocked=blocked)
     return iter(original)
 
 
@@ -666,7 +682,9 @@ def _iter_candidates(
         )
 
     seen: set[str] = set()
-    for cyc in search_cycles(g, starts, s["max_steps"], MAX_CANDIDATES):
+    for cyc in search_cycles(
+        g, starts, s["max_steps"], MAX_CANDIDATES, blocked=blocked or None
+    ):
         seen.add(_edge_list_id(cyc))
         r = size(cyc)
         if r is not None:
@@ -676,7 +694,7 @@ def _iter_candidates(
         return
     stats = {"loops": 0, "added": 0, "no_holding": 0}
     startable = set(starts)
-    for loop in deepscan.deep_loops(g, ref_value):
+    for loop in deepscan.deep_loops(g, ref_value, blocked=blocked or None):
         stats["loops"] += 1
         entries = [i for i, e in enumerate(loop) if e.src in startable]
         if not entries:

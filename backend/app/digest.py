@@ -519,6 +519,21 @@ def pair_activity(
     )
 
 
+def _trimmed_range(pxs: list[float]) -> float:
+    """Outlier-resistant spread (trimmed p90 / p10) across hourly executed rates.
+
+    Trims `len(pxs) // 10` observations from each tail (1 each for 10-19h, 2 each for 20-24h),
+    so a single thin outlier print cannot ban a liquid market for 24h while genuinely wild pairs
+    still report a wide spread."""
+    n = len(pxs)
+    if n < 2:
+        return 1.0
+    s = sorted(pxs)
+    trim = n // 10
+    lo, hi = s[trim], s[n - 1 - trim]
+    return (hi / lo) if lo > 0 else 1.0
+
+
 def _pair_activity(league: str, recent_hours: int, stab_hours: int) -> dict:
     now = _hour(time.time())
     win = max(recent_hours, stab_hours)
@@ -534,7 +549,7 @@ def _pair_activity(league: str, recent_hours: int, stab_hours: int) -> dict:
     league_hrs: set[int] = set()
     vol_recent: dict[tuple[str, str], float] = {}
     hrs_active: dict[tuple[str, str], set[int]] = {}
-    bounds: dict[tuple[str, str], list[float]] = {}
+    px_by_pair: dict[tuple[str, str], list[float]] = {}
     for r in rows:
         h = r["hour"]
         if h >= stab_since:
@@ -545,28 +560,19 @@ def _pair_activity(league: str, recent_hours: int, stab_hours: int) -> dict:
             continue
         va = float(r["vol_a"] or 0.0)
         vb = float(r["vol_b"] or 0.0)
-        if h > recent_since:
+        if h >= recent_since:
             vol_recent[(a, b)] = vol_recent.get((a, b), 0.0) + va / recent_hours
             vol_recent[(b, a)] = vol_recent.get((b, a), 0.0) + vb / recent_hours
         if h >= stab_since and va > 0 and vb > 0:
             canon = (a, b) if a < b else (b, a)
             px = (va / vb) if a < b else (vb / va)
             hrs_active.setdefault(canon, set()).add(h)
-            b24 = bounds.get(canon)
-            if b24 is None:
-                bounds[canon] = [px, px]
-            else:
-                if px < b24[0]:
-                    b24[0] = px
-                if px > b24[1]:
-                    b24[1] = px
+            px_by_pair.setdefault(canon, []).append(px)
     return {
         "league_hours": len(league_hrs),
         "vol_recent": vol_recent,
         "hours_active": {k: len(v) for k, v in hrs_active.items()},
-        "range_24h": {
-            k: (hi / lo if lo > 0 else 1.0) for k, (lo, hi) in bounds.items()
-        },
+        "range_24h": {k: _trimmed_range(pxs) for k, pxs in px_by_pair.items()},
     }
 
 

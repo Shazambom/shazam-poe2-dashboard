@@ -193,3 +193,33 @@ def test_the_deep_scan_reads_markets_only_so_recipes_never_crowd_out_a_market_lo
     loops = deepscan.deep_loops(g, dict.fromkeys("abcdexy", 1.0), max_loops=1)
     assert len(loops) == 1 and {e.src for e in loops[0]} == set("abcde")
     assert all(e.kind != "recipe" for loop in deepscan.deep_loops(g, {}) for e in loop)
+
+
+def test_blocked_edges_do_not_consume_deep_scan_budget():
+    blocked_ring = _ring(["a", "x1", "x2", "x3", "x4"], 1.50)
+    clean_ring = _ring(["a", "b", "c", "d", "e"], 1.05)
+    g = _graph(blocked_ring + clean_ring)
+    rv = dict.fromkeys(g.adj, 1.0)
+    blocked = {("x4", "a")}
+
+    loops = deepscan.deep_loops(g, rv, max_loops=1, blocked=blocked)
+    assert len(loops) == 1
+    assert {e.src for e in loops[0]} == {"a", "b", "c", "d", "e"}
+
+    stats = {}
+    got = list(
+        routes._iter_candidates(
+            g,
+            g.s,
+            rv,
+            {"a": 1000.0},
+            ["a"],
+            False,
+            stats,
+            overlay=({}, blocked, {}),
+        )
+    )
+    assert len(got) == 1
+    assert got[0]["deep"] is True
+    assert set(got[0]["path"]) == {"a", "b", "c", "d", "e"}
+    assert stats["added"] == 1

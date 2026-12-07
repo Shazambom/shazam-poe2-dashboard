@@ -474,3 +474,70 @@ def test_a_wide_ask_bid_gap_is_priced_at_the_ask_not_the_average(monkeypatch):
     # no ratio data at all (older rows, synthetic fixtures) → unchanged behaviour
     out = digest.directed_rates("a", "b", _row(), age=60.0, bounds=None)
     assert out[("a", "b")]["rate"] == 13.0
+
+
+def test_pair_activity_sums_all_recent_closed_hours_and_trims_outliers(monkeypatch):
+    """vol_recent must include the boundary closed hour (h >= recent_since, matching pair_volume)
+    and range_24h must trim single-hour outlier prints on active 24h markets while still flagging
+    genuinely wild markets."""
+    import contextlib
+    import sqlite3
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        "CREATE TABLE digest_markets "
+        "(league TEXT, hour INTEGER, cur_a TEXT, cur_b TEXT, vol_a REAL, vol_b REAL)"
+    )
+    now_h = 1_800_000_000 - (1_800_000_000 % 3600)
+    # 24 closed hours: [now_h - 24h .. now_h - 1h]; current hour `now_h` is still open.
+    for i in range(1, 25):
+        h = now_h - i * 3600
+        # Pair 1 ("steady", "divine"): 22 calm hours (px 10..15) + 2 extreme single-hour outliers.
+        px_steady = 1.0 if i == 15 else (100.0 if i == 13 else (10.0 + (i % 6)))
+        conn.execute(
+            "INSERT INTO digest_markets VALUES (?, ?, ?, ?, ?, ?)",
+            ("L", h, "steady", "divine", 60.0, 60.0 / px_steady),
+        )
+        # Pair 2 ("wild", "divine"): swings 10x every other hour all day.
+        px_wild = 10.0 if i % 2 == 0 else 100.0
+        conn.execute(
+            "INSERT INTO digest_markets VALUES (?, ?, ?, ?, ?, ?)",
+            ("L", h, "wild", "divine", 60.0, 60.0 / px_wild),
+        )
+
+    @contextlib.contextmanager
+    def _q():
+        yield conn
+
+    monkeypatch.setattr(digest.db, "q", _q)
+    monkeypatch.setattr(digest.registry, "resolve_meta", lambda m: m)
+    monkeypatch.setattr(digest.time, "time", lambda: float(now_h + 1800))
+    digest._activity_cache.clear()
+    digest._volume_cache.clear()
+
+    act = digest._pair_activity("L", recent_hours=6, stab_hours=24)
+    # All 6 closed hours [now_h - 6h .. now_h - 1h] contribute -> 6 * 60 / 6 == 60.0 (not 50.0).
+    assert act["vol_recent"][("steady", "divine")] == pytest.approx(60.0)
+    assert act["vol_recent"][("steady", "divine")] == pytest.approx(
+        digest._pair_volume("L", 6)[("steady", "divine")]
+    )
+    # Single-hour outliers trimmed on 24h steady pair, genuinely wild pair still flagged.
+    assert act["range_24h"][("divine", "steady")] <= 2.0
+    assert act["range_24h"][("divine", "wild")] >= 9.0
+
+
+def test_search_cycles_skips_blocked_edges_before_consuming_cap():
+    g = _graph(
+        [
+            _edge("a", "bad", 1.5, 100.0),
+            _edge("bad", "a", 1.0, 100.0),
+            _edge("a", "good", 1.2, 100.0),
+            _edge("good", "a", 1.0, 100.0),
+        ]
+    )
+    found = list(
+        routes.search_cycles(g, ["a"], max_steps=2, cap=1, blocked={("a", "bad")})
+    )
+    assert len(found) == 1
+    assert [(e.src, e.dst) for e in found[0]] == [("a", "good"), ("good", "a")]

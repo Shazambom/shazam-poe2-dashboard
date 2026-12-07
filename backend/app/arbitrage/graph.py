@@ -542,11 +542,18 @@ class Graph:
         return vals
 
     # ------------------------------------------------------------ search
-    def iter_cycles(self, start: str, max_steps: int):
+    def iter_cycles(
+        self,
+        start: str,
+        max_steps: int,
+        blocked: set[tuple[str, str]] | None = None,
+    ):
         """Lazily yield simple cycles from `start`, so callers can stream results."""
 
         def dfs(node: str, path: list[Edge], visited: set[str]):
             for e in self.adj.get(node, []):
+                if blocked and (e.src, e.dst) in blocked:
+                    continue
                 if e.dst == start and len(path) >= 1:
                     yield path + [e]
                 elif e.dst not in visited and len(path) < max_steps - 1:
