@@ -321,6 +321,8 @@ Check these every time; each one has cost a deploy before. (The general rules ev
 
 Condensed and general, newest first; each came from a post-deploy audit (step 8).
 
+- **2026-12-07 (0.3.19-beta.1):** pass `stdin=subprocess.DEVNULL` alongside `start_new_session=True` when detaching `publish-github.sh` (without it, child Python linters fail with `EBADF` once the launcher exits); and when clearing npm advisories under `ops/lint/`, commit and push that lockfile change to `origin/main` first (with owner OK) so `ops/lint/guard.mjs` clears before publishing.
+
 - **2026-11-25 (0.3.18-beta.4):** run the full `./ops/lint.sh` (including `typos`) before committing a release bump when touching non-JS/Python files like `desktop/build/installer.nsh` (NSIS string-copy opcodes trip `typos`; use `IntOp` for integer init).
 
 - **2026-11-24 (0.3.18-beta.2):** the regression gate reads the local data dir, and rates older than
