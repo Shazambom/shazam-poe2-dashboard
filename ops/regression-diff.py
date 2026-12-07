@@ -83,7 +83,7 @@ out["market_table"] = sorted([r["from"], r["to"], r["kind"], r["rate"], r["depth
 out["hold"] = {}
 for label, hours in (("24h", 24), ("3d", 72), ("7d", 168), ("14d", 336)):   # what each window shows the user
     res = holdscore.leaderboard(holdscore.horizon_for(hours), "all", "divine", None)
-    out["hold"][label] = [[a["id"], a["name"], a["hold"], a["ret_pct"]] for a in res["assets"]]
+    out["hold"][label] = [[a["id"], a["name"], a["hold"], a["ret_pct"], a["confidence"]] for a in res["assets"]]
 from app.arbitrage import routes as _R
 _g, _s, _f, _rv, _cap, _starts, _notional = _R._search_setup(None, None)
 _cands = list(_R._iter_candidates(_g, _s, _rv, _cap, _starts, _notional))

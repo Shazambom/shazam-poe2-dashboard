@@ -23,7 +23,16 @@ import logging
 import math
 import statistics
 
-from . import analytics, cache, db, devtelemetry, leagueregime, marketseries
+from . import (
+    analytics,
+    cache,
+    db,
+    devtelemetry,
+    digest,
+    leaguehistory,
+    leagueregime,
+    marketseries,
+)
 from .marketseries import league_age as _age
 from .settings import get_settings
 
@@ -75,12 +84,10 @@ VALUE_PERCENTILE = (
 )
 # value scale shifts ~14x between leagues and an absolute floor is either
 # unreachable or arbitrary. A relative cut can never empty the board.
-VALUE_FLOOR = (
-    30_000_000.0  # median daily traded VALUE (exalted) for full liquidity confidence.
-)
 # The board answers "what's a good place to park currency to beat inflation" — so a hold must
-# be liquid *in value* (you can park real wealth), which is why the floor is on exalted/day,
-# not raw units: a Mirror trades few units but enormous value; an essence the reverse.
+# be liquid *in value* (you can park real wealth), which is why both the cut and liquidity
+# confidence read exalted/day, not raw units: a Mirror trades few units but enormous value;
+# an essence the reverse.
 GAMMA = 0.65  # recency weight for past leagues (most recent = weight 1)
 MIN_PRED_LEAGUES = 2
 PRED_WINDOW = (
@@ -174,6 +181,19 @@ def _smooth(series: dict[int, tuple[float, float]], target: int) -> float:
     return series[near][0]
 
 
+def confidence(m: dict, value_ref: float) -> float:
+    """Data depth × relative liquidity in [0, 1].
+    Depth shrinks sparse histories (`n / (n + SHRINK_K)`); liquidity applies the same
+    scale-free shrinkage against the day's traded-value cut (`valvol / (valvol + value_ref)`),
+    so confidence reflects real relative liquidity across leagues and inflation shifts."""
+    valvol = m["valvol"]
+    if valvol <= 0:
+        return 0.0
+    depth = m["n"] / (m["n"] + SHRINK_K)
+    liq = valvol / (valvol + value_ref) if value_ref > 0 else 1.0
+    return depth * liq
+
+
 def _metrics(series: dict[int, tuple[float, float]], hz_days: int):
     ages = sorted(series)
     if len(ages) < 2:
@@ -195,15 +215,12 @@ def _metrics(series: dict[int, tuple[float, float]], hz_days: int):
     valvol = statistics.median(
         series[a][1] for a in ages
     )  # daily traded value, exalted
-    depth = len(ages) / (len(ages) + SHRINK_K)  # enough data points?
-    liq = min(1.0, valvol / VALUE_FLOOR)  # can you park real wealth here?
     stab = max(0.15, 1 + mdd)  # a good park doesn't crash
     return {
         "ret": last / base - 1,
         "mdd": mdd,
         "n": len(ages),
         "valvol": valvol,
-        "conf": depth * liq,
         "stab": stab,
         "cur_age": last_age,
     }
@@ -756,7 +773,12 @@ def _raw_daily():
         return meta, by_league
 
     return cache.memo(
-        _raw_cache, str(db.MARKET_DB_PATH), _CTX_TTL, _load, max_entries=1
+        _raw_cache,
+        str(db.MARKET_DB_PATH),
+        _CTX_TTL,
+        _load,
+        version=leaguehistory.state["version"],
+        max_entries=1,
     )
 
 
@@ -777,6 +799,7 @@ def build_context(num_id: int):
         (preferred, num_id),
         _CTX_TTL,
         lambda: _build_context(preferred, num_id),
+        version=leaguehistory.state["version"],
         max_entries=8,
     )
 
@@ -809,7 +832,14 @@ def regime_of(league: str | None):
         per = leagueregime.from_rows((league, *r) for r in by_league.get(league, ()))
         return lambda t: leagueregime.regime(per, t)
 
-    return cache.memo(_ctx_cache, ("regime", league), _CTX_TTL, build, max_entries=8)
+    return cache.memo(
+        _ctx_cache,
+        ("regime", league),
+        _CTX_TTL,
+        build,
+        version=leaguehistory.state["version"],
+        max_entries=8,
+    )
 
 
 def _arc_weights(cur_name: str) -> dict | None:
@@ -839,11 +869,13 @@ def leaderboard(
     # are O(N) memory filters instead of full rebuilds.
     s = get_settings()
     k = clamp_k(s.get("hold_caution") if k is None else k)
+    ver = (digest.state["last_hour"], leaguehistory.state["version"])
     ranked = cache.memo(
         _cache,
-        f"{s['league']}|{horizon}|{numeraire}|{k:g}",
+        f"{s['league']}|{s.get('reference', '')}|{horizon}|{numeraire}|{k:g}",
         _TTL,
         lambda: _leaderboard(horizon, "all", numeraire, num_id, num_name, k),
+        version=ver,
         max_entries=16,
     )
     if category != "all" and isinstance(ranked, dict) and ranked.get("assets"):
@@ -1006,7 +1038,7 @@ def _leaderboard(
                 "hold": round(score[iid] * 100),
                 "days": m["n"],
                 "medvol": round(m["valvol"]),
-                "confidence": round(m["conf"], 2),
+                "confidence": round(confidence(m, cut), 2),
                 "pred_arrows": arrow_of.get(iid),
             }
         )

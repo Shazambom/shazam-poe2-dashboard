@@ -508,7 +508,7 @@ def pair_activity(
       - league_hours: distinct digest hours present in `stab_hours` (0 on synthetic/empty DBs)
       - vol_recent:   {(a, b): avg src units/h over `recent_hours`} (quiet hours count as 0)
       - hours_active: {canon_pair: distinct traded hours in `stab_hours`}
-      - range_24h:    {canon_pair: max(px) / min(px) of hourly executed rates in `stab_hours`}
+      - range_24h:    {canon_pair: trimmed spread across hourly executed rates in `stab_hours`, preserving fresh 2-hour step re-pricings}
     """
     return cache.memo(
         _activity_cache,
@@ -520,17 +520,22 @@ def pair_activity(
 
 
 def _trimmed_range(pxs: list[float]) -> float:
-    """Outlier-resistant spread (trimmed p90 / p10) across hourly executed rates.
+    """Outlier-resistant spread (trimmed p90 / p10) across chronological hourly executed rates.
 
     Trims `len(pxs) // 10` observations from each tail (1 each for 10-19h, 2 each for 20-24h),
     so a single thin outlier print cannot ban a liquid market for 24h while genuinely wild pairs
-    still report a wide spread."""
+    still report a wide spread. Preserves a sustained fresh re-pricing across the newest 2 traded
+    hours while staying immune to any single-hour outlier (even at the newest hour)."""
     n = len(pxs)
     if n < 2:
         return 1.0
     s = sorted(pxs)
     trim = n // 10
     lo, hi = s[trim], s[n - 1 - trim]
+    recent_hi = min(pxs[-2], pxs[-1])
+    recent_lo = max(pxs[-2], pxs[-1])
+    hi = max(hi, recent_hi)
+    lo = min(lo, recent_lo)
     return (hi / lo) if lo > 0 else 1.0
 
 
@@ -549,7 +554,7 @@ def _pair_activity(league: str, recent_hours: int, stab_hours: int) -> dict:
     league_hrs: set[int] = set()
     vol_recent: dict[tuple[str, str], float] = {}
     hrs_active: dict[tuple[str, str], set[int]] = {}
-    px_by_pair: dict[tuple[str, str], list[float]] = {}
+    px_by_pair: dict[tuple[str, str], list[tuple[int, float]]] = {}
     for r in rows:
         h = r["hour"]
         if h >= stab_since:
@@ -567,12 +572,15 @@ def _pair_activity(league: str, recent_hours: int, stab_hours: int) -> dict:
             canon = (a, b) if a < b else (b, a)
             px = (va / vb) if a < b else (vb / va)
             hrs_active.setdefault(canon, set()).add(h)
-            px_by_pair.setdefault(canon, []).append(px)
+            px_by_pair.setdefault(canon, []).append((h, px))
     return {
         "league_hours": len(league_hrs),
         "vol_recent": vol_recent,
         "hours_active": {k: len(v) for k, v in hrs_active.items()},
-        "range_24h": {k: _trimmed_range(pxs) for k, pxs in px_by_pair.items()},
+        "range_24h": {
+            k: _trimmed_range([px for _, px in sorted(pts)])
+            for k, pts in px_by_pair.items()
+        },
     }
 
 

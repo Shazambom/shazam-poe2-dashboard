@@ -90,7 +90,10 @@ def test_metrics_drawdown_and_confidence():
     assert m is not None
     assert m["mdd"] == -0.5
     assert m["stab"] == 0.5
-    assert m["conf"] == 0.0  # zero traded value → no liquidity confidence
+    assert "conf" not in m
+    assert (
+        holdscore.confidence(m, 0.0) == 0.0
+    )  # zero traded value → no liquidity confidence
 
 
 # ----------------------------------------------------------------- arbitrage filters/sort/score

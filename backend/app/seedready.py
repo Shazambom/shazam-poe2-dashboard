@@ -282,12 +282,26 @@ async def poll_league(name: str) -> dict:
             sorted(revised)[:20],
         )
     fetched, failed = 0, 0
-    for item in sorted(to_fetch(a, listing, fps)):
-        gone = False
-        try:
-            n = await lh.fetch_item(name, item, current=True)
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code != 404:
+    with lh.batch_writes():
+        for item in sorted(to_fetch(a, listing, fps)):
+            gone = False
+            try:
+                n = await lh.fetch_item(name, item, current=True)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 404:
+                    failed += 1
+                    log.warning(
+                        "seed poll %s/%s: fetch failed, retrying next poll: %s",
+                        name,
+                        item,
+                        exc,
+                    )
+                    continue
+                gone, n = (
+                    True,
+                    0,
+                )  # poe2scout has no history for it: confirmed, not retried
+            except Exception as exc:
                 failed += 1
                 log.warning(
                     "seed poll %s/%s: fetch failed, retrying next poll: %s",
@@ -296,26 +310,21 @@ async def poll_league(name: str) -> dict:
                     exc,
                 )
                 continue
-            gone, n = True, 0  # poe2scout has no history for it: confirmed, not retried
-        except Exception as exc:
-            failed += 1
-            log.warning(
-                "seed poll %s/%s: fetch failed, retrying next poll: %s", name, item, exc
-            )
-            continue
-        fetched += 1
-        if a.through:
-            # An empty answer for an item poe2scout lists is not proof of anything: remember what was
-            # asked (so it is not asked again unchanged) without vouching for the stored rows.
-            await finish_write(
-                db.kv_set,
-                f"seed_fp:{name}:{item}",
-                {
-                    "fp": fingerprint(listing.get(item, {}), a.through),
-                    "through": a.through,
-                    "vouch": gone or n > 0,
-                },
-            )
+            fetched += 1
+            if n:
+                lh.mark_dirty()
+            if a.through:
+                # An empty answer for an item poe2scout lists is not proof of anything: remember what was
+                # asked (so it is not asked again unchanged) without vouching for the stored rows.
+                await finish_write(
+                    db.kv_set,
+                    f"seed_fp:{name}:{item}",
+                    {
+                        "fp": fingerprint(listing.get(item, {}), a.through),
+                        "through": a.through,
+                        "vouch": gone or n > 0,
+                    },
+                )
     a, cut = await finish_write(
         _record_cut,
         name,
@@ -356,7 +365,8 @@ async def poll() -> dict:
         if league_row.get("IsCurrent") and league_row.get("Value")
     ]
     async with lh._backfill_lock:
-        res = {name: await poll_league(name) for name in leagues}
+        with lh.batch_writes():
+            res = {name: await poll_league(name) for name in leagues}
         # What the exporter trusts: which leagues are current per this poll, and when it ran.
         await finish_write(
             db.kv_set, "seed_poll", {"at": time.time(), "leagues": leagues}

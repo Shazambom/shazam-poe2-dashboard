@@ -806,4 +806,245 @@ describe('Stash → Merchant (MerchantView) lifecycle', () => {
     expect(window.poe2desktop.merchant.fetch).toHaveBeenCalledTimes(1)
     unmount()
   })
+
+  it('auto-scales shop total and Ask equivalents from its own total instead of inheriting Stash stash_unit', async () => {
+    const mirrorPrices = { exalted: 1, chaos: 5, divine: 100, mirror: 50000 }
+    useStatus.setState({
+      status: {
+        league: 'Test League',
+        reference: 'exalted',
+        wealth_prices: mirrorPrices,
+        oauth: { logged_in: true, username: 'OAuthShop#1234' },
+      },
+      settings: { league: 'Test League', stash_unit: 'mirror' },
+    })
+    window.poe2desktop.merchant.fetch = vi.fn(async () => ({
+      ok: true,
+      account: 'OAuthShop#1234',
+      total: 3,
+      truncated: false,
+      remainingIds: 0,
+      apiCapReached: false,
+      sort: 'price_desc',
+      fetchedAt: NOW,
+      rows: [
+        {
+          id: 'sub-div-1',
+          indexed: isoAgoDays(22),
+          amount: 6.4,
+          currency: 'divine',
+          name: 'Astramentis',
+          typeLine: 'Stellar Amulet',
+          baseType: 'Stellar Amulet',
+          rarity: 'Unique',
+          icon: null,
+          ilvl: 82,
+          stashName: 'Ange',
+          item: { name: 'Astramentis', typeLine: 'Stellar Amulet', rarity: 'Unique', frameType: 3, ilvl: 82 },
+        },
+        {
+          id: 'sub-div-2',
+          indexed: isoAgoDays(1),
+          amount: 80.6,
+          currency: 'divine',
+          name: 'Ingenuity',
+          typeLine: 'Utility Belt',
+          baseType: 'Utility Belt',
+          rarity: 'Unique',
+          icon: null,
+          ilvl: 82,
+          stashName: 'Ange',
+          item: { name: 'Ingenuity', typeLine: 'Utility Belt', rarity: 'Unique', frameType: 3, ilvl: 82 },
+        },
+        {
+          id: 'sub-ex-1',
+          indexed: isoAgoDays(14),
+          amount: 200,
+          currency: 'exalted',
+          name: 'Headhunter',
+          typeLine: 'Heavy Belt',
+          baseType: 'Heavy Belt',
+          rarity: 'Unique',
+          icon: null,
+          ilvl: 82,
+          stashName: 'Ange',
+          item: { name: 'Headhunter', typeLine: 'Heavy Belt', rarity: 'Unique', frameType: 3, ilvl: 82 },
+        },
+      ],
+    }))
+
+    const first = render(<MerchantView league="Test League" />)
+    await waitFor(() => expect(screen.getByText('Astramentis')).toBeTruthy())
+
+    // 89 divines total (0.178 mirrors) must display in divines even when Stash pins stash_unit='mirror'.
+    const summaryWealth = document.querySelector('.merchant-summary .stash-stat .wealth')
+    expect(summaryWealth?.getAttribute('title')).toBe('89 divine (8,900 exalted)')
+    expect(summaryWealth?.getAttribute('title')).not.toContain('mirror')
+
+    // Divine-priced items must not carry a redundant secondary Mirror conversion line.
+    const astraRow = screen.getByText('Astramentis').closest('tr')
+    const ingRow = screen.getByText('Ingenuity').closest('tr')
+    expect(astraRow?.querySelector('.merchant-ask-equiv')).toBeNull()
+    expect(ingRow?.querySelector('.merchant-ask-equiv')).toBeNull()
+
+    // Non-Divine items still show the common-scale equivalent in divines, not mirrors.
+    const hhEquiv = screen.getByText('Headhunter').closest('tr')?.querySelector('.merchant-ask-equiv .wealth')
+    expect(hhEquiv?.getAttribute('title')).toBe('2 divine (200 exalted)')
+    expect(hhEquiv?.getAttribute('title')).not.toContain('mirror')
+    first.unmount()
+
+    // Conversely, a >= 1 Mirror Merchant shop auto-scales to mirrors even when Stash pins stash_unit='exalted'.
+    _resetMerchantCache()
+    useStatus.setState({
+      status: {
+        league: 'Test League',
+        reference: 'exalted',
+        wealth_prices: mirrorPrices,
+        oauth: { logged_in: true, username: 'OAuthShop#1234' },
+      },
+      settings: { league: 'Test League', stash_unit: 'exalted' },
+    })
+    window.poe2desktop.merchant.fetch = vi.fn(async () => ({
+      ok: true,
+      account: 'OAuthShop#1234',
+      total: 1,
+      truncated: false,
+      remainingIds: 0,
+      apiCapReached: false,
+      sort: 'price_desc',
+      fetchedAt: NOW,
+      rows: [{
+        id: 'big-1',
+        indexed: isoAgoDays(1),
+        amount: 750,
+        currency: 'divine',
+        name: 'Mirror Tier Bow',
+        typeLine: 'Dualstring Bow',
+        baseType: 'Dualstring Bow',
+        rarity: 'Rare',
+        icon: null,
+        ilvl: 84,
+        stashName: 'Ange',
+        item: { name: 'Mirror Tier Bow', typeLine: 'Dualstring Bow', rarity: 'Rare', frameType: 2, ilvl: 84 },
+      }],
+    }))
+
+    const second = render(<MerchantView league="Test League" />)
+    await waitFor(() => expect(screen.getByText('Mirror Tier Bow')).toBeTruthy())
+    const bigSummary = document.querySelector('.merchant-summary .stash-stat .wealth')
+    expect(bigSummary?.getAttribute('title')).toMatch(/^1\.5 mirror\b/)
+    const bigEquiv = screen.getByText('Mirror Tier Bow').closest('tr')?.querySelector('.merchant-ask-equiv .wealth')
+    expect(bigEquiv?.getAttribute('title')).toMatch(/^1\.5 mirror\b/)
+    second.unmount()
+  })
+
+  it('formats Sitting duration copy without trailing "ago" for cut and vendor verdicts while preserving reprice and fresh copy', async () => {
+    window.poe2desktop.merchant.fetch = vi.fn(async () => ({
+      ok: true,
+      account: 'OAuthShop#1234',
+      total: 5,
+      truncated: false,
+      remainingIds: 0,
+      apiCapReached: false,
+      sort: 'price_desc',
+      fetchedAt: NOW,
+      rows: [
+        {
+          id: 'cut-22d',
+          indexed: isoAgoDays(22),
+          amount: 5,
+          currency: 'divine',
+          name: 'Stale Amulet',
+          typeLine: 'Stellar Amulet',
+          baseType: 'Stellar Amulet',
+          rarity: 'Unique',
+          icon: null,
+          ilvl: 82,
+          stashName: 'Ange',
+          item: { name: 'Stale Amulet', typeLine: 'Stellar Amulet', rarity: 'Unique', frameType: 3, ilvl: 82 },
+        },
+        {
+          id: 'vendor-rare-22d',
+          indexed: isoAgoDays(22),
+          amount: 1,
+          currency: 'chaos',
+          name: 'Old Boots',
+          typeLine: 'Silk Slippers',
+          baseType: 'Silk Slippers',
+          rarity: 'Rare',
+          icon: null,
+          ilvl: 78,
+          stashName: 'Dump',
+          item: { name: 'Old Boots', typeLine: 'Silk Slippers', rarity: 'Rare', frameType: 2, ilvl: 78 },
+        },
+        {
+          id: 'vendor-uniq-22d',
+          indexed: isoAgoDays(22),
+          amount: 1,
+          currency: 'chaos',
+          name: 'Old Belt',
+          typeLine: 'Heavy Belt',
+          baseType: 'Heavy Belt',
+          rarity: 'Unique',
+          icon: null,
+          ilvl: 78,
+          stashName: 'Dump',
+          item: { name: 'Old Belt', typeLine: 'Heavy Belt', rarity: 'Unique', frameType: 3, ilvl: 78 },
+        },
+        {
+          id: 'reprice-14d',
+          indexed: isoAgoDays(14),
+          amount: 200,
+          currency: 'exalted',
+          name: 'Headhunter',
+          typeLine: 'Heavy Belt',
+          baseType: 'Heavy Belt',
+          rarity: 'Unique',
+          icon: null,
+          ilvl: 82,
+          stashName: 'Ange',
+          item: { name: 'Headhunter', typeLine: 'Heavy Belt', rarity: 'Unique', frameType: 3, ilvl: 82 },
+        },
+        {
+          id: 'fresh-12h',
+          indexed: isoAgoDays(0.5),
+          amount: 3,
+          currency: 'divine',
+          name: 'Fresh Ring',
+          typeLine: 'Gold Ring',
+          baseType: 'Gold Ring',
+          rarity: 'Rare',
+          icon: null,
+          ilvl: 81,
+          stashName: 'Ange',
+          item: { name: 'Fresh Ring', typeLine: 'Gold Ring', rarity: 'Rare', frameType: 2, ilvl: 81 },
+        },
+      ],
+    }))
+
+    render(<MerchantView league="Test League" />)
+    await waitFor(() => expect(screen.getByText('Stale Amulet')).toBeTruthy())
+
+    // Cut verdict: "Sitting 22d with no buyer." (never "Sitting 22d ago") in both badge tooltip and drawer.
+    const cutBadge = screen.getByText('Stale Amulet').closest('tr')?.querySelector('.merchant-badge.cut')
+    expect(cutBadge?.getAttribute('title')).toBe('Sitting 22d with no buyer. Drop the price using the steps below or check the current floor.')
+    fireEvent.click(screen.getByText('Stale Amulet').closest('button'))
+    expect(document.querySelector('.merchant-triage-text')?.textContent).toBe('Sitting 22d with no buyer. Drop the price using the steps below or check the current floor.')
+
+    // Vendor (Rare): "Sitting 22d at low value." in badge tooltip and drawer.
+    const vendorRareBadge = screen.getByText('Old Boots').closest('tr')?.querySelector('.merchant-badge.vendor')
+    expect(vendorRareBadge?.getAttribute('title')).toBe("Sitting 22d at low value. Vendor it to clear a slot in Ange's shop.")
+    fireEvent.click(screen.getByText('Old Boots').closest('button'))
+    expect(document.querySelector('.merchant-triage-text')?.textContent).toBe("Sitting 22d at low value. Vendor it to clear a slot in Ange's shop.")
+
+    // Vendor (Unique): Disenchant wording also strips "ago".
+    const vendorUniqBadge = screen.getByText('Old Belt').closest('tr')?.querySelector('.merchant-badge.vendor')
+    expect(vendorUniqBadge?.getAttribute('title')).toBe("Sitting 22d at low value. Disenchant or vendor it to clear a slot in Ange's shop.")
+
+    // Reprice & Fresh keep grammatical "ago" phrasing untouched.
+    const repriceBadge = screen.getByText('Headhunter').closest('tr')?.querySelector('.merchant-badge.reprice')
+    expect(repriceBadge?.getAttribute('title')).toContain('(14d ago)')
+    const freshVerdict = screen.getByText('Fresh Ring').closest('tr')?.querySelectorAll('td')[3]?.querySelector('span')
+    expect(freshVerdict?.getAttribute('title')).toBe('Listed 12h ago — no action needed yet.')
+  })
 })

@@ -385,3 +385,196 @@ def test_production_every_line_ends_on_its_own_number():
     assert not off, (
         f"{len(off)} of {checked} lines do not end on their number, e.g. {off[:3]}"
     )
+
+
+# ------------------------------------------------------------------ cross-priced assets shown in reference
+AN = "Metadata/Items/Currency/CurrencyRemoveMod"  # annul -> Orb of Annulment
+
+
+@pytest.fixture
+def divine_priced_only_board(monkeypatch):
+    """An exchange-traded asset (`annul` / Orb of Annulment) that trades ONLY against `divine`
+    (no direct `annul <-> exalted` pair), alongside a liquid `divine <-> exalted` market and a
+    non-exchange poe2scout-only asset (`gcp` / Gemcutter's Prism). Both have stale poe2scout
+    daily closes (+322.2%) so any erroneous fallback to scout is unmistakable."""
+    from app import arbitrage, leaguehistory, movers
+
+    h0 = (int(time.time()) // 3600) * 3600
+    stale_scout_hist = [
+        {"t": h0 - 54 * 3600, "v": 1000.0},
+        {"t": h0 - 30 * 3600, "v": 4222.0},  # +322.2% stale daily jump
+    ]
+    monkeypatch.setattr(
+        leaguehistory,
+        "scout_prices",
+        lambda league: {
+            "orb of annulment": 4222.0,
+            "annul": 4222.0,
+            "gemcutter's prism": 15.0,
+            "gcp": 15.0,
+        },
+    )
+    monkeypatch.setattr(
+        leaguehistory,
+        "scout_history",
+        lambda league, days=60: {
+            "orb of annulment": stale_scout_hist,
+            "annul": stale_scout_hist,
+            "gemcutter's prism": [
+                {"t": h0 - 48 * 3600, "v": 10.0},
+                {"t": h0 - 24 * 3600, "v": 15.0},
+            ],
+            "gcp": [
+                {"t": h0 - 48 * 3600, "v": 10.0},
+                {"t": h0 - 24 * 3600, "v": 15.0},
+            ],
+        },
+    )
+    rows = []
+    # divine <-> exalted: steady 500 ex/div across 72 completed hours (ago=1..72)
+    for ago in range(1, 73):
+        rows.append((ago, f"dv{ago}", DV, EX, 100, 50_000))
+    # annul <-> divine ONLY (no annul <-> exalted): 10 div/annul older, 12 div/annul last 24h
+    for ago in range(25, 73):
+        rows.append((ago, f"an{ago}", AN, DV, 100, 1_000))
+    for ago in range(1, 25):
+        rows.append((ago, f"an{ago}", AN, DV, 100, 1_200))
+    _seed(rows)
+    db.kv_set("settings", {**BOARD_SETTINGS, "watchlist": ["divine", "annul"]})
+    arbitrage.invalidate_caches()
+    movers.invalidate()
+    yield h0
+    db.kv_set("settings", {})
+    arbitrage.invalidate_caches()
+    movers.invalidate()
+
+
+def test_divine_priced_asset_queried_in_reference_stays_digest_with_hourly_trend(
+    divine_priced_only_board,
+):
+    """An exchange asset priced via divine (no direct pair against exalted) queried in exalted
+    must still report source='digest', non-null age_s, trend_num='exalted', an hourly trend
+    ending on mid, and the hourly change_pct — never misclassified as 'scout'."""
+    from app import arbitrage, marketseries
+
+    g = arbitrage.graph.cached_graph()
+    g.values()
+    assert g.priced_by.get("annul") == "divine"
+    assert g.market_edge("annul", "exalted") is None
+    assert g.market_edge("exalted", "annul") is None
+
+    div_edges = [
+        e
+        for e in (g.market_edge("divine", "annul"), g.market_edge("annul", "divine"))
+        if e
+    ]
+    assert div_edges
+    card = arbitrage.cards(["annul"], 24, {"annul": "exalted"})["annul"]
+    assert card["source"] == "digest", f"expected digest, got {card['source']}"
+    assert card["age_s"] is not None and card["age_s"] >= 0
+    assert card["age_s"] == pytest.approx(min(e.age_s for e in div_edges), rel=1e-6)
+    assert card["trend_num"] == "exalted"
+    assert len(card["trend"]) >= 20, f"expected hourly series, got {len(card['trend'])}"
+    assert card["trend"][-1]["v"] == pytest.approx(card["mid"], rel=0.01)
+    expected_chg = marketseries.change_over(card["trend"], 24 * 3600)[1]
+    assert card["change_pct"] == pytest.approx(expected_chg, rel=1e-6)
+    assert 5.0 < card["change_pct"] < 25.0, (
+        f"expected ~15% hourly rise, not stale scout jump: {card['change_pct']}"
+    )
+
+
+def test_series_in_reference_returns_to_ref_directly_without_double_call(
+    divine_priced_only_board, monkeypatch
+):
+    """_series(g, c, R, ...) must delegate to _to_ref(g, c, ...) instead of returning [] and
+    forcing _row to invoke _to_ref a second time."""
+    from app import arbitrage
+
+    g = arbitrage.graph.cached_graph()
+    rv = g.values()
+    history = board._priced_history(LEAGUE, 24)
+    series = board._series(g, "annul", "exalted", 24, history)
+    assert len(series) >= 20, f"_series(g, annul, exalted) returned {len(series)} pts"
+    assert series[-1]["rate"] == pytest.approx(rv["annul"], rel=0.01)
+
+    calls: list[str] = []
+    orig_to_ref = board._to_ref
+
+    def spy_to_ref(gr, cur, wh, hist, seen=()):
+        if cur == "annul":
+            calls.append(cur)
+        return orig_to_ref(gr, cur, wh, hist, seen)
+
+    monkeypatch.setattr(board, "_to_ref", spy_to_ref)
+    arbitrage.cards(["annul"], 24, {"annul": "exalted"})
+    assert len(calls) == 1, f"_to_ref('annul') called {len(calls)} times, expected 1"
+
+
+def test_movers_uses_hourly_exchange_card_for_divine_priced_asset_and_keeps_scout_fallback(
+    divine_priced_only_board, monkeypatch
+):
+    """movers.exchange_cards and movers.asset_row must serve the hourly exchange card for an
+    exchange asset priced via divine when asked in 'exalted', while non-exchange poe2scout-only
+    assets continue to use the 'scout' daily fallback."""
+    from app import arbitrage, movers
+
+    h0 = divine_priced_only_board
+    day = 86400
+    days = [h0 - (4 - i) * day for i in range(5)]
+    # Stale daily series with +322.2% jump for Orb of Annulment; normal daily series for scout-only items
+    monkeypatch.setattr(
+        movers,
+        "_current_series",
+        lambda: (
+            LEAGUE,
+            {
+                291: [(t, 500.0, 5e8) for t in days],
+                101: [
+                    (days[0], 1000.0, 5e8),
+                    (days[1], 1000.0, 5e8),
+                    (days[2], 1000.0, 5e8),
+                    (days[3], 4222.0, 5e8),
+                ],
+                102: [(t, 10.0 + i, 5e8) for i, t in enumerate(days)],
+                103: [(t, 20.0 + i * 2, 5e8) for i, t in enumerate(days)],
+            },
+            {
+                291: ("Divine Orb", "Currency"),
+                101: ("Orb of Annulment", "Currency"),
+                102: ("Gemcutter's Prism", "Currency"),
+                103: ("Scout Only Relic", "Relic"),
+            },
+        ),
+    )
+
+    hourly = movers.exchange_cards(
+        ["Orb of Annulment", "Gemcutter's Prism", "Scout Only Relic"], 24, "exalted"
+    )
+    assert "Orb of Annulment" in hourly, (
+        "divine-priced exchange asset dropped by movers"
+    )
+    assert hourly["Orb of Annulment"]["source"] == "digest"
+    assert hourly["Orb of Annulment"]["trend_num"] == "exalted"
+    assert 5.0 < hourly["Orb of Annulment"]["change_pct"] < 25.0
+    assert "Gemcutter's Prism" not in hourly
+    assert "Scout Only Relic" not in hourly
+
+    annul_detail = movers.asset_row("Orb of Annulment", 24, "exalted")
+    assert annul_detail is not None
+    annul_row = annul_detail["row"]
+    assert annul_row["source"] == "digest"
+    assert annul_row["age_s"] is not None
+    assert annul_row["trend_num"] == "exalted"
+    assert len(annul_row["trend"]) >= 20
+    assert annul_row["trend"][-1]["v"] == pytest.approx(annul_row["mid"], rel=0.01)
+    assert 5.0 < annul_row["change_pct"] < 25.0
+
+    # Non-exchange poe2scout-only assets remain source="scout" / daily fallback
+    gcp_card = arbitrage.cards(["gcp"], 24, {"gcp": "exalted"})["gcp"]
+    assert gcp_card["source"] == "scout" and gcp_card["age_s"] is None
+
+    gcp_detail = movers.asset_row("Gemcutter's Prism", 24, "exalted")
+    assert gcp_detail is not None and gcp_detail["row"]["source"] == "scout"
+
+    relic_detail = movers.asset_row("Scout Only Relic", 24, "exalted")
+    assert relic_detail is not None and relic_detail["row"]["source"] == "scout"

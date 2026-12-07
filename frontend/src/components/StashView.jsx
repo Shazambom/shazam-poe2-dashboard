@@ -407,10 +407,13 @@ export default function StashView({ league }) {
             <i style={{ flexGrow: counted }} />{total - counted > 0 && <i className="off" style={{ flexGrow: total - counted }} />}
           </div>)}
         <div className="seg stash-unit" role="group" aria-label="Value in">
-          <button type="button" className={`seg-btn ${unitChoice == null ? 'on' : ''}`} onClick={() => chooseUnit(null)}>Auto</button>
-          {STASH_UNITS.map(u => (
-            <button type="button" key={u} className={`seg-btn ${unitChoice === u ? 'on' : ''}`} data-unit={u} onClick={() => chooseUnit(u)}><Cur id={u} size={14} /></button>
-          ))}
+          <button type="button" className={`seg-btn ${unitChoice == null ? 'on' : ''}`} aria-pressed={unitChoice == null} onClick={() => chooseUnit(null)}>Auto</button>
+          {STASH_UNITS.map(u => {
+            const label = nameOf(u)
+            return (
+              <button type="button" key={u} className={`seg-btn ${unitChoice === u ? 'on' : ''}`} data-unit={u} title={label} aria-label={label} aria-pressed={unitChoice === u} onClick={() => chooseUnit(u)}><Cur id={u} size={14} /></button>
+            )
+          })}
         </div>
       </div>
 

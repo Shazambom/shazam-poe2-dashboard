@@ -657,8 +657,6 @@ def _iter_candidates(
     )
 
     def size(raw_cyc: list[Edge]) -> dict | None:
-        if blocked and any((e.src, e.dst) in blocked for e in raw_cyc):
-            return None
         cyc = (
             [edge_map.get((e.src, e.dst), e) for e in raw_cyc] if edge_map else raw_cyc
         )
@@ -683,7 +681,7 @@ def _iter_candidates(
 
     seen: set[str] = set()
     for cyc in search_cycles(
-        g, starts, s["max_steps"], MAX_CANDIDATES, blocked=blocked or None
+        g, starts, s["max_steps"], MAX_CANDIDATES, blocked=blocked
     ):
         seen.add(_edge_list_id(cyc))
         r = size(cyc)
@@ -694,7 +692,7 @@ def _iter_candidates(
         return
     stats = {"loops": 0, "added": 0, "no_holding": 0}
     startable = set(starts)
-    for loop in deepscan.deep_loops(g, ref_value, blocked=blocked or None):
+    for loop in deepscan.deep_loops(g, ref_value, blocked=blocked):
         stats["loops"] += 1
         entries = [i for i, e in enumerate(loop) if e.src in startable]
         if not entries:

@@ -150,6 +150,17 @@ def test_a_card_difference_names_only_the_fields_that_changed():
     ]
 
 
+def test_hold_dump_and_diff_include_confidence():
+    assert 'a["confidence"]' in rd.DUMP
+    base = _dump({}, [], [])
+    new = _dump({}, [], [])
+    base["hold"] = {"3d": [[1, "Divine Orb", 80, 12.5, 0.72]]}
+    new["hold"] = {"3d": [[1, "Divine Orb", 80, 12.5, 0.55]]}
+    assert rd.diff(base, new) == [
+        "hold     3d: scores/returns changed (top5 ['Divine Orb'] -> ['Divine Orb'])"
+    ]
+
+
 def _write_exec(path: Path, content: str) -> None:
     path.write_text(content)
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)

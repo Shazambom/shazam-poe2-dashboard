@@ -103,14 +103,16 @@ export default function MarketView({ currencies }) {
         <input className="btn" data-cmd="market-filter" placeholder="Filter by currency" value={q} onChange={e => setQ(e.target.value)} style={{ width: 240 }} />
       </div>
       <table>
-        <thead><tr><th>From</th><th>To</th><th>Source</th><th className="num">Rate</th><th className="num">Depth</th><th className="num">Capacity (from units)</th><th className="num">Age</th></tr></thead>
+        <thead><tr><th>From</th><th>To</th><th className="num">Rate</th><th className="num">Capacity (from units)</th><th className="num">Age</th></tr></thead>
         <tbody>
+          {edges.length > 0 && shown.length === 0 && (
+            <tr><td colSpan={5} className="empty small">{`No markets match "${q}".`}</td></tr>
+          )}
           {shown.map(e => (
             <tr key={JSON.stringify([e.from, e.to, e.kind, e.meta?.recipe_id])}>
-              <td><Cur id={e.from} name={e.from_name} /></td><td><Cur id={e.to} name={e.to_name} /></td>
-              <td><i className={`k ${e.kind}`} style={{ display: 'inline-block', marginRight: 6 }} />{e.kind}{e.kind === 'recipe' && <span className="muted"> {e.meta?.name}</span>}</td>
+              <td><Cur id={e.from} name={e.from_name} text /></td>
+              <td><Cur id={e.to} name={e.to_name} text />{e.kind === 'recipe' && <span className="muted" style={{ marginLeft: 6 }}>{e.meta?.name || 'Recipe'}</span>}</td>
               <td className="num">{fmt.rate(e.rate)}</td>
-              <td className="num">{e.depth}</td>
               <td className="num">{e.capacity_in == null ? '∞' : fmt.n(e.capacity_in)}</td>
               <td className="num muted">{fmt.age(e.age_s)}</td>
             </tr>

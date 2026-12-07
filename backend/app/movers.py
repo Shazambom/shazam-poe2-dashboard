@@ -15,19 +15,25 @@ from __future__ import annotations
 import statistics
 import time
 
-from . import cache, db, marketseries
+from . import cache, db, digest, leaguehistory, marketseries
 from .leaguehistory import _slug
 from .settings import get_settings
 
 _DAY = 86400
+_STALE_DAILY_DAYS = 2
 # Median daily traded VALUE (Exalted) floor: mutes thin-item noise so a lone daily-close
 # blip on an illiquid item can't top the movers list. Value (not units) so it's fair
 # across a Mirror (few units, huge value) vs an essence (many units, small value).
 MIN_VALUE_EX = 100_000.0
 
 _cache: dict = {}
-_movers_cache: dict = {}  # ranked movers per (league, window, n, floor, direction)
+_movers_cache: dict = {}  # ranked movers per (league, reference, window, n, floor, direction)
 _TTL = 300
+
+
+def invalidate() -> None:
+    cache.clear(_cache)
+    cache.clear(_movers_cache)
 
 
 _win_days = marketseries.win_days
@@ -42,7 +48,13 @@ def _current_series():
     """(current_league, {item_id: [(t_epoch, close_ex, value_ex)] oldest→newest},
     {item_id: (name, category)}) — the current league's daily series. Cached ~5 min."""
     league = get_settings()["league"]
-    return cache.memo(_cache, league, _TTL, lambda: _build_current_series(league))
+    return cache.memo(
+        _cache,
+        league,
+        _TTL,
+        lambda: _build_current_series(league),
+        version=leaguehistory.state["version"],
+    )
 
 
 def _build_current_series(league: str):
@@ -97,11 +109,14 @@ def top_movers(
     min_value_ex: float = MIN_VALUE_EX,
     direction: str = "both",
 ) -> dict:
+    s = get_settings()
+    ver = (digest.state["last_hour"], leaguehistory.state["version"])
     return cache.memo(
         _movers_cache,
-        (get_settings()["league"], window_h, n, min_value_ex, direction),
+        (s["league"], s["reference"], window_h, n, min_value_ex, direction),
         _TTL,
         lambda: _top_movers(window_h, n, min_value_ex, direction),
+        version=ver,
         max_entries=32,
     )
 
@@ -117,6 +132,7 @@ def _top_movers(window_h: int, n: int, min_value_ex: float, direction: str) -> d
     daily closes, in the same base."""
     wd = _win_days(window_h)
     cur_name, series, meta = _current_series()
+    league_latest_t = max((pts[-1][0] for pts in series.values() if pts), default=0)
     liquid = {}
     for iid, pts in series.items():
         medval = statistics.median(p[2] for p in pts)
@@ -139,6 +155,12 @@ def _top_movers(window_h: int, n: int, min_value_ex: float, direction: str) -> d
             exchange_category(name, groups) or cat
         )  # the game's category, as Hold names it
         card = hourly.get(name)
+        if (
+            not card
+            and league_latest_t
+            and (league_latest_t - series[iid][-1][0]) > _STALE_DAILY_DAYS * _DAY
+        ):
+            continue
         # the daily fallback is smoothed exactly like the card's (_median3), or the row and the
         # card it opens disagree for the same asset
         ch, num = (

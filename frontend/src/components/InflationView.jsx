@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react'
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, ReferenceLine, Legend, CartesianGrid } from 'recharts'
 import { api, fmt } from '../lib/api.js'
 import { useApi } from '../lib/hooks.js'
-import { series as SERIES, chart } from '../theme.js'
+import { series as SERIES, chart, color } from '../theme.js'
 import Cur from './Cur.jsx'
 import CurrencyPicker from './CurrencyPicker.jsx'
 import Toggle from './Toggle.jsx'
@@ -10,6 +10,7 @@ import Toggle from './Toggle.jsx'
 // Categorical hues + chart chrome come from the shared theme (single source of truth,
 // enforced by `npm run lint:style`). SERIES is validated colorblind-safe — see theme.js.
 const AXIS = { fill: chart.axis, fontSize: 11 }
+const LEGEND_LABEL = { color: color.ink2 }
 const GRID = chart.grid
 const CURSOR = { stroke: chart.cursor, strokeWidth: 1, strokeDasharray: '3 3', strokeOpacity: 0.5 }
 const day = fmt.hourLabel
@@ -64,7 +65,7 @@ function LeagueAgeChart({ rows, keys, scale, refLine, valueFmt }) {
         <YAxis scale={scale || 'auto'} domain={['auto', 'auto']} tick={AXIS} width={54} axisLine={false} tickLine={false} tickFormatter={v => fmt.n(v, 0)} />
         <Tooltip cursor={CURSOR} content={<ChartTooltip labelFmt={d => `day ${d}`} valueFmt={fmtVal} />} />
         {refLine != null && <ReferenceLine y={refLine} stroke={chart.refLine} strokeDasharray="3 3" />}
-        <Legend wrapperStyle={{ fontSize: 12, paddingTop: 14 }} />
+        <Legend wrapperStyle={{ fontSize: 12, paddingTop: 14 }} labelStyle={LEGEND_LABEL} />
         {keys.map((k, i) => (
           <Line key={k.id} type="monotone" dataKey={k.id} name={k.id + (k.current ? ' (current)' : '')}
             stroke={SERIES[i % SERIES.length]} strokeWidth={k.current ? 2.8 : 1.4}
@@ -164,7 +165,7 @@ export default function InflationView({ league }) {
                 <YAxis domain={['auto', 'auto']} tick={AXIS} width={44} axisLine={false} tickLine={false} tickFormatter={v => v.toFixed(0)} />
                 <Tooltip cursor={CURSOR} content={<ChartTooltip labelFmt={day} valueFmt={v => v.toFixed(1)} nameFmt={nameOf} />} />
                 <ReferenceLine y={100} stroke={chart.refLine} strokeDasharray="3 3" />
-                <Legend wrapperStyle={{ fontSize: 12 }} formatter={nameOf} />
+                <Legend wrapperStyle={{ fontSize: 12 }} labelStyle={LEGEND_LABEL} formatter={nameOf} />
                 {keys.map((k) => !isOn(k) ? null : (
                   <Line key={k.id} type="monotone" dataKey={k.id} stroke={colorOf(k.id)}
                     dot={false} activeDot={{ r: 4, strokeWidth: 2, stroke: 'var(--panel)' }} strokeWidth={1.8} isAnimationActive={false} connectNulls />

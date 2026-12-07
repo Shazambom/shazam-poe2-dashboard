@@ -88,6 +88,12 @@ export default function BoardView() {
   const assetModal = useAssetModal()                 // shared "zoom into any asset by name" modal (pulse-strip items)
   const [err, setErr] = useState(null)
   const refreshPending = useRef(false)
+  const mountedRef = useRef(true)
+  const boardSeqRef = useRef(0)
+  const boardAppliedRef = useRef(0)
+  const pulseSeqRef = useRef(0)
+  const pulseHoldAppliedRef = useRef(0)
+  const pulseMoversAppliedRef = useRef(0)
   const winH = useHorizon(s => s.hours)              // app-wide horizon (topbar picker)
   const tick = useSync(s => s.tick)                  // topbar ⟳ pulse → refresh this view
   const setSyncBusy = useSync(s => s.setBusy)        // drive the topbar ⟳ spinner
@@ -105,8 +111,40 @@ export default function BoardView() {
 
   // The picks ride along so each card's trend is the history of the market it is shown in.
   const numsParam = useMemo(() => Object.entries(numById).map(([c, n]) => `${c}:${n}`).join(','), [numById])
+  const boardKey = `${winH}|${numsParam}`
+  const boardKeyRef = useRef(boardKey)
+  const pulseKeyRef = useRef(winH)
+  useLayoutEffect(() => {
+    if (boardKeyRef.current !== boardKey) {
+      boardKeyRef.current = boardKey
+      boardAppliedRef.current = 0
+    }
+  }, [boardKey])
+  useLayoutEffect(() => {
+    if (pulseKeyRef.current !== winH) {
+      pulseKeyRef.current = winH
+      pulseHoldAppliedRef.current = 0
+      pulseMoversAppliedRef.current = 0
+    }
+  }, [winH])
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const load = async () => {
-    try { setData(await api.board(winH, numsParam)); setErr(null) } catch (e) { setErr(String(e.message || e)) }
+    const reqKey = boardKey
+    const seq = ++boardSeqRef.current
+    try {
+      const next = await api.board(winH, numsParam)
+      if (!mountedRef.current || reqKey !== boardKeyRef.current || seq < boardAppliedRef.current) return
+      boardAppliedRef.current = seq
+      setData(next)
+      setErr(null)
+    } catch (e) {
+      if (!mountedRef.current || reqKey !== boardKeyRef.current || seq < boardAppliedRef.current) return
+      boardAppliedRef.current = seq
+      setErr(String(e.message || e))
+    }
   }
 
   // The board re-rendering IS the confirmation; only a failure toasts.
@@ -138,8 +176,30 @@ export default function BoardView() {
   // SAME window as the board, full universe — a genuinely different ranking. Both come from daily and
   // hourly data, so every 5 minutes while visible (and on coming back to the window) is fresh enough.
   const loadPulse = () => {
-    api.hold(winH, 'all', 'divine').then(setHold).catch(() => setHold(null))
-    api.movers(winH, 3).then(setMovers).catch(() => setMovers(null))
+    const reqKey = winH
+    const seq = ++pulseSeqRef.current
+    api.hold(winH, 'all', 'divine')
+      .then(d => {
+        if (!mountedRef.current || reqKey !== pulseKeyRef.current || seq < pulseHoldAppliedRef.current) return
+        pulseHoldAppliedRef.current = seq
+        setHold(d)
+      })
+      .catch(() => {
+        if (!mountedRef.current || reqKey !== pulseKeyRef.current || seq < pulseHoldAppliedRef.current) return
+        pulseHoldAppliedRef.current = seq
+        setHold(null)
+      })
+    api.movers(winH, 3)
+      .then(d => {
+        if (!mountedRef.current || reqKey !== pulseKeyRef.current || seq < pulseMoversAppliedRef.current) return
+        pulseMoversAppliedRef.current = seq
+        setMovers(d)
+      })
+      .catch(() => {
+        if (!mountedRef.current || reqKey !== pulseKeyRef.current || seq < pulseMoversAppliedRef.current) return
+        pulseMoversAppliedRef.current = seq
+        setMovers(null)
+      })
   }
   usePoll(loadPulse, 5 * 60 * 1000, [winH, tick])
   // Expand a pulse-strip item into the shared detail modal (enlarged graph + volume + change

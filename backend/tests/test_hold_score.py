@@ -846,3 +846,127 @@ def test_native_prices_reads_the_exchange_graph_by_trade_id(monkeypatch):
     assert holdscore.native_prices(["Seraph's Heart", "Unknown Thing"]) == {
         "Seraph's Heart": (293.0, "divine")
     }
+
+
+# ------------------------------------------------ 11. relative liquidity confidence
+
+
+def _realistic_league_board(monkeypatch, *, scale=1.0, days=30, category="all"):
+    """A 20-asset league day with a realistic skewed traded-value distribution:
+    median ~200k ex/day, p90 liquid asset (`Perfect Iron Rune`) at 2M ex/day,
+    top asset at 5M ex/day, and thin assets well below the median."""
+    from app import currencies, movers
+
+    # 20 daily traded values (exalted/day): 10 below median (5k..180k), median at 200k,
+    # up to 2M (90th pct, id=18) and 5M (top, id=20).
+    valvols = [
+        5_000.0,
+        10_000.0,
+        20_000.0,
+        35_000.0,
+        50_000.0,
+        75_000.0,
+        100_000.0,
+        125_000.0,
+        150_000.0,
+        180_000.0,
+        200_000.0,  # index 10 -> value_cut (50th percentile)
+        300_000.0,
+        450_000.0,
+        650_000.0,
+        900_000.0,
+        1_200_000.0,
+        1_600_000.0,
+        2_000_000.0,  # id=18 -> Perfect Iron Rune (p90 liquid asset)
+        3_500_000.0,
+        5_000_000.0,
+    ]
+    cur = {}
+    meta = {}
+    for idx, vv in enumerate(valvols, start=1):
+        # Distinct steady prices so every asset has a well-defined rank and passes MDD_CAP.
+        p0 = 1.0 + idx * 0.5
+        rate = 0.002 + (idx % 5) * 0.003
+        cur[idx] = {a: (p0 * (1 + rate) ** a, vv * scale) for a in range(days)}
+        name = "Perfect Iron Rune" if idx == 18 else f"Item{idx}"
+        cat = "rune" if idx % 2 == 0 else "omen"
+        meta[idx] = (name, cat)
+
+    monkeypatch.setattr(
+        holdscore, "build_context", lambda num_id: ("Now", cur, [], meta)
+    )
+    monkeypatch.setattr(holdscore, "_arc_weights", lambda name: None)
+    monkeypatch.setattr(holdscore, "regime_of", lambda name: None)
+    monkeypatch.setattr(movers, "exchange_cards", lambda names, hours, num=None: {})
+    monkeypatch.setattr(currencies.registry, "resolve_meta", lambda meta_id: "divine")
+    monkeypatch.setattr(holdscore, "exchange_category", lambda name, groups=None: None)
+    return (
+        holdscore._leaderboard(
+            "3d", category, "divine", 291, "Divine Orb", holdscore.CAUTION_K
+        ),
+        cur,
+        meta,
+    )
+
+
+def test_liquid_asset_on_realistic_league_day_gets_high_confidence(monkeypatch):
+    """A 90th-percentile liquid asset (2M ex/day when league median is 200k ex/day) must get high
+    confidence (>= 0.70), not ~0.05-0.10 from an unreachable absolute 30M floor."""
+    board, _cur, _meta = _realistic_league_board(monkeypatch)
+    by_name = {a["name"]: a for a in board["assets"]}
+    assert "Perfect Iron Rune" in by_name
+    assert by_name["Perfect Iron Rune"]["confidence"] >= 0.70
+    # An eligible asset sitting right at the median should read lower than the p90 liquid asset.
+    assert by_name["Item11"]["confidence"] < by_name["Perfect Iron Rune"]["confidence"]
+
+
+def test_thin_asset_below_median_gets_low_confidence():
+    """A genuinely thin asset well below the league's median traded value still gets low
+    confidence (< 0.33), and zero traded value always gives 0.0."""
+    median_cut = 200_000.0
+    thin = m(0.1, valvol=25_000.0, n=30)
+    zero = m(0.1, valvol=0.0, n=30)
+    liquid = m(0.1, valvol=2_000_000.0, n=30)
+    assert holdscore.confidence(thin, median_cut) < 0.33
+    assert holdscore.confidence(zero, median_cut) == 0.0
+    assert holdscore.confidence(liquid, median_cut) >= 0.70
+
+
+def test_confidence_is_scale_invariant_across_league_inflation(monkeypatch):
+    """Scaling all league traded values by 10x must leave every asset's confidence invariant."""
+    base, _c1, _m1 = _realistic_league_board(monkeypatch, scale=1.0)
+    inflated, _c2, _m2 = _realistic_league_board(monkeypatch, scale=10.0)
+    base_conf = {a["id"]: a["confidence"] for a in base["assets"]}
+    inflated_conf = {a["id"]: a["confidence"] for a in inflated["assets"]}
+    assert base_conf == inflated_conf
+
+
+def test_confidence_change_leaves_hold_ranking_order_unchanged(monkeypatch):
+    """Owner ruling: Hold's ranking order and scores (`hold_rank`) must remain completely
+    unchanged by how confidence is scaled."""
+    board, cur, meta = _realistic_league_board(monkeypatch, scale=1.0)
+    inflated, _c2, _m2 = _realistic_league_board(monkeypatch, scale=10.0)
+    entries = [
+        (iid, meta[iid][0], meta[iid][1], holdscore._metrics(s, 3), s)
+        for iid, s in cur.items()
+    ]
+    cut = holdscore.value_cut([e[3] for e in entries])
+    expected_board, expected_scores = holdscore._rank(
+        entries, holdscore.CAUTION_K, cut, 29, [], None, 3
+    )
+    assert [a["id"] for a in board["assets"]] == [e[0] for e in expected_board]
+    assert [a["hold"] for a in board["assets"]] == [
+        round(expected_scores[e[0]] * 100) for e in expected_board
+    ]
+    assert [(a["id"], a["hold"]) for a in board["assets"]] == [
+        (a["id"], a["hold"]) for a in inflated["assets"]
+    ]
+
+
+def test_confidence_does_not_depend_on_the_category_you_view(monkeypatch):
+    """Confidence reads the whole day's universe cut, so filtering by category cannot shift it."""
+    all_board, _c1, _m1 = _realistic_league_board(monkeypatch, category="all")
+    rune_board, _c2, _m2 = _realistic_league_board(monkeypatch, category="rune")
+    all_conf = {a["id"]: a["confidence"] for a in all_board["assets"]}
+    rune_conf = {a["id"]: a["confidence"] for a in rune_board["assets"]}
+    assert rune_conf and all(all_conf[i] == v for i, v in rune_conf.items())

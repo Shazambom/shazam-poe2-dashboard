@@ -8,6 +8,12 @@ import Wealth from './Wealth.jsx'
 // route-shaped dict (loops AND open conversion paths): it reads path/path_names/kinds/steps.
 const RECIPE_GLYPH = { disenchant: '⊖', combine: '⊕', reforge: '⟳', vendor: '⇄' }
 
+const hopTitle = (kind, step) => {
+  if (kind !== 'recipe') return `${fmt.rate(step.rate)} per unit`
+  const label = [step.meta?.kind, step.meta?.name].filter(Boolean).join(': ') || 'recipe'
+  return `${label} · ${fmt.rate(step.rate)} per unit · no gold`
+}
+
 export function Loop({ r }) {
   return (
     <span className="loop">
@@ -17,11 +23,8 @@ export function Loop({ r }) {
             const step = r.steps[i - 1]
             const kind = r.kinds[i - 1]
             const glyph = kind === 'recipe' ? (RECIPE_GLYPH[step.meta?.kind] ?? '⊕') : null
-            const title = kind === 'recipe'
-              ? `${step.meta?.kind ?? 'recipe'}: ${step.meta?.name ?? ''} · ${fmt.rate(step.rate)} per unit · no gold`
-              : `${kind} · ${fmt.rate(step.rate)} per unit`
             return (
-              <span className="hop" title={title}>
+              <span className="hop" title={hopTitle(kind, step)}>
                 <i className={`k ${kind}`} />{glyph && <b className="recipe-glyph">{glyph}</b>}{fmt.rate(step.rate)}
               </span>
             )
@@ -36,7 +39,7 @@ export function Loop({ r }) {
 // The expanded row is the trade list (first-contact audit, 2026-10-08): each step as a sentence a player would say,
 // where it happens and what it costs. The engine's figures (score parts, quote ages, loop value) stay in the engine.
 const stepText = (s) => {
-  const amt = (n, id, name) => <><b>{fmt.n(n, 2)}</b> <Cur id={id} name={name} size={16} /></>
+  const amt = (n, id, name) => <><b>{fmt.n(n, 2)}</b> <Cur id={id} name={name} size={16} text /></>
   if (s.kind === 'recipe') return <>{s.meta?.name || 'Recipe'}: {amt(s.in, s.from, s.from_name)} → {amt(s.out, s.to, s.to_name)}</>
   return <>Buy {amt(s.out, s.to, s.to_name)} with {amt(s.in, s.from, s.from_name)}</>
 }

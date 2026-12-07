@@ -15,9 +15,11 @@ rebased to its own day-0 = 100 and plotted by day-of-league, so you can read
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
+import threading
 import time
 import urllib.parse
 from string import Template
@@ -35,14 +37,53 @@ def _slug(s):
     return re.sub(r"[^a-z0-9]+", "-", str(s).lower()).strip("-")
 
 
-_scout_cache: dict[str, tuple[float, dict]] = {}
+state = {"version": 0}
+_batch_lock = threading.Lock()
+_batch_depth = 0
+_batch_dirty = False
+
+
+def mark_dirty() -> None:
+    """Record a `league_daily` write: bump `state['version']` immediately outside a batch,
+    or defer to a single bump when the outermost `batch_writes()` exits."""
+    global _batch_dirty
+    with _batch_lock:
+        if _batch_depth > 0:
+            _batch_dirty = True
+        else:
+            state["version"] += 1
+
+
+@contextlib.contextmanager
+def batch_writes():
+    """Coalesce `league_daily` writes into one `state['version']` bump when the batch finishes."""
+    global _batch_depth, _batch_dirty
+    with _batch_lock:
+        _batch_depth += 1
+    try:
+        yield
+    finally:
+        with _batch_lock:
+            _batch_depth -= 1
+            if _batch_depth == 0 and _batch_dirty:
+                _batch_dirty = False
+                state["version"] += 1
+
+
+_scout_cache: dict = {}
 
 
 def scout_prices(league: str) -> dict[str, float]:
     """Latest poe2scout close (in Exalted) per currency for `league`, keyed by BOTH
     lowercased name and slug — so the board can price currencies the currency-exchange
     graph doesn't cover (e.g. Hinekora's Lock, omens). 5-min TTL cached."""
-    return cache.memo(_scout_cache, league, 300, lambda: _scout_prices(league))
+    return cache.memo(
+        _scout_cache,
+        league,
+        300,
+        lambda: _scout_prices(league),
+        version=state["version"],
+    )
 
 
 def scout_lookup(table: dict, trade_id: str):
@@ -77,7 +118,7 @@ def _scout_prices(league: str) -> dict[str, float]:
     return out
 
 
-_shist_cache: dict[str, tuple[float, dict]] = {}
+_shist_cache: dict = {}
 
 
 def scout_history(league: str, days: int = 60) -> dict[str, list]:
@@ -85,7 +126,13 @@ def scout_history(league: str, days: int = 60) -> dict[str, list]:
     keyed by lowercased name AND slug — so the board can draw a sparkline for currencies
     the GGG exchange digest doesn't cover (Hinekora's Lock, omens, …). Each value is a
     list of {t: epoch_seconds, v: close}, oldest→newest. 5-min TTL cached."""
-    return cache.memo(_shist_cache, league, 300, lambda: _scout_history(league, days))
+    return cache.memo(
+        _shist_cache,
+        league,
+        300,
+        lambda: _scout_history(league, days),
+        version=state["version"],
+    )
 
 
 def _scout_history(league: str, days: int) -> dict[str, list]:
@@ -370,6 +417,7 @@ def _apply_meta_bridge(bridge: tuple[dict, dict]) -> None:
 
     registry._apply_bridge(*bridge)
     arbitrage.invalidate_caches()
+    arbitrage.invalidate_economy_caches()
 
 
 _DELETE_WITHDRAWN_DAYS = Template(
@@ -392,6 +440,7 @@ def _store_item_history(
             c.executemany(
                 "INSERT OR REPLACE INTO league_daily VALUES (?,?,?,?,?,?)", rows
             )
+        mark_dirty()
     db.kv_set(f"lh_fetch:{name}:{item_id}", time.time())
     # A past league with no more pages is fully captured, rows or none: mark it final (an item
     # poe2scout has no history for would otherwise be refetched every crawl).
@@ -557,76 +606,77 @@ async def backfill(force: bool = False, full: bool = True) -> CrawlResult:
             return {"error": str(exc)}
         progress["leagues_total"] = len(leagues)
         was_current, stored = await finish_write(_start_crawl, leagues)
-        for li, lg in enumerate(leagues):
-            name, current = lg.get("Value"), bool(lg.get("IsCurrent"))
-            if not name:
-                continue
-            item_ids = set(ITEMS)
-            if full:
-                try:
-                    item_ids = await _universe(name)
-                except Exception as exc:
-                    log.warning("poe2scout universe %s failed: %s", name, exc)
-            complete, fetched_at = await run_in_threadpool(_marks, name)
-            have = {i for (lg, i) in stored if lg == name}
-            if current and full:
-                # Sticky: an item this league already holds history for keeps being crawled after its
-                # spot price dips under the floor, so its series never silently stops. The floor only
-                # decides which new items join.
-                item_ids |= have
-            todo, tally = plan_league(
-                item_ids, current, force, have, complete, fetched_at, time.time()
-            )
-            tally.update({"fetched": 0, "errors": 0, "empty": 0})
-            progress.update(
-                {
-                    "league": name,
-                    "league_total": len(todo),
-                    "league_done": 0,
-                    "leagues_done": li,
-                    "phase": "crawling",
-                    "updated": time.time(),
-                }
-            )
-            t0 = time.time()
-            for item_id in todo:
-                progress["league_done"] += 1
-                progress["updated"] = time.time()
-                attempted += 1
-                try:
-                    n = await fetch_item(name, item_id, current)
-                    tally["fetched"] += 1
-                except Exception as exc:
-                    tally["errors"] += 1
-                    errors += 1
-                    log.warning(
-                        "poe2scout history %s/%s failed: %s", name, item_id, exc
-                    )
+        with batch_writes():
+            for li, lg in enumerate(leagues):
+                name, current = lg.get("Value"), bool(lg.get("IsCurrent"))
+                if not name:
                     continue
-                if n:
-                    fetched[f"{name}/{item_id}"] = n
-                else:
-                    tally["empty"] += 1
-            # Beta telemetry: why this league did or did not crawl (counts only), and whether that
-            # was a full-sync fallback (a T0 blocker).
-            devtelemetry.tlog(
-                "lh",
-                f"league={name!r} current={current} was_current={name in was_current} items={len(item_ids)} complete={tally['complete']} fresh={tally['fresh']} fetched={tally['fetched']} empty={tally['empty']} errors={tally['errors']} s={time.time() - t0:.0f}",
-            )
-            stored_hits = sum(1 for i in item_ids if stored.get((name, i)))
-            verdict = crawl_verdict(
-                current,
-                len(item_ids),
-                tally["fetched"],
-                stored_hits,
-                was_current=name in was_current,
-            )
-            if verdict and not force:
-                devtelemetry.t0(
-                    verdict,
-                    f"league={name!r} current={current} items={len(item_ids)} fetched={tally['fetched']} stored={stored_hits} complete_marks={tally['complete']}",
+                item_ids = set(ITEMS)
+                if full:
+                    try:
+                        item_ids = await _universe(name)
+                    except Exception as exc:
+                        log.warning("poe2scout universe %s failed: %s", name, exc)
+                complete, fetched_at = await run_in_threadpool(_marks, name)
+                have = {i for (lg, i) in stored if lg == name}
+                if current and full:
+                    # Sticky: an item this league already holds history for keeps being crawled after its
+                    # spot price dips under the floor, so its series never silently stops. The floor only
+                    # decides which new items join.
+                    item_ids |= have
+                todo, tally = plan_league(
+                    item_ids, current, force, have, complete, fetched_at, time.time()
                 )
-        _cache.clear()  # fresh data → drop cross()/marketcap() caches
+                tally.update({"fetched": 0, "errors": 0, "empty": 0})
+                progress.update(
+                    {
+                        "league": name,
+                        "league_total": len(todo),
+                        "league_done": 0,
+                        "leagues_done": li,
+                        "phase": "crawling",
+                        "updated": time.time(),
+                    }
+                )
+                t0 = time.time()
+                for item_id in todo:
+                    progress["league_done"] += 1
+                    progress["updated"] = time.time()
+                    attempted += 1
+                    try:
+                        n = await fetch_item(name, item_id, current)
+                        tally["fetched"] += 1
+                    except Exception as exc:
+                        tally["errors"] += 1
+                        errors += 1
+                        log.warning(
+                            "poe2scout history %s/%s failed: %s", name, item_id, exc
+                        )
+                        continue
+                    if n:
+                        fetched[f"{name}/{item_id}"] = n
+                        mark_dirty()
+                    else:
+                        tally["empty"] += 1
+                # Beta telemetry: why this league did or did not crawl (counts only), and whether that
+                # was a full-sync fallback (a T0 blocker).
+                devtelemetry.tlog(
+                    "lh",
+                    f"league={name!r} current={current} was_current={name in was_current} items={len(item_ids)} complete={tally['complete']} fresh={tally['fresh']} fetched={tally['fetched']} empty={tally['empty']} errors={tally['errors']} s={time.time() - t0:.0f}",
+                )
+                stored_hits = sum(1 for i in item_ids if stored.get((name, i)))
+                verdict = crawl_verdict(
+                    current,
+                    len(item_ids),
+                    tally["fetched"],
+                    stored_hits,
+                    was_current=name in was_current,
+                )
+                if verdict and not force:
+                    devtelemetry.t0(
+                        verdict,
+                        f"league={name!r} current={current} items={len(item_ids)} fetched={tally['fetched']} stored={stored_hits} complete_marks={tally['complete']}",
+                    )
         progress.update(
             {
                 "running": False,
@@ -644,13 +694,13 @@ async def backfill(force: bool = False, full: bool = True) -> CrawlResult:
 
 
 # cross()/marketcap() only change on the 12h backfill; cache their aggregation
-# (cleared by backfill on new data).
+# (versioned via state["version"]).
 _cache: dict[str, dict] = {}
 _CACHE_TTL_S = 600
 
 
 def _cached(key: str, build):
-    return cache.memo(_cache, key, _CACHE_TTL_S, build)
+    return cache.memo(_cache, key, _CACHE_TTL_S, build, version=state["version"])
 
 
 def _finalize(leagues: list[dict]) -> list[dict]:

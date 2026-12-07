@@ -313,6 +313,8 @@ def _series(g, c: str, n: str, window_h: int, history, seen=()) -> list[dict]:
             for h in history(n, c, window_h)
             if h["rate"]
         ]
+    if n == g.s["reference"]:
+        return _to_ref(g, c, window_h, history, seen)
     to_ref_c = _to_ref(g, c, window_h, history, seen)
     to_ref_n = _to_ref(g, n, window_h, history, seen)
     if len(to_ref_c) < 2 or len(to_ref_n) < 2:
@@ -374,16 +376,19 @@ def _row(
     if not rv.get(shown):
         shown = R
     # ONE decision for the whole row: does the card's own market with `shown` price it (the value
-    # table)? Then source, freshness and the trend all describe THAT market; otherwise they all
-    # describe the reference market. (Bid/ask/spread were cut on 2026-09-23: with the bulk-exchange
-    # books gone the digest gives one window rate both ways, so they were the number twice.)
+    # table)? Then source, freshness and the trend all describe THAT market; otherwise source and
+    # freshness describe the market that actually prices `c` (`g.priced_by.get(c)`), falling back
+    # to the reference market only when nothing in `priced_by` prices `c` (e.g. scout-only assets).
+    # (Bid/ask/spread were cut on 2026-09-23: with the bulk-exchange books gone the digest gives
+    # one window rate both ways, so they were the number twice.)
     # The card's own market prices it when that market is the one the value table used (either
     # orientation — Graph.priced_by says so). Deriving it from a float identity instead silently
     # failed on every live pair with a spread, and those cards fell back to the reference market.
-    own_market = shown != R and (
-        g.priced_by.get(c) == shown or g.priced_by.get(shown) == c
+    mkt = (
+        shown
+        if (shown != R and g.priced_by.get(shown) == c)
+        else (g.priced_by.get(c) or R)
     )
-    mkt = shown if own_market else R
     buy_edge = g.market_edge(mkt, c)  # c per mkt (the market, never a recipe)
     sell_edge = g.market_edge(c, mkt)  # mkt per c
     edges = [e for e in (buy_edge, sell_edge) if e]

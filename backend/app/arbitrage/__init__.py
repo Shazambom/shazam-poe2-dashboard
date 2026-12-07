@@ -54,11 +54,20 @@ from .routes import stream_routes as stream_routes
 
 
 def invalidate_caches() -> None:
-    """Drop the graph + route + board caches (call after settings changes, e.g. league switch,
-    reference, watchlist, or hub_count — so a settings edit reflects immediately)."""
+    """Drop the graph + route + board + activity caches (call after capital, recipe, or graph-affecting
+    settings changes so route/board views reflect immediately)."""
     from .. import cache, digest
 
     cache.clear(_graph_mod._graph_cache)
     cache.clear(_routes_mod._route_cache)
     cache.clear(_board_mod._board_cache)
     cache.clear(digest._activity_cache)
+
+
+def invalidate_economy_caches() -> None:
+    """Drop Hold/Movers ranking caches that depend on exchange-graph pricing settings or meta-bridge
+    mappings (while keeping pure daily series caches warm)."""
+    from .. import cache, holdscore, movers
+
+    cache.clear(holdscore._cache)
+    cache.clear(movers._movers_cache)

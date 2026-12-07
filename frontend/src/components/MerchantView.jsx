@@ -4,7 +4,7 @@ import { ignoredError } from '../lib/ignoredError.js'
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/shallow'
 import { api, bus, copyText, fmt, toast, undoToast } from '../lib/api.js'
-import { useStatus, ensureSettings } from '../lib/statusStore.js'
+import { useStatus } from '../lib/statusStore.js'
 import { useSync } from '../lib/syncStore.js'
 import { useWorkspace, loadWorkspace } from '../lib/workspaceStore.js'
 import { useCurrencies } from '../lib/icons.js'
@@ -160,9 +160,10 @@ function errorLabel(err) {
 }
 
 function whyFlagged(row, curName) {
+  const sittingAge = (row.ageLabel || '').replace(/\s+ago$/, '') || '3d+'
   if (row.verdict === 'vendor') {
     const verb = row.vendorVerb === 'Disenchant' ? 'Disenchant or vendor it' : 'Vendor it'
-    return `Sitting ${row.ageLabel || '3d+'} at low value. ${verb} to clear a slot in Ange's shop.`
+    return `Sitting ${sittingAge} at low value. ${verb} to clear a slot in Ange's shop.`
   }
   if (row.verdict === 'reprice') {
     const pct = Math.round((row.bleedPct || 0) * 100)
@@ -172,7 +173,7 @@ function whyFlagged(row, curName) {
     return `${curName} dropped ${pct}% vs Divine since you listed this (${row.ageLabel || 'earlier'}). Update your ask.`
   }
   if (row.verdict === 'cut') {
-    return `Sitting ${row.ageLabel || '3d+'} with no buyer. Drop the price using the steps below or check the current floor.`
+    return `Sitting ${sittingAge} with no buyer. Drop the price using the steps below or check the current floor.`
   }
   return `Listed ${row.ageLabel || 'recently'} — no action needed yet.`
 }
@@ -194,7 +195,6 @@ export default function MerchantView({ league }) {
   const statusLoaded = useStatus(s => s.status !== null)
   const statusLeague = useStatus(s => s.status?.league || '')
   const ref = useStatus(s => s.status?.reference || 'exalted')
-  const unitChoice = useStatus(s => s.settings?.stash_unit) ?? null
   const oauthAccount = useStatus(s => (s.status?.oauth?.logged_in ? (s.status?.oauth?.username || '').trim() : ''))
   const sessionConnected = useStatus(s => Boolean(s.status?.session?.connected))
   const sessionSetAt = useStatus(s => s.status?.session?.set_at ?? '')
@@ -248,7 +248,6 @@ export default function MerchantView({ league }) {
 
   useEffect(() => {
     mountedRef.current = true
-    ensureSettings().catch(() => ignoredError('load merchant settings'))
     return () => {
       mountedRef.current = false
       useSync.getState().setBusy(false)
@@ -527,8 +526,8 @@ export default function MerchantView({ league }) {
     [shop, summary.count, isFilteredView, shown, shopTotalRef],
   )
 
-  // Honor Stash's stash_unit preference and keep one common scale across Ask comparisons (CLAUDE.md).
-  const pairUnit = stashUnit(shopTotalRef, ref, wealthPrices, unitChoice)
+  // Auto-scale from Merchant's own shop total (ignoring Stash's pinned stash_unit) and keep one common scale across Ask comparisons (CLAUDE.md).
+  const pairUnit = stashUnit(shopTotalRef, ref, wealthPrices, null)
   const commonUnit = pairUnit || 'divine'
 
   const floorInputs = useMemo(() => ({ enriched, sel, prices, wealthPrices, exchangeFn }), [enriched, sel, prices, wealthPrices, exchangeFn])

@@ -39,6 +39,14 @@ function ModFamily({ row, open, ilvl, floor, perTier, affix, onToggle, onTrade, 
               {onTrade && <button type="button" className="btn small" data-trade={family.id} onClick={() => onTrade(affix, family.id)}>Search on trade</button>}
             </span>
           </div>
+          {family.tiers.length > 0 && (
+            <div className="mods-tier muted" style={{ fontSize: 11.5 }}>
+              <span className="mods-num">Tier</span>
+              {named && <span className="mods-tier-name">Name</span>}
+              <span className="mods-num" title="Required item level">ilvl</span>
+              <span className="mods-text">Mod</span>
+            </div>
+          )}
           {family.tiers.map((t, i) => {
             const band = bandOf(t, ilvl, floor)
             return (

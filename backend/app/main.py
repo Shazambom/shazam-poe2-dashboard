@@ -462,13 +462,27 @@ class SettingsPatch(BaseModel):
 # Settings the market graph never reads: route results are keyed on the Stash switches and Capital is
 # not cached, so flipping one rebuilds nothing.
 SETTINGS_OUTSIDE_THE_GRAPH = frozenset({"stash_counted", "stash_unit"})
+SETTINGS_AFFECTING_ECONOMY = frozenset(
+    {
+        "league",
+        "reference",
+        "allow_digest_edges",
+        "digest_max_age_h",
+        "live_max_age_s",
+        "min_edge_volume_ref_per_h",
+        "min_edge_depth",
+    }
+)
 
 
 @app.put("/api/settings")
 def put_settings(body: SettingsPatch):
     saved = save_settings(body.patch)
-    if set(body.patch) - SETTINGS_OUTSIDE_THE_GRAPH:
+    keys = set(body.patch)
+    if keys - SETTINGS_OUTSIDE_THE_GRAPH:
         arbitrage.invalidate_caches()  # league/reference/etc. change what the graph means
+    if keys & SETTINGS_AFFECTING_ECONOMY:
+        arbitrage.invalidate_economy_caches()
     return saved
 
 

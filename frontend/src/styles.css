@@ -136,6 +136,10 @@ html[data-theme="vaal"] { --grp-mix: 78%; }
 /* The light preset: the few translucent-white fills that give depth on dark surfaces become translucent-black. */
 :root[data-theme="divinity"] .sk { background: linear-gradient(100deg, rgba(0,0,0,.04) 30%, rgba(0,0,0,.09) 50%, rgba(0,0,0,.04) 70%); background-size: 220% 100%; }
 :root[data-theme="divinity"] .pulse-rank, :root[data-theme="divinity"] .cd-stat, :root[data-theme="divinity"] .pulse-group { background-color: rgba(0,0,0,.05); }
+:root[data-theme="divinity"] .pulse-group.holds .pulse-group-label, :root[data-light="1"] .pulse-group.holds .pulse-group-label { color: var(--gold); }
+:root[data-theme="divinity"] .pulse-group.movers .pulse-group-label, :root[data-light="1"] .pulse-group.movers .pulse-group-label { color: color-mix(in srgb, var(--live) 70%, var(--ink)); }
+:root[data-theme="divinity"] .conf-mid, :root[data-light="1"] .conf-mid { color: color-mix(in srgb, var(--gold) 78%, var(--ink)); }
+:root[data-theme="divinity"] .conf-lo, :root[data-light="1"] .conf-lo { background: color-mix(in srgb, var(--muted) 18%, transparent); color: var(--ink-2); }
 :root[data-theme="divinity"] .price-tile::before { background: linear-gradient(90deg, transparent, rgba(255,255,255,.6), transparent); }
 :root[data-theme="divinity"] .topbar { box-shadow: 0 1px 0 rgba(255,255,255,.5) inset, 0 2px 14px rgba(0,0,0,.12); }
 :root[data-theme="divinity"] .cmdk-backdrop, :root[data-theme="divinity"] .detail-backdrop { background: rgba(60,40,20,.35); }
@@ -943,10 +947,10 @@ input[type=range] { accent-color: var(--gold); }
 /* card detail modal (centered scale/fade zoom) */
 .detail-backdrop {
   position: fixed; inset: 0; z-index: 200; display: flex; align-items: center; justify-content: center;
-  padding: 24px; background: rgba(8,9,12,.6); backdrop-filter: blur(4px);
+  padding: 16px; background: rgba(8,9,12,.6); backdrop-filter: blur(4px);
 }
 .card-detail {
-  width: min(600px, 94vw); max-height: 88vh; overflow: auto; z-index: 201;
+  width: min(600px, 94vw); max-height: 92vh; overflow: auto; z-index: 201;
   border: 1px solid rgba(var(--accent-rgb),.4); border-radius: 16px;
   background: var(--card-gradient);
   box-shadow: var(--shadow-2), var(--glow-gold); padding: 20px 22px 22px;
@@ -990,7 +994,9 @@ input[type=range] { accent-color: var(--gold); }
 .pt-remove:hover { color: var(--loss); }
 .pt-num-row { margin-top: 6px; font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 5px; }
 .pt-num-row select { font-size: 11px; padding: 1px 4px; background: transparent; color: inherit; border: 1px solid var(--line-strong); border-radius: 5px; max-width: 130px; }
-.pt-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pt-name { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pt-name .cur { max-width: 100%; min-width: 0; overflow: hidden; }
+.pt-name .cur-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pt-name.long { font-size: 12.5px; }   /* a long name shrinks a step before it clips */
 /* Hub glyph: a rare gold accent on the handful of most-central markets (centrality). */
 .pt-hub { flex: none; font-size: 10px; line-height: 1; color: var(--gold); opacity: .85; cursor: help; }
@@ -1037,7 +1043,7 @@ input[type=range] { accent-color: var(--gold); }
 .conf { display: inline-block; min-width: 26px; text-align: center; padding: 1px 5px; border-radius: 3px; font-size: 11px; font-weight: 600; }
 .conf-hi { background: rgba(var(--gain-rgb),.18); color: var(--gain); }
 .conf-mid { background: rgba(var(--accent-rgb),.18); color: var(--gold); }
-.conf-lo { background: color-mix(in srgb, var(--afk) 16%, transparent); color: var(--afk); }   /* caution, not a loss (red is only ever a loss) */   /* caution, not a loss (red is only ever a loss) */
+.conf-lo { background: color-mix(in srgb, var(--afk) 16%, transparent); color: var(--afk); }   /* caution, not a loss (red is only ever a loss) */
 
 /* ---------- inflation ---------- */
 .infl-stats { display: flex; gap: 14px; flex-wrap: wrap; margin: 4px 0 18px; }

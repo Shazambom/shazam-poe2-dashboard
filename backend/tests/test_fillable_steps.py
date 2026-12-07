@@ -527,6 +527,52 @@ def test_pair_activity_sums_all_recent_closed_hours_and_trims_outliers(monkeypat
     assert act["range_24h"][("divine", "wild")] >= 9.0
 
 
+def test_trimmed_range_preserves_fresh_2h_repricing_and_trims_single_hour_glitches():
+    # Sustained fresh 2-hour step up and step down must not be trimmed away.
+    assert digest._trimmed_range([10.0] * 22 + [50.0, 50.0]) == pytest.approx(5.0)
+    assert digest._trimmed_range([50.0] * 22 + [10.0, 10.0]) == pytest.approx(5.0)
+    # Single-hour outlier at the newest or penultimate hour stays trimmed.
+    assert digest._trimmed_range([10.0] * 23 + [50.0]) == pytest.approx(1.0)
+    assert digest._trimmed_range([50.0] * 23 + [10.0]) == pytest.approx(1.0)
+    assert digest._trimmed_range([10.0] * 22 + [50.0, 10.0]) == pytest.approx(1.0)
+
+
+def test_pair_activity_sorts_hours_before_trimmed_range(monkeypatch):
+    """Rows returned newest-first (or arbitrary order) from SQLite must be ordered oldest->newest
+    before _trimmed_range evaluates the newest 2 traded hours."""
+    import contextlib
+    import sqlite3
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        "CREATE TABLE digest_markets "
+        "(league TEXT, hour INTEGER, cur_a TEXT, cur_b TEXT, vol_a REAL, vol_b REAL)"
+    )
+    now_h = 1_800_000_000 - (1_800_000_000 % 3600)
+    # Insert newest hours FIRST (i=1, 2 at px=50; i=3..24 at px=10) so unsorted insertion order
+    # puts the repriced hours at the front instead of the end.
+    for i in range(1, 25):
+        h = now_h - i * 3600
+        px = 50.0 if i <= 2 else 10.0
+        conn.execute(
+            "INSERT INTO digest_markets VALUES (?, ?, ?, ?, ?, ?)",
+            ("L", h, "reprice", "divine", 60.0, 60.0 / px),
+        )
+
+    @contextlib.contextmanager
+    def _q():
+        yield conn
+
+    monkeypatch.setattr(digest.db, "q", _q)
+    monkeypatch.setattr(digest.registry, "resolve_meta", lambda m: m)
+    monkeypatch.setattr(digest.time, "time", lambda: float(now_h + 1800))
+    digest._activity_cache.clear()
+
+    act = digest._pair_activity("L", recent_hours=6, stab_hours=24)
+    assert act["range_24h"][("divine", "reprice")] == pytest.approx(5.0)
+
+
 def test_search_cycles_skips_blocked_edges_before_consuming_cap():
     g = _graph(
         [

@@ -42,7 +42,7 @@ export default function HoldView() {
   const cats = data?.categories ?? ['all']
   const rows = useMemo(() => data?.assets ?? [], [data])
   const delta = data?.delta_days ?? 30
-  const horizon = data?.horizon ?? '3d'       // the holding period the board was ranked for
+  const horizon = data?.horizon ?? `${Math.max(1, Math.round((hours || 24) / 24))}d`       // the holding period the board was ranked for
   const numeraires = data?.numeraires ?? [{ id: 'divine', name: 'Divine Orb' }]
   const numName = data?.numeraire_name ?? 'Divine'
   const unit = { divine: 'Div', mirror: 'Mir', lock: 'Lock' }[numeraire] || 'Div'

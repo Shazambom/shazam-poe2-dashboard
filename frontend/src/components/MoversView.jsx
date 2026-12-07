@@ -31,7 +31,7 @@ export default function MoversView() {
             <tr>
               <th>#</th><th>Asset</th><th>Category</th>
               <th className="num" title={`% change over ${horizon}`}>Change</th>
-              <th className="num" title="Median daily traded value (Exalted/day) — liquidity">Volume</th>
+              <th className="num" title="Median daily traded value — liquidity">Volume</th>
             </tr>
           </thead>
           <tbody>
