@@ -37,7 +37,7 @@
   "src/web/price-check/trade/pathofexile-trade.ts",
   "src/web/price-check/trends/getDetailsId.ts"
  ],
- "syncedAt": "2026-12-11T22:42:29.796Z",
+ "syncedAt": "2026-12-11T22:50:39.279Z",
  "files": {
   "vendor/bundle.cjs": {
    "sha256": "11e10010056a7ec53a79dcd573e78918ae28f368a8fcfaa2244116e50e9e95be",
@@ -92,8 +92,8 @@
    "bytes": 191329
   },
   "data/trade/stats.json": {
-   "sha256": "64a580360558805d90da30f43f90a90542e46f358a54fdb634ceaf4198441b14",
-   "bytes": 876632
+   "sha256": "e0c32b2dc3dc87b5ec78cc24c11ae2cf7f12997feb8b8a1e142464bbba3541ed",
+   "bytes": 877055
   }
  }
 }
