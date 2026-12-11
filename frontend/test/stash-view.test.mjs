@@ -53,6 +53,7 @@ test('group accents are tokens in :root; every theme preset sets how much of the
   const root = css.slice(css.indexOf(':root {'), css.indexOf('}', css.indexOf(':root {')))
   assert.match(root, /--grp-mix:/)
   assert.match(root, /--grp-currency:\s*#[0-9a-f]{6}/i)
+  assert.match(root, /--grp-conquerors:\s*#[0-9a-f]{6}/i)
   for (const t of ['ash', 'divinity', 'azmeri']) {
     assert.match(css, new RegExp(`html\\[data-theme="${t}"\\][^{]*\\{[^}]*--grp-mix`), `${t} tunes --grp-mix`)
   }

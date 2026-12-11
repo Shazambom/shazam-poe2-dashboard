@@ -31,8 +31,10 @@ function candidateLogPaths(platform = process.platform, home = os.homedir()) {
   }
   if (platform === 'darwin') {
     return [
-      path.join(home, 'Library', 'Caches', 'com.GGG.PathOfExile', 'Logs', 'Client.txt'),
+      path.join(home, 'Library', 'Caches', 'com.GGG.PathOfExile2', 'Logs', 'Client.txt'),
+      path.join(home, 'Library', 'Application Support', 'Path of Exile 2', 'logs', 'Client.txt'),
       path.join(home, 'Library', 'Application Support', 'Steam', 'steamapps', 'common', 'Path of Exile 2', 'logs', 'Client.txt'),
+      path.join(home, 'Library', 'Caches', 'com.GGG.PathOfExile', 'Logs', 'Client.txt'),
     ]
   }
   // Linux (Steam/Proton).
@@ -49,8 +51,8 @@ async function isReadable(p) {
   try { await fsp.access(p, fs.constants.R_OK); return true } catch { return false }
 }
 
-async function findLog() {
-  for (const p of candidateLogPaths()) {
+async function findLog(platform = process.platform, home = os.homedir()) {
+  for (const p of candidateLogPaths(platform, home)) {
     if (await isReadable(p)) return p
   }
   return null
@@ -161,4 +163,4 @@ class LogWatcher {
   }
 }
 
-module.exports = { LogWatcher, candidateLogPaths }
+module.exports = { LogWatcher, candidateLogPaths, findLog }

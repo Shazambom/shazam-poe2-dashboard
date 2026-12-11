@@ -68,7 +68,7 @@ export function itemCardProps(item) {
   if (it.ilvl != null) blocks.push({ kind: 'ilvl', lines: [{ text: `Item Level: ${it.ilvl}` }] })
   const reqs = (it.requirements || []).map(propertyLine).filter(p => p.text)
   if (reqs.length) blocks.push({ kind: 'requirements', lines: [{ text: 'Requires ' + reqs.map(r => r.text).join(', ') }] })
-  for (const [key, kind] of [['enchantMods', 'enchant'], ['runeMods', 'rune'], ['implicitMods', 'implicit'], ['explicitMods', 'explicit'], ['craftedMods', 'crafted'], ['fracturedMods', 'fractured']]) {
+  for (const [key, kind] of [['enchantMods', 'enchant'], ['runeMods', 'rune'], ['implicitMods', 'implicit'], ['explicitMods', 'explicit'], ['desecratedMods', 'desecrated'], ['mutatedMods', 'mutated'], ['craftedMods', 'crafted'], ['fracturedMods', 'fractured']]) {
     const lines = (it[key] || []).map(modText).filter(Boolean)
     if (lines.length) blocks.push({ kind, lines: lines.map(text => ({ text })) })
   }

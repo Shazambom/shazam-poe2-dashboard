@@ -36,6 +36,7 @@ GGPK = "https://ggpk.exposed"
 # the old /poe2/data/<file> paths 302 to an HTML viewer page.
 GGPK_FILE = GGPK + "/files?q=download&adapter=poe2&path=poe2://data/balance/{name}"
 SCHEMA_URL = "https://github.com/poe-tool-dev/dat-schema/releases/download/latest/schema.min.json"
+SCHEMA_MAX_AGE = 7 * 86400
 MAGIC = b"\xbb" * 8
 NULL_ROW = 0xFEFEFEFEFEFEFEFE
 CACHE = DATA_DIR / "gamedata"
@@ -92,16 +93,17 @@ class Dat:
         return self.raw[p:end].decode("utf-16-le", errors="replace")
 
 
-def column_offsets(columns: list[dict]) -> dict[str, tuple[int, str]]:
-    """{name: (offset, type)} for named columns; unnamed ones still take space."""
-    out, off = {}, 0
+def column_offsets(columns: list[dict]) -> tuple[dict[str, tuple[int, str]], int]:
+    """({name: (offset, type)}, row_width) for named columns; unnamed ones still take space."""
+    out: dict[str, tuple[int, str]] = {}
+    off = 0
     for i, c in enumerate(columns):
         t = "array" if c.get("array") else c["type"]
         if c.get("name"):
             out[c["name"]] = (off, t)
         out[f"_{i}"] = (off, t)
         off += SIZES[t]
-    return out
+    return out, off
 
 
 def read(dat: Dat, r: bytes, off: int, t: str):
@@ -127,16 +129,41 @@ def read(dat: Dat, r: bytes, off: int, t: str):
 def _read_cache[T](
     path: Path, max_age: int, read_file: Callable[[Path], T]
 ) -> T | None:
+    if max_age <= 0:
+        return None
     with _file_cache_lock:
         if path.exists() and time.time() - path.stat().st_mtime < max_age:
             return read_file(path)
     return None
 
 
+def _read_raw_cache(path: Path) -> bytes | None:
+    with _file_cache_lock:
+        try:
+            return path.read_bytes()
+        except FileNotFoundError:
+            return None
+        except OSError:
+            log.warning("ignoring unreadable cached file %s", path)
+            return None
+
+
 def _write_cache(path: Path, content: bytes) -> None:
     with _file_cache_lock:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
+
+
+def _read_version() -> str | None:
+    path = CACHE / "version"
+    with _file_cache_lock:
+        try:
+            return path.read_text(encoding="utf-8").strip() or None
+        except FileNotFoundError:
+            return None
+        except (OSError, UnicodeDecodeError):
+            log.warning("ignoring unreadable cached version file %s", path)
+            return None
 
 
 async def _get(url: str, name: str, max_age_s: int) -> bytes:
@@ -150,23 +177,73 @@ async def _get(url: str, name: str, max_age_s: int) -> bytes:
         raise ValueError(
             f"{name}: got HTML instead of a data file (URL layout changed?)"
         )
+    if name == "schema.min.json":
+        await run_in_threadpool(_parse_schema, r.content)
     await finish_write(_write_cache, path, r.content)
     return r.content
+
+
+def _schema_table(schema: dict, name: str, valid_for: int) -> list[dict]:
+    for t in schema["tables"]:
+        if t["name"] == name and t["validFor"] in (valid_for, 3):
+            return t["columns"]
+    raise KeyError(name)
+
+
+def _ce_layout(schema: dict) -> tuple[dict[str, tuple[int, str]], int]:
+    return column_offsets(_schema_table(schema, "CurrencyExchange", 2))
+
+
+def _parse_schema(
+    raw: bytes,
+) -> tuple[dict[str, tuple[int, str]], int, dict[str, tuple[int, str]]]:
+    schema = json.loads(raw)
+    cols, expected = _ce_layout(schema)
+    cat_cols, _ = column_offsets(_schema_table(schema, "CurrencyExchangeCategories", 3))
+    return cols, expected, cat_cols
+
+
+async def _fetch_version() -> str | None:
+    try:
+        v = await gateway.request("GET", f"{GGPK}/version?poe=2", policy="static")
+        return (v.text.strip()[:40] or None) if v.status_code == 200 else None
+    except Exception:
+        log.debug("could not read the game data version", exc_info=True)
+        return None
+
+
+async def _load_schema(
+    max_age_s: int,
+) -> tuple[dict[str, tuple[int, str]], int, dict[str, tuple[int, str]], bool]:
+    """Fetch and parse schema.min.json, falling back to cached bytes if refresh fails."""
+    try:
+        schema_raw = await _get(SCHEMA_URL, "schema.min.json", max_age_s)
+        cols, expected, cat_cols = await run_in_threadpool(_parse_schema, schema_raw)
+        return cols, expected, cat_cols, max_age_s > 0
+    except Exception as exc:
+        cached_schema = await run_in_threadpool(
+            _read_raw_cache, CACHE / "schema.min.json"
+        )
+        if cached_schema is None:
+            raise
+        cols, expected, cat_cols = await run_in_threadpool(_parse_schema, cached_schema)
+        log.warning("schema refresh failed; falling back to cached schema: %s", exc)
+        return cols, expected, cat_cols, False
 
 
 async def refresh(force: bool = False) -> dict:
     """Download tables, parse, and store {trade_id/metadata_id: fee} in kv."""
     max_age = 0 if force else 86400
     try:
-        version = None
-        try:
-            v = await gateway.request("GET", f"{GGPK}/version?poe=2", policy="static")
-            version = v.text.strip()[:40] if v.status_code == 200 else None
-        except Exception:
-            log.debug("could not read the game data version", exc_info=True)
-        if version and version != state.get("version"):
+        version = await _fetch_version()
+        prev_version = state.get("version")
+        if not force and version and prev_version is None:
+            prev_version = await run_in_threadpool(_read_version)
+        version_changed = bool(version and version != prev_version)
+        if version_changed:
             max_age = 0
-        schema = json.loads(await _get(SCHEMA_URL, "schema.min.json", 7 * 86400))
+        schema_max_age = 0 if (force or version_changed) else SCHEMA_MAX_AGE
+        cols, expected, cat_cols, can_retry_schema = await _load_schema(schema_max_age)
         ce_raw = await _get(
             GGPK_FILE.format(name="currencyexchange.datc64"),
             "currencyexchange.datc64",
@@ -187,18 +264,20 @@ async def refresh(force: bool = False) -> dict:
         log.warning("gold fee refresh failed: %s", exc)
         return await run_in_threadpool(fees)
 
-    def table(name: str, valid_for: int) -> list[dict]:
-        for t in schema["tables"]:
-            if t["name"] == name and t["validFor"] in (valid_for, 3):
-                return t["columns"]
-        raise KeyError(name)
-
     ce = Dat(ce_raw)
-    cols = column_offsets(table("CurrencyExchange", 2))
-    expected = sum(
-        SIZES["array" if c.get("array") else c["type"]]
-        for c in table("CurrencyExchange", 2)
-    )
+    if expected != ce.row_width and can_retry_schema:
+        try:
+            fresh_raw = await _get(SCHEMA_URL, "schema.min.json", 0)
+            fresh_cols, fresh_expected, fresh_cat_cols = await run_in_threadpool(
+                _parse_schema, fresh_raw
+            )
+        except Exception as exc:
+            log.warning(
+                "CurrencyExchange schema refresh after row width mismatch failed; keeping cached schema: %s",
+                exc,
+            )
+        else:
+            cols, expected, cat_cols = fresh_cols, fresh_expected, fresh_cat_cols
     if expected != ce.row_width:
         log.warning(
             "CurrencyExchange row width %d != schema %d; parsing may be off",
@@ -208,7 +287,6 @@ async def refresh(force: bool = False) -> dict:
 
     bit = Dat(bit_raw)  # BaseItemTypes: column 0 is Id (string) in both games
     cats = Dat(cat_raw)
-    cat_cols = column_offsets(table("CurrencyExchangeCategories", 3))
 
     def base_id(idx: int | None) -> str | None:
         if idx is None or idx >= bit.count:
@@ -244,6 +322,8 @@ async def refresh(force: bool = False) -> dict:
 def _store_fees(by_meta: dict, version: str | None) -> dict:
     with _fee_write_lock:
         db.kv_set("gold_fees_meta", by_meta)
+        if version:
+            _write_cache(CACHE / "version", version.encode("utf-8"))
         state.update(
             loaded_at=time.time(),
             version=version,

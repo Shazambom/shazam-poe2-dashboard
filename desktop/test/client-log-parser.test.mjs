@@ -1,14 +1,14 @@
 // Client.txt parser, LogWatcher, and main/preload wiring tests.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, appendFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, appendFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 
 const require = createRequire(import.meta.url)
 const { parseLine, toRendererEvent } = require('../src/integrations/exiled-exchange/client-log-parser.js')
-const { LogWatcher, candidateLogPaths } = require('../src/integrations/exiled-exchange/log-watcher.js')
+const { LogWatcher, candidateLogPaths, findLog } = require('../src/integrations/exiled-exchange/log-watcher.js')
 
 const P = '2026/09/16 21:03:11 123456789 1a2b3c4d [INFO Client 4321] '
 const D = '2026/09/16 21:03:11 123456789 1a2b3c4d [DEBUG Client 4321] '
@@ -53,11 +53,54 @@ test('candidateLogPaths covers Windows standalone, Steam, SteamLibrary, macOS GG
   assert.ok(win.some(p => p.includes('SteamLibrary\\steamapps\\common\\Path of Exile 2\\logs\\Client.txt')), 'Windows SteamLibrary fallback present')
 
   const mac = candidateLogPaths('darwin', '/Users/test')
-  assert.ok(mac.some(p => p.includes('Library/Caches/com.GGG.PathOfExile/Logs/Client.txt')))
-  assert.ok(mac.some(p => p.includes('Library/Application Support/Steam/steamapps/common/Path of Exile 2/logs/Client.txt')), 'macOS Steam fallback present')
+  const poe2Caches = '/Users/test/Library/Caches/com.GGG.PathOfExile2/Logs/Client.txt'
+  const poe2AppSupport = '/Users/test/Library/Application Support/Path of Exile 2/logs/Client.txt'
+  const poe2Steam = '/Users/test/Library/Application Support/Steam/steamapps/common/Path of Exile 2/logs/Client.txt'
+  const poe1Legacy = '/Users/test/Library/Caches/com.GGG.PathOfExile/Logs/Client.txt'
+  assert.deepEqual(mac, [poe2Caches, poe2AppSupport, poe2Steam, poe1Legacy], 'macOS includes all 4 candidate paths in PoE2-first order')
+  assert.equal(mac[0], poe2Caches, 'native macOS PoE2 Caches path is index 0')
+  const poe1Idx = mac.indexOf(poe1Legacy)
+  assert.ok(poe1Idx > 0, 'legacy PoE1 path is retained as fallback')
+  for (const poe2Path of [poe2Caches, poe2AppSupport, poe2Steam]) {
+    const idx = mac.indexOf(poe2Path)
+    assert.ok(idx >= 0 && idx < poe1Idx, `${poe2Path} must appear strictly before PoE1 legacy path`)
+  }
 
   const lin = candidateLogPaths('linux', '/home/test')
   assert.ok(lin.some(p => p.includes('.steam/steam/steamapps/common/Path of Exile 2/logs/Client.txt')))
+})
+
+test('findLog on macOS prefers every PoE2 Client.txt over legacy PoE1 when both exist', async () => {
+  const fakeHome = mkdtempSync(join(tmpdir(), 'arbiter-darwin-log-'))
+  const touch = (rel) => {
+    const full = join(fakeHome, rel)
+    mkdirSync(join(full, '..'), { recursive: true })
+    writeFileSync(full, P + ': You have entered Clearfell Encampment.\n', 'utf8')
+    return full
+  }
+  try {
+    const poe1 = touch('Library/Caches/com.GGG.PathOfExile/Logs/Client.txt')
+    const poe2Steam = touch('Library/Application Support/Steam/steamapps/common/Path of Exile 2/logs/Client.txt')
+    const poe2AppSupport = touch('Library/Application Support/Path of Exile 2/logs/Client.txt')
+    const poe2Caches = touch('Library/Caches/com.GGG.PathOfExile2/Logs/Client.txt')
+
+    // Native PoE2 Caches wins over App Support, Steam, and PoE1
+    assert.equal(await findLog('darwin', fakeHome), poe2Caches)
+
+    // Without Caches, PoE2 Application Support wins over Steam and PoE1
+    rmSync(poe2Caches)
+    assert.equal(await findLog('darwin', fakeHome), poe2AppSupport)
+
+    // Without standalone PoE2 logs, Steam PoE2 still beats PoE1
+    rmSync(poe2AppSupport)
+    assert.equal(await findLog('darwin', fakeHome), poe2Steam)
+
+    // Legacy PoE1 fallback is used only when no PoE2 log exists
+    rmSync(poe2Steam)
+    assert.equal(await findLog('darwin', fakeHome), poe1)
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true })
+  }
 })
 
 test('LogWatcher tails appended lines, buffers split lines across ticks, recovers from truncation/rotation, and degrades silently when missing', async () => {

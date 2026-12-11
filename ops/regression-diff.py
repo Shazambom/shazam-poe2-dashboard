@@ -39,9 +39,11 @@ import argparse
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import cast
 
@@ -60,8 +62,11 @@ CONVERT_PAIRS = [
 REL_TOL = 1e-9
 
 DUMP = r"""
-import json, sys
+import json, sys, time
 sys.path.insert(0, sys.argv[1])
+as_of = float(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3] else None
+if as_of is not None:
+    time.time = lambda: as_of
 from app import db, arbitrage, holdscore
 from app.currencies import registry
 static = db.kv_get("trade_static_cache")
@@ -130,13 +135,69 @@ def snapshot(data: Path, dest: Path) -> None:
         shutil.copytree(data / "gamedata", dest / "gamedata")
 
 
-def run_side(tree: Path, snap: Path, work: Path, label: str) -> dict:
+def _stale_anchor(snap: Path) -> tuple[float, str] | None:
+    """When servers are down between leagues so the live digest is past digest_max_age_h,
+    pin the temporary snapshot's clock to the latest recorded active hour so both sides
+    still run a real regression diff against real market history."""
+    with sqlite3.connect(str(snap / "user.sqlite")) as u:
+        row = u.execute("SELECT value FROM kv WHERE key='settings'").fetchone()
+        cfg = json.loads(row[0]) if row and row[0] else {}
+    league = cfg.get("league") or ""
+    max_age_h = float(cfg.get("digest_max_age_h") or 6)
+    with sqlite3.connect(str(snap / "market.sqlite")) as m:
+        hr = (
+            m.execute(
+                "SELECT max(hour), count(*) FROM digest_markets WHERE league = ?",
+                (league,),
+            ).fetchone()
+            if league
+            else None
+        )
+        if not hr or not hr[0] or hr[1] < 1000:
+            hr = m.execute(
+                "SELECT league, max(hour) FROM digest_markets GROUP BY league "
+                "HAVING count(*) >= 1000 ORDER BY max(hour) DESC LIMIT 1"
+            ).fetchone()
+            if not hr or not hr[1]:
+                return None
+            league, latest = hr[0], int(hr[1])
+        else:
+            latest = int(hr[0])
+    if time.time() - latest <= max(1.0, max_age_h - 1.0) * 3600:
+        return None
+    as_of = float(latest + 1800)
+    # Keep both sides pinned to the same active league in the throwaway snapshot copy.
+    with sqlite3.connect(str(snap / "market.sqlite")) as m:
+        m.execute(
+            "INSERT OR REPLACE INTO kv_ops(key, value) VALUES ('trade_leagues', ?)",
+            (json.dumps({"at": as_of, "leagues": [{"id": league, "text": league}]}),),
+        )
+    if cfg.get("league") != league:
+        cfg["league"] = league
+        with sqlite3.connect(str(snap / "user.sqlite")) as u:
+            u.execute(
+                "INSERT OR REPLACE INTO kv(key, value) VALUES ('settings', ?)",
+                (json.dumps(cfg),),
+            )
+    return as_of, league
+
+
+def run_side(
+    tree: Path, snap: Path, work: Path, label: str, as_of: float | None = None
+) -> dict:
     copy = work / f"data-{label}"
     shutil.copytree(snap, copy)
     env = {**os.environ, "DATA_DIR": str(copy), "MARKET_SEED": ""}
     py = str(REPO / ".venv-test/bin/python")
     p = subprocess.run(
-        [py, "-c", DUMP, str(tree / "backend"), json.dumps(CONVERT_PAIRS)],
+        [
+            py,
+            "-c",
+            DUMP,
+            str(tree / "backend"),
+            json.dumps(CONVERT_PAIRS),
+            "" if as_of is None else str(as_of),
+        ],
         cwd=tree / "backend",
         env=env,
         capture_output=True,
@@ -319,8 +380,14 @@ def main() -> None:
         )
         try:
             snapshot(data, work / "snap")
-            a = run_side(wt, work / "snap", work, "base")
-            b = run_side(REPO, work / "snap", work, "new")
+            anchor = _stale_anchor(work / "snap")
+            as_of = anchor[0] if anchor else None
+            if anchor:
+                print(
+                    f"regression diff: digest stale (>digest_max_age_h); anchoring both sides to {anchor[1]!r} @ {int(anchor[0])}"
+                )
+            a = run_side(wt, work / "snap", work, "base", as_of)
+            b = run_side(REPO, work / "snap", work, "new", as_of)
         finally:
             subprocess.run(
                 ["git", "worktree", "remove", "--force", str(wt)], cwd=REPO, check=False

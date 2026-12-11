@@ -147,25 +147,31 @@ def _fresh_trade_league_ids() -> list[str]:
     ]
 
 
+def _current_challenge_leagues() -> list[str]:
+    """Current softcore challenge leagues from `lh_current`, excluding skipped realms."""
+    return [
+        lg
+        for lg in db.kv_get(marketseries.CURRENT_LEAGUES_KEY, []) or []
+        if lg and not leaguehistory.is_skipped_league(lg)
+    ]
+
+
 def _is_retired_league(league: str) -> bool:
     """True when a saved challenge league has ended and is no longer playable. Permanent realms
     (Standard/Hardcore/Early Access), live trade leagues, and private leagues `(PL…)` are never retired."""
-    if not league or "(PL" in league or leaguehistory.is_permanent_league(league):
+    if (
+        not league
+        or leaguehistory.is_private_league(league)
+        or leaguehistory.is_permanent_league(league)
+    ):
         return False
     live_ids = _fresh_trade_league_ids()
     if live_ids:
         return league not in live_ids
-    current = [lg for lg in db.kv_get(marketseries.CURRENT_LEAGUES_KEY, []) or [] if lg]
+    current = _current_challenge_leagues()
     if not current or league in current:
         return False
-    low = league.strip().lower()
-    base = (
-        league[3:].strip()
-        if low.startswith("hc ")
-        else league[9:].strip()
-        if low.startswith("hardcore ")
-        else league
-    )
+    base = leaguehistory.base_league_name(league) or league
     if base in current:
         return False
     with db.q() as c:
@@ -213,7 +219,7 @@ _LEAGUE_FIRST_DAY = Template(
 
 def _youngest_now() -> str:
     live_ids = _fresh_trade_league_ids()
-    current = [lg for lg in db.kv_get(marketseries.CURRENT_LEAGUES_KEY, []) or [] if lg]
+    current = _current_challenge_leagues()
     if live_ids:
         live_set = set(live_ids)
         current = [lg for lg in current if lg in live_set]

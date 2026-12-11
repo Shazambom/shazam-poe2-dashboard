@@ -993,73 +993,78 @@ var import_client_string_loader = require("../shims/clientstrings.js");
 var import_TradeData = require("../shims/tradedata.js");
 
 // src/parser/meta.ts
-var ItemCategory = /* @__PURE__ */ ((ItemCategory2) => {
-  ItemCategory2["Unknown"] = "Unknown";
-  ItemCategory2["Map"] = "Map";
-  ItemCategory2["CapturedBeast"] = "Captured Beast";
-  ItemCategory2["MetamorphSample"] = "Metamorph Sample";
-  ItemCategory2["Helmet"] = "Helmet";
-  ItemCategory2["BodyArmour"] = "Body Armour";
-  ItemCategory2["Gloves"] = "Gloves";
-  ItemCategory2["Boots"] = "Boots";
-  ItemCategory2["Shield"] = "Shield";
-  ItemCategory2["Amulet"] = "Amulet";
-  ItemCategory2["Belt"] = "Belt";
-  ItemCategory2["Ring"] = "Ring";
-  ItemCategory2["Flask"] = "Flask";
-  ItemCategory2["AbyssJewel"] = "Abyss Jewel";
-  ItemCategory2["Jewel"] = "Jewel";
-  ItemCategory2["Quiver"] = "Quiver";
-  ItemCategory2["Claw"] = "Claw";
-  ItemCategory2["Bow"] = "Bow";
-  ItemCategory2["Sceptre"] = "Sceptre";
-  ItemCategory2["Wand"] = "Wand";
-  ItemCategory2["FishingRod"] = "Fishing Rod";
-  ItemCategory2["Staff"] = "Staff";
-  ItemCategory2["Warstaff"] = "Warstaff";
-  ItemCategory2["Dagger"] = "Dagger";
-  ItemCategory2["RuneDagger"] = "Rune Dagger";
-  ItemCategory2["OneHandedAxe"] = "One Hand Axe";
-  ItemCategory2["TwoHandedAxe"] = "Two Hand Axe";
-  ItemCategory2["OneHandedMace"] = "One Hand Mace";
-  ItemCategory2["TwoHandedMace"] = "Two Hand Mace";
-  ItemCategory2["OneHandedSword"] = "One Hand Sword";
-  ItemCategory2["TwoHandedSword"] = "Two Hand Sword";
-  ItemCategory2["ClusterJewel"] = "Cluster Jewel";
-  ItemCategory2["HeistBlueprint"] = "Heist Blueprint";
-  ItemCategory2["HeistContract"] = "Heist Contract";
-  ItemCategory2["HeistTool"] = "Heist Tool";
-  ItemCategory2["HeistBrooch"] = "Heist Brooch";
-  ItemCategory2["HeistGear"] = "Heist Gear";
-  ItemCategory2["HeistCloak"] = "Heist Cloak";
-  ItemCategory2["Trinket"] = "Trinket";
-  ItemCategory2["Invitation"] = "Invitation";
-  ItemCategory2["Gem"] = "Gem";
-  ItemCategory2["Currency"] = "Currency";
-  ItemCategory2["DivinationCard"] = "Divination Card";
-  ItemCategory2["Voidstone"] = "Voidstone";
-  ItemCategory2["Sentinel"] = "Sentinel";
-  ItemCategory2["MemoryLine"] = "Memory Line";
-  ItemCategory2["SanctumRelic"] = "Sanctum Relic";
-  ItemCategory2["Tincture"] = "Tincture";
-  ItemCategory2["Charm"] = "Charm";
-  ItemCategory2["Crossbow"] = "Crossbow";
-  ItemCategory2["SkillGem"] = "Skill Gem";
-  ItemCategory2["SupportGem"] = "Support Gem";
-  ItemCategory2["MetaGem"] = "Meta Gem";
-  ItemCategory2["UncutGem"] = "UncutSkillGem";
-  ItemCategory2["Focus"] = "Focus";
-  ItemCategory2["Waystone"] = "Waystone";
-  ItemCategory2["Relic"] = "Relic";
-  ItemCategory2["Tablet"] = "TowerAugment";
-  ItemCategory2["Spear"] = "Spear";
-  ItemCategory2["Flail"] = "Flail";
-  ItemCategory2["Buckler"] = "Buckler";
-  ItemCategory2["MapFragment"] = "MapFragment";
-  ItemCategory2["Talisman"] = "Talisman";
-  ItemCategory2["Augment"] = "Augment";
-  ItemCategory2["Wombgift"] = "BrequelFruit";
-  return ItemCategory2;
+var ItemCategory = /* @__PURE__ */ ((ItemCategory3) => {
+  ItemCategory3["Unknown"] = "Unknown";
+  ItemCategory3["Map"] = "Map";
+  ItemCategory3["CapturedBeast"] = "Captured Beast";
+  ItemCategory3["MetamorphSample"] = "Metamorph Sample";
+  ItemCategory3["Helmet"] = "Helmet";
+  ItemCategory3["BodyArmour"] = "Body Armour";
+  ItemCategory3["Gloves"] = "Gloves";
+  ItemCategory3["Boots"] = "Boots";
+  ItemCategory3["Shield"] = "Shield";
+  ItemCategory3["Amulet"] = "Amulet";
+  ItemCategory3["Belt"] = "Belt";
+  ItemCategory3["Ring"] = "Ring";
+  ItemCategory3["Flask"] = "Flask";
+  ItemCategory3["AbyssJewel"] = "Abyss Jewel";
+  ItemCategory3["Jewel"] = "Jewel";
+  ItemCategory3["Quiver"] = "Quiver";
+  ItemCategory3["Claw"] = "Claw";
+  ItemCategory3["Bow"] = "Bow";
+  ItemCategory3["Sceptre"] = "Sceptre";
+  ItemCategory3["Wand"] = "Wand";
+  ItemCategory3["FishingRod"] = "Fishing Rod";
+  ItemCategory3["Staff"] = "Staff";
+  ItemCategory3["Warstaff"] = "Warstaff";
+  ItemCategory3["Dagger"] = "Dagger";
+  ItemCategory3["RuneDagger"] = "Rune Dagger";
+  ItemCategory3["OneHandedAxe"] = "One Hand Axe";
+  ItemCategory3["TwoHandedAxe"] = "Two Hand Axe";
+  ItemCategory3["OneHandedMace"] = "One Hand Mace";
+  ItemCategory3["TwoHandedMace"] = "Two Hand Mace";
+  ItemCategory3["OneHandedSword"] = "One Hand Sword";
+  ItemCategory3["TwoHandedSword"] = "Two Hand Sword";
+  ItemCategory3["ClusterJewel"] = "Cluster Jewel";
+  ItemCategory3["HeistBlueprint"] = "Heist Blueprint";
+  ItemCategory3["HeistContract"] = "Heist Contract";
+  ItemCategory3["HeistTool"] = "Heist Tool";
+  ItemCategory3["HeistBrooch"] = "Heist Brooch";
+  ItemCategory3["HeistGear"] = "Heist Gear";
+  ItemCategory3["HeistCloak"] = "Heist Cloak";
+  ItemCategory3["Trinket"] = "Trinket";
+  ItemCategory3["Invitation"] = "Invitation";
+  ItemCategory3["Gem"] = "Gem";
+  ItemCategory3["Currency"] = "Currency";
+  ItemCategory3["DivinationCard"] = "Divination Card";
+  ItemCategory3["Voidstone"] = "Voidstone";
+  ItemCategory3["Sentinel"] = "Sentinel";
+  ItemCategory3["MemoryLine"] = "Memory Line";
+  ItemCategory3["SanctumRelic"] = "Sanctum Relic";
+  ItemCategory3["Tincture"] = "Tincture";
+  ItemCategory3["Charm"] = "Charm";
+  ItemCategory3["Crossbow"] = "Crossbow";
+  ItemCategory3["SkillGem"] = "Skill Gem";
+  ItemCategory3["SupportGem"] = "Support Gem";
+  ItemCategory3["MetaGem"] = "Meta Gem";
+  ItemCategory3["UncutGem"] = "UncutSkillGem";
+  ItemCategory3["Focus"] = "Focus";
+  ItemCategory3["Waystone"] = "Waystone";
+  ItemCategory3["Relic"] = "Relic";
+  ItemCategory3["Tablet"] = "TowerAugment";
+  ItemCategory3["Spear"] = "Spear";
+  ItemCategory3["Flail"] = "Flail";
+  ItemCategory3["Buckler"] = "Buckler";
+  ItemCategory3["MapFragment"] = "MapFragment";
+  ItemCategory3["Talisman"] = "Talisman";
+  ItemCategory3["Augment"] = "Augment";
+  ItemCategory3["Wombgift"] = "BrequelFruit";
+  ItemCategory3["Trap"] = "Trap";
+  ItemCategory3["TowerShield"] = "Tower Shield";
+  ItemCategory3["Targe"] = "Targe";
+  ItemCategory3["CrestShield"] = "Crest Shield";
+  ItemCategory3["Coin"] = "Coin";
+  return ItemCategory3;
 })(ItemCategory || {});
 var WEAPON_ONE_HANDED_MELEE = /* @__PURE__ */ new Set([
   "One Hand Axe" /* OneHandedAxe */,
@@ -1074,6 +1079,8 @@ var WEAPON_ONE_HANDED_MELEE = /* @__PURE__ */ new Set([
 var WEAPON_ONE_HANDED = /* @__PURE__ */ new Set([
   "Sceptre" /* Sceptre */,
   "Wand" /* Wand */,
+  "Trap" /* Trap */,
+  // check this
   ...WEAPON_ONE_HANDED_MELEE
 ]);
 var WEAPON_TWO_HANDED_MELEE = /* @__PURE__ */ new Set([
@@ -1102,7 +1109,10 @@ var ARMOUR = /* @__PURE__ */ new Set([
   "Helmet" /* Helmet */,
   "Shield" /* Shield */,
   "Focus" /* Focus */,
-  "Buckler" /* Buckler */
+  "Buckler" /* Buckler */,
+  "Tower Shield" /* TowerShield */,
+  "Targe" /* Targe */,
+  "Crest Shield" /* CrestShield */
 ]);
 var GRANTS_REAL_SKILL = /* @__PURE__ */ new Set([
   "Staff" /* Staff */,
@@ -1120,6 +1130,17 @@ var GEM = /* @__PURE__ */ new Set([
   "Meta Gem" /* MetaGem */,
   "Support Gem" /* SupportGem */
   // ItemCategory.UncutGem,
+]);
+var MAGIC_ONLY_OR_UNIQUE_ITEM = /* @__PURE__ */ new Set([
+  "Flask" /* Flask */,
+  "Tincture" /* Tincture */,
+  "Voidstone" /* Voidstone */,
+  "Sanctum Relic" /* SanctumRelic */,
+  "Charm" /* Charm */
+]);
+var CONSUMABLE_CRAFTABLE_ITEM = /* @__PURE__ */ new Set([
+  "Map" /* Map */,
+  "TowerAugment" /* Tablet */
 ]);
 
 // src/parser/ParsedItem.ts
@@ -1175,7 +1196,8 @@ var ITEM_NS_NAMES = function* () {
 };
 var TRADE_TAG_TO_REF = /* @__PURE__ */ new Map();
 var STAT_BY_MATCH_STR = () => void 0;
-var STAT_BY_REF = () => void 0;
+var STAT_BY_MATCH_STR_V2 = () => void 0;
+var STAT_BY_REF_V2 = () => void 0;
 var STATS_ITERATOR = function* () {
 };
 var TRADE_ITEM_BY_REF = () => void 0;
@@ -1291,7 +1313,7 @@ async function loadStats(language) {
       `${"ee2data://"}data/${language}/stats-matcher.index.bin`
     )).arrayBuffer()
   );
-  STAT_BY_REF = function(ref) {
+  STAT_BY_REF_V2 = function(ref) {
     let start = dataBinarySearch(
       indexRef,
       Number(fnv1a(ref, { size: 32 })),
@@ -1303,7 +1325,7 @@ async function loadStats(language) {
     const end = ndjson.indexOf("\n", start);
     return JSON.parse(ndjson.slice(start, end));
   };
-  STAT_BY_MATCH_STR = function(matchStr) {
+  STAT_BY_MATCH_STR_V2 = function(matchStr) {
     let start = dataBinarySearch(
       indexMatcher,
       Number(fnv1a(matchStr, { size: 32 })),
@@ -1313,16 +1335,52 @@ async function loadStats(language) {
     if (start === -1) return void 0;
     start = indexMatcher[start * INDEX_WIDTH + 1];
     const end = ndjson.indexOf("\n", start);
-    const stat2 = JSON.parse(ndjson.slice(start, end));
+    const statOrGroup = JSON.parse(ndjson.slice(start, end));
+    const stats = "stats" in statOrGroup ? statOrGroup.stats : [statOrGroup];
+    if (!stats.some(
+      (stat2) => stat2.matchers.some(
+        (m) => m.string === matchStr || m.advanced === matchStr
+      )
+    )) {
+      return void 0;
+    }
+    return statOrGroup;
+  };
+  STAT_BY_MATCH_STR = function(matchStr) {
+    const statOrGroup = STAT_BY_MATCH_STR_V2(matchStr);
+    if (!statOrGroup) return void 0;
+    let stat2;
+    if ("stats" in statOrGroup) {
+      const stats = statOrGroup.stats.filter(
+        (stat3) => stat3.matchers.some(
+          (m) => m.string === matchStr || m.advanced === matchStr
+        )
+      );
+      if (stats.length !== 1) return void 0;
+      stat2 = stats[0];
+    } else {
+      stat2 = statOrGroup;
+    }
     const matcher = stat2.matchers.find(
       (m) => m.string === matchStr || m.advanced === matchStr
     );
-    if (!matcher) {
-      return void 0;
-    }
     return { stat: stat2, matcher };
   };
   STATS_ITERATOR = ndjsonFindLines(ndjson);
+}
+function pseudoStatByRef(ref) {
+  const statOrGroup = STAT_BY_REF_V2(ref);
+  if (statOrGroup != null && "stats" in statOrGroup) {
+    return statOrGroup.stats.find(
+      (stat2) => stat2.ref === ref && "pseudo" in stat2.trade.ids
+    );
+  }
+  return statOrGroup;
+}
+function resolveFirstStatRef(ref) {
+  const statOrGroup = STAT_BY_REF_V2(ref);
+  const dbStats = "stats" in statOrGroup ? statOrGroup.stats : [statOrGroup];
+  return dbStats.filter((stat2) => stat2.ref === ref)[0];
 }
 var DELAYED_STAT_VALIDATION = /* @__PURE__ */ new Set();
 function stat(text) {
@@ -1337,7 +1395,7 @@ async function init(lang) {
   let failed = false;
   const missing = [];
   for (const text of DELAYED_STAT_VALIDATION) {
-    if (STAT_BY_REF(text) == null) {
+    if (STAT_BY_REF_V2(text) == null) {
       missing.push(text);
       failed = true;
     }
@@ -1965,7 +2023,7 @@ var PLACEHOLDER_MAP = [
 ];
 function* _statPlaceholderGenerator(stat2) {
   const matches = [];
-  const withPlaceholders = stat2.replace(/\(\)/gm, "").replace(
+  const withPlaceholders = stat2.replaceAll("()", "").replaceAll("(...)", "").replaceAll(
     /(?<value>(?<!\d|\))[+-]?\d+(?:\.\d+)?)(?:\((?<min>.[^)-]*)(?:-(?<max>[^)]+))?\))?/gm,
     (_, roll, min, max) => {
       if (min != null && max == null) {
@@ -2003,14 +2061,14 @@ function* _statPlaceholderGenerator(stat2) {
   }
   yield { stat: stat2, values: [] };
 }
-function tryParseTranslation(stat2, modType, itemCategory) {
+function tryParseTranslation(stat2, modType, resolveHelpers = {}) {
   let backupParsedStat;
   let backupParsedCombination;
   for (const combination of _statPlaceholderGenerator(stat2.string)) {
     const found = findAndResolveTranslation({
       matchStr: combination.stat,
       modType,
-      itemCategory,
+      ...resolveHelpers,
       roll: combination.values.length === 1 ? combination.values[0].roll : void 0
     });
     const realType = modType === "added-rune" /* AddedAugment */ ? "rune" /* Augment */ : modType;
@@ -2134,8 +2192,123 @@ function trySecondaryParseTranslation(stat2) {
 }
 function findAndResolveTranslation(params) {
   const { matchStr } = params;
-  const statOrGroup = STAT_BY_MATCH_STR(matchStr);
-  return statOrGroup;
+  const statOrGroup = STAT_BY_MATCH_STR_V2(matchStr);
+  if (!statOrGroup) return void 0;
+  let stat2;
+  if (!("stats" in statOrGroup)) {
+    stat2 = statOrGroup;
+  } else {
+    stat2 = _resolveTranslation(statOrGroup, params);
+  }
+  if (stat2) {
+    const matcher = stat2.matchers.find(
+      (m) => m.string === matchStr || m.advanced === matchStr
+    );
+    if (!matcher) return void 0;
+    return { stat: stat2, matcher };
+  }
+  return void 0;
+}
+function _resolveTranslation(statGroup, params) {
+  const { resolve, stats } = statGroup;
+  const { matchStr, modType, itemCategory, itemRarity, refName } = params;
+  const mapping = stats.map((stat2) => modType in stat2.trade.ids);
+  const onTradeStats = stats.filter((_, index) => mapping[index]);
+  if (onTradeStats.length === 1) {
+    return onTradeStats[0];
+  }
+  if (resolve.strat === "select") {
+    const test = resolve.test.filter((_, index) => mapping[index]);
+    let idx = test.findIndex(
+      (expected) => expected !== null && testItemCategory(itemCategory ?? null, expected)
+    );
+    if (idx === -1) {
+      idx = test.findIndex(
+        (expected) => expected !== null && itemRarity === expected
+      );
+    }
+    if (idx === -1) {
+      idx = test.indexOf(null);
+    }
+    return idx !== -1 ? onTradeStats[idx] : void 0;
+  }
+  if (resolve.strat === "filter") {
+    const test = resolve.test.filter((_, index) => mapping[index]);
+    let list = test.map(
+      (expected) => expected !== null && testItemCategory(itemCategory ?? null, expected)
+    );
+    if (!list.some(Boolean)) {
+      list = test.map((expected) => expected === null);
+    }
+    for (let i = 0; i < list.length; i++) {
+      if (list[i]) {
+        const stat2 = onTradeStats[i];
+        if (stat2.matchers.some(
+          (m) => m.string === matchStr || m.advanced === matchStr
+        )) {
+          return stat2;
+        }
+      }
+    }
+  }
+  if (resolve.strat === "only-type") {
+    const test = resolve.test.filter((_, index) => mapping[index]);
+    let idx = test.findIndex(
+      (expected) => expected !== null && modType in expected && testItemCategory(itemCategory ?? null, expected[modType])
+    );
+    if (idx === -1) {
+      idx = test.indexOf(null);
+    }
+    return idx !== -1 ? onTradeStats[idx] : void 0;
+  }
+  if (resolve.strat === "with-ref") {
+    const test = resolve.test.filter((_, index) => mapping[index]);
+    let idx = test.findIndex(
+      (expected) => expected !== null && refName === expected
+    );
+    if (idx === -1) {
+      idx = test.indexOf(null);
+    }
+    return idx !== -1 ? onTradeStats[idx] : void 0;
+  }
+  if (resolve.strat === "trivial-merge") {
+    const withMatchStr = matchStr.length ? onTradeStats.filter(
+      (stat2) => stat2.matchers.some(
+        (m) => m.string === matchStr || m.advanced === matchStr
+      )
+    ) : onTradeStats;
+    if (!withMatchStr.length) return void 0;
+    const merged = withMatchStr[0];
+    for (const stat2 of withMatchStr) {
+      if (merged === stat2) continue;
+      _mergeTradeIdsInto(merged, stat2);
+    }
+    return merged;
+  }
+}
+function _mergeTradeIdsInto(dest, source, prefix) {
+  for (const modType in source.trade.ids) {
+    let tradeId = source.trade.ids[modType][0];
+    if (prefix) tradeId = prefix + tradeId;
+    if (modType in dest.trade.ids) {
+      if (!dest.trade.ids[modType].includes(tradeId)) {
+        dest.trade.ids[modType].push(tradeId);
+      }
+    } else {
+      dest.trade.ids[modType] = [tradeId];
+    }
+  }
+}
+function testItemCategory(actual, expected) {
+  if (actual === null) return false;
+  switch (expected) {
+    case "WEAPON":
+      return WEAPON.has(actual);
+    case "ARMOUR":
+      return ARMOUR.has(actual);
+    default:
+      return expected === actual;
+  }
 }
 
 // src/parser/magic-name.ts
@@ -2366,7 +2539,8 @@ function buildEditorItem(augment, stats, existing) {
       stats?.map((s) => s.values)
     ),
     stats,
-    baseItem: augment
+    baseItem: augment,
+    socketBound: stats.some((s) => s.socketBound)
   };
 }
 function getSavedAugments(item) {
@@ -2762,6 +2936,8 @@ function parseClipboard(clipboard) {
 }
 function itemTextToSections(text) {
   performance.mark("itemTextToSections");
+  const ZWSP = "\u200B";
+  text = text.replaceAll(ZWSP, "");
   const lines = text.split(/\r?\n/);
   if (lines[lines.length - 1] === "") {
     lines.pop();
@@ -3053,7 +3229,6 @@ function parseNamePlate(section) {
     name,
     baseType,
     isUnidentified: false,
-    isCorrupted: false,
     newMods: [],
     statsByType: [],
     unknownModifiers: [],
@@ -3125,11 +3300,14 @@ function parseInfluence(section, item) {
 }
 function parseCorrupted(section, item) {
   performance.mark("parseCorrupted");
-  if (section[0].trim() === CLIENT_STRINGS.CORRUPTED || section[0].trim() === CLIENT_STRINGS.DOUBLE_CORRUPTED) {
-    item.isCorrupted = true;
+  if (section[0].trim() === CLIENT_STRINGS.CORRUPTED) {
+    item.isCorrupted = {};
+    return "SECTION_PARSED";
+  } else if (section[0].trim() === CLIENT_STRINGS.DOUBLE_CORRUPTED) {
+    item.isCorrupted = { twice: true };
     return "SECTION_PARSED";
   } else if (section[0] === CLIENT_STRINGS.UNMODIFIABLE) {
-    item.isCorrupted = true;
+    item.isCorrupted = {};
     item.isUnmodifiable = true;
     return "SECTION_PARSED";
   }
@@ -3241,6 +3419,7 @@ function parseAugmentSockets(section, item) {
       item.augmentSockets = {
         empty: 0,
         current,
+        available: current,
         normal: categoryMax,
         augments: Array(current).fill(null)
       };
@@ -3248,6 +3427,7 @@ function parseAugmentSockets(section, item) {
       item.augmentSockets = {
         empty: 0,
         current,
+        available: current,
         normal: categoryMax,
         augments: Array(categoryMax > current ? categoryMax : current).fill(
           null
@@ -3260,6 +3440,7 @@ function parseAugmentSockets(section, item) {
     item.augmentSockets = {
       empty: categoryMax,
       current: 0,
+      available: 0,
       normal: categoryMax,
       augments: Array(categoryMax).fill(null)
     };
@@ -3570,6 +3751,9 @@ function applyAugmentSockets(item) {
       (augment) => augment === null
     ).length;
     item.augmentSockets.augments = augments;
+    item.augmentSockets.available = augments.filter(
+      (aug) => aug == null || !aug.socketBound
+    ).length;
   }
   if (item.augmentSockets && (item.augmentSockets.empty === item.augmentSockets.normal || item.augmentSockets.empty === item.augmentSockets.current && item.augmentSockets.current > item.augmentSockets.normal) && item.rarity !== "Unique" /* Unique */) {
     const augmentBases = getSavedAugments(item);
@@ -3930,14 +4114,11 @@ function parseStatsFromMod(lines, item, modifier, addedAugment) {
   const statIterator = linesToStatStrings(lines);
   let stat2 = statIterator.next();
   while (!stat2.done) {
-    if (item.info.refName === "From Nothing") {
-      stat2.value.string = stat2.value.string.replace("()", "");
-    }
-    const parsedStat = tryParseTranslation(
-      stat2.value,
-      modifier.info.type,
-      item.category
-    );
+    const parsedStat = tryParseTranslation(stat2.value, modifier.info.type, {
+      itemCategory: item.category,
+      itemRarity: item.rarity,
+      refName: item.info.refName
+    });
     if (parsedStat?.stat.ref === "Grants Skill: Parry" || parsedStat?.stat.ref === "Grants Skill: Raise Shield" || parsedStat?.stat.ref === "Grants Skill: Spear Throw") {
       stat2 = statIterator.next(true);
       continue;
@@ -4078,6 +4259,10 @@ function getMaxSockets(item) {
     case "Wand" /* Wand */:
     case "Buckler" /* Buckler */:
     case "Sceptre" /* Sceptre */:
+    case "Trap" /* Trap */:
+    case "Tower Shield" /* TowerShield */:
+    case "Targe" /* Targe */:
+    case "Crest Shield" /* CrestShield */:
       return 1;
     default:
       return 0;
@@ -4581,7 +4766,12 @@ var CATEGORY_TO_TRADE_ID = /* @__PURE__ */ new Map([
   ["Rune Dagger" /* RuneDagger */, "weapon.runedagger"],
   ["Sceptre" /* Sceptre */, "weapon.sceptre"],
   ["Shield" /* Shield */, "armour.shield"],
+  // FIXME: Check later, seems same rn
+  ["Tower Shield" /* TowerShield */, "armour.shield"],
+  ["Targe" /* Targe */, "armour.shield"],
+  ["Crest Shield" /* CrestShield */, "armour.shield"],
   ["Staff" /* Staff */, "weapon.staff"],
+  ["Trap" /* Trap */, "weapon.trap"],
   ["Two Hand Axe" /* TwoHandedAxe */, "weapon.twoaxe"],
   ["Two Hand Mace" /* TwoHandedMace */, "weapon.twomace"],
   ["Two Hand Sword" /* TwoHandedSword */, "weapon.twosword"],
@@ -4685,7 +4875,7 @@ function createTradeRequest(filters, stats, item) {
     setProperty(
       query.filters,
       "type_filters.filters.rarity.option",
-      filters.rarity.value
+      filters.rarity.disabled ? "nonunique" : filters.rarity.value
     );
   }
   if (filters.itemLevel && !filters.itemLevel.disabled) {
@@ -4809,6 +4999,13 @@ function createTradeRequest(filters, stats, item) {
       String(filters.corrupted.value)
     );
   }
+  if (filters.corrupted?.value === true && filters.corrupted.twice === false && filters.corrupted && (!filters.sanctified || filters.sanctified && filters.sanctified.disabled)) {
+    setProperty(
+      query.filters,
+      "misc_filters.filters.twice_corrupted.option",
+      String(filters.corrupted.twice)
+    );
+  }
   if (filters.fractured?.value === false) {
     setProperty(
       query.filters,
@@ -4853,10 +5050,14 @@ function createTradeRequest(filters, stats, item) {
         return;
       }
       const mapIds = (ids) => Object.values(ids).flat().map((id) => ({ id }));
-      const fireIds = mapIds(STAT_BY_REF("Adds # to # Fire Damage").trade.ids);
-      const coldIds = mapIds(STAT_BY_REF("Adds # to # Cold Damage").trade.ids);
+      const fireIds = mapIds(
+        resolveFirstStatRef("Adds # to # Fire Damage").trade.ids
+      );
+      const coldIds = mapIds(
+        resolveFirstStatRef("Adds # to # Cold Damage").trade.ids
+      );
       const lightningIds = mapIds(
-        STAT_BY_REF("Adds # to # Lightning Damage").trade.ids
+        resolveFirstStatRef("Adds # to # Lightning Damage").trade.ids
       );
       const selectedType = stat2.option.value;
       const notGroup = [];
@@ -4885,7 +5086,7 @@ function createTradeRequest(filters, stats, item) {
     };
     if (stat2.tradeId[0] === "item.has_empty_modifier") {
       const TARGET_ID = {
-        EMPTY_MODIFIERS: STAT_BY_REF(
+        EMPTY_MODIFIERS: pseudoStatByRef(
           TOTAL_MODS_TEXT.EMPTY_MODIFIERS[stat2.option.value]
         ).trade.ids["pseudo" /* Pseudo */][0]
       };
@@ -4906,7 +5107,7 @@ function createTradeRequest(filters, stats, item) {
       // https://github.com/SnosMe/awakened-poe-trade/issues/758
       item.category === "Flask" /* Flask */ && stat2.statRef === "#% increased Charge Recovery" && !stats.some((s) => s.statRef === "#% increased effect")
     ) {
-      const reducedEffectId = STAT_BY_REF("#% increased effect").trade.ids["explicit" /* Explicit */][0];
+      const reducedEffectId = resolveFirstStatRef("#% increased effect").trade.ids["explicit" /* Explicit */][0];
       query.stats.push({
         type: "not",
         disabled: stat2.disabled,
@@ -5412,7 +5613,7 @@ function createFilters(item, opts) {
       offline: false,
       onlineInLeague: false,
       listingType: opts.listingType ?? "securable",
-      listed: void 0,
+      listed: null,
       currency: opts.currency,
       league: opts.league,
       collapseListings: opts.collapseListings
@@ -5552,10 +5753,8 @@ function createFilters(item, opts) {
     };
     if (item.category && CATEGORY_TO_TRADE_ID.has(item.category)) {
       let disabled = opts.exact;
-      if (item.category === "Cluster Jewel" /* ClusterJewel */) {
+      if (item.category === "Cluster Jewel" /* ClusterJewel */ || item.category === "Charm" /* Charm */ || item.category === "Sanctum Relic" /* SanctumRelic */) {
         disabled = true;
-      } else if (item.category === "Sanctum Relic" /* SanctumRelic */ || item.category === "Charm" /* Charm */) {
-        disabled = false;
       }
       filters.searchRelaxed = {
         category: item.category,
@@ -5604,9 +5803,9 @@ function createFilters(item, opts) {
     };
   }
   if (item.augmentSockets) {
-    if (item.augmentSockets.current) {
+    if (item.augmentSockets.available) {
       filters.augmentSockets = {
-        value: item.augmentSockets.current,
+        value: item.augmentSockets.available,
         disabled: item.augmentSockets.current <= item.augmentSockets.normal && !item.isCorrupted
       };
     }
@@ -5633,26 +5832,30 @@ function createFilters(item, opts) {
   if (!item.isUnmodifiable && // Ignore waystones now(prev tablets) since if  there is one that is corrupted with right mods buyer wont care
   item.category !== "Map" /* Map */ && (item.rarity === "Normal" /* Normal */ || item.rarity === "Magic" /* Magic */ || item.rarity === "Rare" /* Rare */ || item.rarity === "Unique" /* Unique */)) {
     filters.corrupted = {
-      value: item.isCorrupted,
+      value: Boolean(item.isCorrupted),
+      twice: Boolean(item.isCorrupted?.twice),
       exact: forAdornedJewel
     };
   }
   if (forAdornedJewel) {
     filters.rarity = {
-      value: "magic"
+      value: "magic",
+      disabled: false
+    };
+  } else if (opts.exact && item.rarity === "Magic" /* Magic */ && !CONSUMABLE_CRAFTABLE_ITEM.has(item.category) && !MAGIC_ONLY_OR_UNIQUE_ITEM.has(item.category)) {
+    filters.rarity = {
+      value: "magic",
+      disabled: true
     };
   } else if (item.rarity === "Normal" /* Normal */ && item.info.refName !== "Idol of Estazunti" && opts.exact) {
     filters.rarity = {
-      value: "normal"
-    };
-  } else if (item.rarity === "Magic" /* Magic */ && opts.exact && // Ignore tablet since they should be compared to rare ones
-  item.category !== "TowerAugment" /* Tablet */) {
-    filters.rarity = {
-      value: "magic"
+      value: "normal",
+      disabled: false
     };
   } else if (item.rarity === "Normal" /* Normal */ || item.rarity === "Magic" /* Magic */ || item.rarity === "Rare" /* Rare */) {
     filters.rarity = {
-      value: "nonunique"
+      value: "nonunique",
+      disabled: false
     };
   }
   if (item.isMirrored) {
@@ -5759,7 +5962,8 @@ function createGemFilters(item, filters, opts) {
     };
   }
   filters.corrupted = {
-    value: item.isCorrupted
+    value: Boolean(item.isCorrupted),
+    twice: Boolean(item.isCorrupted?.twice)
   };
   if (item.info.gem.awakened) {
     filters.gemLevel = {
@@ -5927,8 +6131,8 @@ function roundRoll(value, dp) {
   const rounding = Math.pow(10, decimalPlaces(value, dp));
   return Math.trunc(value * rounding) / rounding;
 }
-function percentRoll(value, p, method, dp = false) {
-  const res = value + Math.abs(value) * p / 100;
+function percentRoll(value, percent, method, dp = false) {
+  const res = value + Math.abs(value) * percent / 100;
   const rounding = Math.pow(10, decimalPlaces(value, dp));
   return method((res + Number.EPSILON) * rounding) / rounding;
 }
@@ -6259,7 +6463,7 @@ function weaponProps(ctx) {
           tradeId: "item.crit",
           roll: critChance.roll,
           sources: critChance.sources,
-          dp: true,
+          dp: 2,
           disabled: true
         },
         ctx
@@ -6511,6 +6715,7 @@ function isPdpsImportant(item) {
     case "Crossbow" /* Crossbow */:
     case "Spear" /* Spear */:
     case "Flail" /* Flail */:
+    case "Trap" /* Trap */:
       return true;
     default:
       return false;
@@ -6521,7 +6726,8 @@ function propToFilter(opts, ctx) {
     ref: opts.ref,
     matchers: [{ string: opts.ref }],
     trade: { ids: { pseudo: [opts.tradeId] } },
-    better: 1 /* PositiveRoll */
+    better: 1 /* PositiveRoll */,
+    dp: opts.dp ?? false
   };
   const filter = calculatedStatToFilter(
     {
@@ -6908,7 +7114,7 @@ function filterPseudo(ctx) {
     }
     const filter = calculatedStatToFilter(
       {
-        stat: STAT_BY_REF(rule.pseudo),
+        stat: pseudoStatByRef(rule.pseudo),
         type: "pseudo" /* Pseudo */,
         sources
       },
@@ -7361,7 +7567,7 @@ function applyAnointmentRules(filters, item) {
 function createExactStatFilters(item, statsByType, opts) {
   performance.mark("create-exact-filters-start");
   let searchInRange = Math.min(2, opts.searchStatRange);
-  if (item.category === "TowerAugment" /* Tablet */) {
+  if (item.category === "TowerAugment" /* Tablet */ || item.category === "Relic" /* Relic */) {
     searchInRange = 0;
   }
   if (item.mapBlighted || item.category === "Invitation" /* Invitation */) return [];
@@ -7384,7 +7590,7 @@ function createExactStatFilters(item, statsByType, opts) {
   if (!item.influences.length && !item.isFractured && item.category !== "Tincture" /* Tincture */) {
     keepByType.push("implicit" /* Implicit */);
   }
-  if ((item.rarity === "Magic" /* Magic */ || item.rarity === "Rare" /* Rare */ && explicitModifierCount(item).total < 5) && item.category !== "Cluster Jewel" /* ClusterJewel */ && item.category !== "Map" /* Map */ && item.category !== "Heist Contract" /* HeistContract */ && item.category !== "Heist Blueprint" /* HeistBlueprint */ && item.category !== "Sentinel" /* Sentinel */) {
+  if ((item.rarity === "Magic" /* Magic */ || item.rarity === "Rare" /* Rare */ && (explicitModifierCount(item).total < 5 || item.category === "TowerAugment" /* Tablet */ || item.category === "Jewel" /* Jewel */)) && item.category !== "Cluster Jewel" /* ClusterJewel */ && item.category !== "Map" /* Map */ && item.category !== "Heist Contract" /* HeistContract */ && item.category !== "Heist Blueprint" /* HeistBlueprint */ && item.category !== "Sentinel" /* Sentinel */) {
     keepByType.push("explicit" /* Explicit */);
   }
   if (item.category === "Flask" /* Flask */) {
@@ -7664,25 +7870,28 @@ function calculatedStatToFilter(calc, percent, item, disabled = true) {
       min: percentRoll(roll.min, -0, Math.floor, dp),
       max: percentRoll(roll.max, 0, Math.ceil, dp)
     };
-    const filterDefault = calc.stat.better === 0 /* NotComparable */ ? { min: roll.value, max: roll.value } : item.rarity === "Unique" /* Unique */ ? {
-      min: percentRollDelta(
-        roll.value,
-        roll.max - roll.min,
-        -percent,
-        Math.floor,
-        dp
-      ),
-      max: percentRollDelta(
-        roll.value,
-        roll.max - roll.min,
-        +percent,
-        Math.ceil,
-        dp
-      )
-    } : {
-      min: percentRoll(roll.value, -percent, Math.floor, dp),
-      max: percentRoll(roll.value, +percent, Math.ceil, dp)
-    };
+    const filterDefault = calc.stat.better === 0 /* NotComparable */ ? { min: roll.value, max: roll.value } : (
+      // @ts-expect-error dp is hijacked for the crit change pseudo, so when it is 2 then use deltas
+      item.rarity === "Unique" /* Unique */ || dp === 2 ? {
+        min: percentRollDelta(
+          roll.value,
+          roll.max - roll.min,
+          -percent,
+          Math.floor,
+          dp
+        ),
+        max: percentRollDelta(
+          roll.value,
+          roll.max - roll.min,
+          +percent,
+          Math.ceil,
+          dp
+        )
+      } : {
+        min: percentRoll(roll.value, -percent, Math.floor, dp),
+        max: percentRoll(roll.value, +percent, Math.ceil, dp)
+      }
+    );
     filterDefault.min = Math.max(filterDefault.min, filterBounds.min);
     filterDefault.max = Math.min(filterDefault.max, filterBounds.max);
     filter.roll = {
@@ -7818,9 +8027,7 @@ function finalFilterTweaks(ctx) {
       }
     }
     if (filter.sources.some((s) => s.stat.fromAddedAugment)) {
-      filter.editorAdded = filter.sources.find(
-        (s) => s.stat.fromAddedAugment
-      )?.stat.fromAddedAugment;
+      filter.editorAdded = filter.sources.find((s) => s.stat.fromAddedAugment)?.stat.fromAddedAugment;
     }
     if (filter.sources.some((s) => s.modifier.info.addedIncr) && possibleCatalyst) {
       filter.editorAdded = possibleCatalyst;
@@ -8064,7 +8271,7 @@ function createPresets(item, opts) {
       }))
     };
   }
-  if (item.isUnidentified || item.rarity === "Normal" /* Normal */ || !item.info.craftable && item.rarity !== "Unique" /* Unique */ || (item.category === "Flask" /* Flask */ || item.category === "Relic" /* Relic */ || item.category === "Tincture" /* Tincture */ || item.category === "Memory Line" /* MemoryLine */ || item.category === "Invitation" /* Invitation */ || item.category === "Heist Contract" /* HeistContract */ || item.category === "Heist Blueprint" /* HeistBlueprint */ || item.category === "Sentinel" /* Sentinel */ || item.category === "TowerAugment" /* Tablet */ || item.category === "BrequelFruit" /* Wombgift */) && item.rarity !== "Unique" /* Unique */ || item.category === "Currency" /* Currency */ && item.trials?.numberOfTrials) {
+  if (item.isUnidentified || item.rarity === "Normal" /* Normal */ || !item.info.craftable && item.rarity !== "Unique" /* Unique */ || (item.category === "Flask" /* Flask */ || item.category === "Relic" /* Relic */ || item.category === "Sanctum Relic" /* SanctumRelic */ || item.category === "Tincture" /* Tincture */ || item.category === "Memory Line" /* MemoryLine */ || item.category === "Invitation" /* Invitation */ || item.category === "Heist Contract" /* HeistContract */ || item.category === "Heist Blueprint" /* HeistBlueprint */ || item.category === "Sentinel" /* Sentinel */ || item.category === "TowerAugment" /* Tablet */ || item.category === "BrequelFruit" /* Wombgift */) && item.rarity !== "Unique" /* Unique */ || item.category === "Currency" /* Currency */ && item.trials?.numberOfTrials) {
     return {
       active: "filters.preset_exact",
       presets: [

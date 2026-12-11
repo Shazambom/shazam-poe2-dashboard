@@ -51,6 +51,7 @@ _refresh_write_lock = threading.Lock()
 REPOE = "https://repoe-fork.github.io/poe2/"
 REPOE_FILES = ("mods.json", "base_items.json", "item_classes.json", "augments.min.json")
 POE2DB = "https://poe2db.tw/us/"
+BENCH_SLUGS = ("Master_Smiths_Bench", "Reforging_Bench")
 PAGE_HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
@@ -92,6 +93,9 @@ class Export:
     _class_tags: dict | None = field(
         default=None, repr=False, compare=False
     )  # memo of _class_tags()
+    _class_lookup: tuple | None = field(
+        default=None, repr=False, compare=False
+    )  # memo of _class_lookup() keyed by plural identity
 
 
 @dataclass
@@ -168,50 +172,7 @@ def singulars(plural: str) -> list:
     return out
 
 
-def _class_tags(export: Export) -> dict:
-    """Class id → the union of its released bases' tags. One scan of the bases per export."""
-    if export._class_tags is None:
-        out = defaultdict(set)
-        for b in export.bases.values():
-            if b.get("release_state") == "released":
-                out[b.get("item_class")].update(b.get("tags") or [])
-        export._class_tags = out
-    return export._class_tags
-
-
-def classes_of(target, plural: dict, export: Export) -> list:
-    """A socketable's target (a class list, or a phrase such as "Wand or Staff") → class names.
-    An unknown phrase is dropped with a warning; the nightly build never fails on a new word."""
-    if isinstance(target, list):
-        return [plural.get(t, t) for t in target]
-    ctags = _class_tags(export)
-    armour = [plural[c] for c, t in ctags.items() if "armour" in t and c in plural]
-    martial = [plural[c] for c, t in ctags.items() if "weapon" in t and c in plural]
-    caster = [plural[c] for c in CASTER if c in plural]
-    jewellery = [plural[c] for c in JEWELLERY if c in plural]
-    groups = {
-        "Martial Weapon": martial,
-        "Caster Weapon": caster,
-        "Weapon": martial + caster,
-        "Armour": armour,
-        "All Equipment": armour + martial + caster + jewellery,
-    }
-    out = []
-    for part in re.split(r",\s*|\s+(?:or|and)\s+", strip_markup(target)):
-        p = part.strip()
-        if p in groups:
-            out.extend(groups[p])
-        elif p in plural:
-            out.append(plural[p])
-        else:
-            log.warning(
-                "modpool: unknown socketable target %r in %r; dropped", p, target
-            )
-    seen = set()
-    return [c for c in out if not (c in seen or seen.add(c))]
-
-
-# ------------------------------------------------------------------ pools
+_TARGET_SPLIT = re.compile(r",\s*|\s+(?:or|and)\s+")
 _ATTR = re.compile(
     r"^((?:str|dex|int)(?:_(?:str|dex|int))*)_(?:armour|shield|special_relic)$"
 )
@@ -224,6 +185,126 @@ def _attrs(tags) -> list | None:
         if m:
             return [a.capitalize() for a in m.group(1).split("_")]
     return None
+
+
+def _active_released_bases(export: Export):
+    """Yield (cid, cls, base) for released bases of active, non-legacy item classes,
+    excluding attribute-less unique-only armour bases (e.g. Demigod golden pieces)."""
+    for b in export.bases.values():
+        if b.get("release_state") != "released":
+            continue
+        cid = b.get("item_class")
+        if not cid or cid in LEGACY_CLASSES:
+            continue
+        cls = export.classes.get(cid, {})
+        if not cls.get("category"):
+            continue
+        tags = b.get("tags") or []
+        if "armour" in tags and not _attrs(tags):
+            continue
+        yield cid, cls, b
+
+
+def _class_tags(export: Export) -> dict:
+    """Class id → the union of its released bases' tags. One scan of the bases per export."""
+    if export._class_tags is None:
+        out = defaultdict(set)
+        for cid, _cls, b in _active_released_bases(export):
+            out[cid].update(b.get("tags") or [])
+        export._class_tags = out
+    return export._class_tags
+
+
+def _class_lookup(
+    export: Export, plural: dict
+) -> tuple[dict[str, list[str]], set[str], dict[str, list[str]]]:
+    """Build (by_tag, active, groups) in one pass over _class_tags(export), memoized on export."""
+    cached = export._class_lookup
+    if cached is not None and cached[0] is plural:
+        return cached[1]
+    ctags = _class_tags(export)
+    by_tag: dict[str, list[str]] = defaultdict(list)
+    active: set[str] = set()
+    for c, t in ctags.items():
+        name = plural.get(c)
+        if name is None:
+            continue
+        active.add(name)
+        for tag in t:
+            if tag not in GENERIC_TAGS:
+                by_tag[tag].append(name)
+    armour = by_tag.get("armour", [])
+    martial = by_tag.get("weapon", [])
+    caster = [plural[c] for c in CASTER if c in plural]
+    jewellery = [plural[c] for c in JEWELLERY if c in plural]
+    weapon = list(
+        dict.fromkeys(
+            martial + caster + by_tag.get("onehand", []) + by_tag.get("twohand", [])
+        )
+    )
+    groups = {
+        "Martial Weapon": martial,
+        "Caster Weapon": caster,
+        "Weapon": weapon,
+        "Armour": armour,
+        "All Equipment": list(dict.fromkeys(armour + weapon + jewellery)),
+    }
+    lookup = (by_tag, active, groups)
+    export._class_lookup = (plural, lookup)
+    return lookup
+
+
+def _classes_of_detail(
+    target, plural: dict, export: Export
+) -> tuple[list[str], set[str], set[str]]:
+    """Resolve target -> (classes, concrete_classes, fallback_only_classes)."""
+    by_tag, active, groups = _class_lookup(export, plural)
+    parts = (
+        [strip_markup(t).strip() for t in target]
+        if isinstance(target, list)
+        else [part.strip() for part in _TARGET_SPLIT.split(strip_markup(target))]
+    )
+    out: list[str] = []
+    concrete: set[str] = set()
+    non_fallback: set[str] = set()
+    fallback_raw: set[str] = set()
+    for p in parts:
+        group = next(
+            (groups[cand] for cand in (p, *singulars(p)) if cand in groups),
+            None,
+        )
+        if group is not None:
+            out.extend(group)
+            non_fallback.update(group)
+        elif p in plural and plural[p] in active:
+            name = plural[p]
+            out.append(name)
+            concrete.add(name)
+            non_fallback.add(name)
+        elif matched := next(
+            (by_tag[s] for cand in (p, *singulars(p)) if (s := slug(cand)) in by_tag),
+            None,
+        ):
+            out.extend(matched)
+            fallback_raw.update(matched)
+        elif isinstance(target, list) or p in plural:
+            name = plural.get(p, p)
+            out.append(name)
+            non_fallback.add(name)
+        else:
+            log.warning(
+                "modpool: unknown socketable target %r in %r; dropped", p, target
+            )
+    return list(dict.fromkeys(out)), concrete, fallback_raw - non_fallback
+
+
+def classes_of(target, plural: dict, export: Export) -> list:
+    """A socketable's target (a class list, or a phrase such as "Wand or Staff") → class names.
+    An unknown phrase is dropped with a warning; the nightly build never fails on a new word."""
+    return _classes_of_detail(target, plural, export)[0]
+
+
+# ------------------------------------------------------------------ pools
 
 
 def pool_name(class_name: str, tags: list, bases: list, split: bool) -> str:
@@ -277,13 +358,7 @@ def _domain_of(class_tags: set, mods: dict) -> str | None:
 def _released_classes(export: Export) -> dict:
     # Classes are grouped by display name: two class ids with one name are one thing to the user.
     by_name: dict = {}
-    for b in export.bases.values():
-        cid = b.get("item_class")
-        if b.get("release_state") != "released" or not cid or cid in LEGACY_CLASSES:
-            continue
-        cls = export.classes.get(cid, {})
-        if not cls.get("category"):
-            continue
+    for cid, cls, b in _active_released_bases(export):
         entry = by_name.setdefault(cls.get("name") or cid, {"cid": cid, "bases": []})
         entry["bases"].append(b)
     # Two classes whose released bases are the same items (the export's two logbook classes) are
@@ -821,9 +896,9 @@ _TABLE = re.compile(
 )
 _ROW = re.compile(r"<tr>(.*?)</tr>", re.S)
 _CELL = re.compile(r"<td>(.*?)</td>", re.S)
-# The Reforging Bench's "Three to One" list: the card that says so, then its From / To table.
+# The bench's "Three to One" list: the card that says so, then its From / To table.
 _BENCH = re.compile(
-    r"Used in Three to One Reforge.*?<table[^>]*><thead><tr><th>From</th><th>To</th></tr></thead><tbody[^>]*>(.*?)</tbody>",
+    r"Used in Three to One.*?<table[^>]*><thead><tr><th>From</th><th>To</th></tr></thead><tbody[^>]*>(.*?)</tbody>",
     re.S,
 )
 _QTY = re.compile(r"^(.+) x(\d+)$")
@@ -958,7 +1033,12 @@ def tablet_bases_from(page: str) -> list:
 
 def tablet_unique_pages(page: str) -> list:
     """The unique tablets poe2db lists on its Tablet page, as (page slug, name)."""
-    return list(dict.fromkeys(_UNIQUE_LINK.findall(_pane(page, "TabletUnique"))))
+    return list(
+        dict.fromkeys(
+            (slug_, html_lib.unescape(name))
+            for slug_, name in _UNIQUE_LINK.findall(_pane(page, "TabletUnique"))
+        )
+    )
 
 
 def unique_tablet_uses_from(page: str) -> dict | None:
@@ -981,7 +1061,8 @@ TABLET_USES = (
 
 async def refresh_tablet_uses(max_age: int) -> str | None:
     """Rebuild kv_ops `tablet_uses` (rides the seed). An unreadable Tablet page keeps the last good
-    list and returns the error for the cron; a unique page that cannot be read is left out."""
+    list and returns the error for the cron; a listed unique whose page cannot be read or has no
+    sample yet (e.g. right after a patch reset) keeps its last known uses rather than wiping it."""
     try:
         listing = await _page("Tablet", max_age)
     except Exception as exc:
@@ -990,16 +1071,29 @@ async def refresh_tablet_uses(max_age: int) -> str | None:
     bases = tablet_bases_from(listing)
     if not bases:
         return "tablet uses: nothing parsed; kept the last good list"
-    uniques = []
+    fetched: list[tuple[str, dict | None]] = []
     for slug_, name in tablet_unique_pages(listing):
+        u = None
         try:
             u = unique_tablet_uses_from(await _page(slug_, max_age))
         except Exception as exc:
             log.warning("tablet uses: %s unreachable (%s)", name, exc)
-            continue
-        if u:
-            uniques.append(u)
-    await run_in_threadpool(db.kv_set, TABLET_USES, bases + uniques)
+        fetched.append((name, u))
+
+    def merge(prev_rows):
+        prev_uniques = {
+            r["name"]: r
+            for r in (prev_rows or [])
+            if isinstance(r, dict) and r.get("name")
+        }
+        uniques = [
+            u if u else prev_uniques[name]
+            for name, u in fetched
+            if u or name in prev_uniques
+        ]
+        return bases + uniques
+
+    await run_in_threadpool(db.kv_update, TABLET_USES, merge, [])
     return None
 
 
@@ -1007,13 +1101,26 @@ async def refresh_tablet_uses(max_age: int) -> str | None:
 def _augments(export: Export, plural: dict) -> list:
     out = []
     for mid, a in export.augments.items():
-        fits = []
+        raw_fits = []
+        concrete_classes: set[str] = set()
         for c in (a.get("categories") or {}).values():
-            classes = classes_of(c.get("target"), plural, export)
+            classes, concrete, fallback = _classes_of_detail(
+                c.get("target"), plural, export
+            )
             text = [strip_markup(t) for t in c.get("stat_text") or []]
             bonded = [strip_markup(t) for t in c.get("bonded_stat_text") or []]
             if classes and (text or bonded):
-                fits.append({"classes": classes, "text": text, "bonded": bonded})
+                concrete_classes.update(concrete)
+                raw_fits.append((classes, fallback, text, bonded))
+        fits = []
+        for classes, fallback, text, bonded in raw_fits:
+            kept = (
+                [c for c in classes if not (c in fallback and c in concrete_classes)]
+                if fallback and concrete_classes
+                else classes
+            )
+            if kept:
+                fits.append({"classes": kept, "text": text, "bonded": bonded})
         name = export.bases.get(mid, {}).get("name") or mid.split("/")[-1]
         if fits:
             out.append(
@@ -1037,15 +1144,29 @@ def assemble(
 ) -> dict:
     """Everything the tables hold: per pool its sections, chips and grants; the currencies; the watermark."""
     grants = [g for g in grants or [] if g]
-    augments = _augments(export, plural_index(export.classes)) if export else []
+    plural = plural_index(export.classes) if export else {}
+    grant_classes: dict[str, set[str]] = {}
+
+    def _grant_classes(rc: str, exp: Export) -> set[str]:
+        cs = grant_classes.get(rc)
+        if cs is None:
+            cs = grant_classes[rc] = set(classes_of(rc, plural, exp))
+        return cs
+
+    augments = _augments(export, plural) if export else []
     pools = []
     for p in derived.pools:
         built = build_pool(p, derived.families, derived.sections)
         cls = p["class"]
-        ess = [
-            {**g, "rows": [r for r in g["rows"] if r["class"] == cls]} for g in grants
-        ]
-        ess = [g for g in ess if g["rows"]]
+        ess = []
+        for g in grants:
+            rows = [r for r in g["rows"] if r["class"] == cls]
+            if not rows and export:
+                rows = [
+                    r for r in g["rows"] if cls in _grant_classes(r["class"], export)
+                ]
+            if rows:
+                ess.append({**g, "rows": rows})
         ess.sort(key=lambda g: (g["tier"], g["name"]))
         aug = []
         for a in augments:
@@ -1337,13 +1458,17 @@ async def refresh(force: bool = False) -> dict:
             len(cur),
             len(grants),
         )
-    # The Reforging Bench's 3-to-1 list (route search's reforge steps, `recipes.derived`). Nothing
+    # The bench's 3-to-1 list (route search's reforge steps, `recipes.derived`). Nothing
     # parsed keeps the last good list in kv_ops and fails the run so the cron shows it.
-    try:
-        bench = bench_recipes_from(await _page("Reforging_Bench", max_age))
-    except Exception as exc:
-        bench = []
-        log.warning("bench recipes: poe2db unreachable (%s)", exc)
+    bench = []
+    for slug_ in BENCH_SLUGS:
+        try:
+            bench = bench_recipes_from(await _page(slug_, max_age))
+        except Exception as exc:
+            log.warning("bench recipes: poe2db %s unreachable (%s)", slug_, exc)
+            continue
+        if bench:
+            break
     if bench:
         await run_in_threadpool(db.kv_set, "bench_recipes", bench)
     else:

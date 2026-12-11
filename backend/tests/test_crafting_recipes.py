@@ -71,16 +71,25 @@ def test_a_page_without_the_list_or_with_a_changed_layout_gives_nothing():
     )
 
 
-def _fake_sources(monkeypatch, bench_page):
-    """refresh() with every source served from the fixtures: the RePoE export, the stackable list and
-    the bench page (the grant pages answer with no table)."""
-    from app import gamedata
+def _fake_sources(
+    monkeypatch, bench_pages: str | dict[str, str | Exception]
+) -> list[str]:
+    """refresh() wired to fixture RePoE/Stackable_Currency and custom bench responses.
+    bench_pages may be a single HTML string (for Reforging_Bench) or a dict mapping bench
+    slugs to HTML strings or Exception instances to raise."""
+    from app import catalog, gamedata
 
+    pages: dict[str, str | Exception] = (
+        {"Reforging_Bench": bench_pages}
+        if isinstance(bench_pages, str)
+        else bench_pages
+    )
     repoe = {
         f"repoe-{f}": FIX
         / f"{f.removesuffix('.min.json').removesuffix('.json')}{'.min' if f.endswith('.min.json') else ''}.json.gz"
         for f in modpool.REPOE_FILES
     }
+    bench_calls: list[str] = []
 
     async def fake_get(url, name, max_age):
         with gzip.open(repoe[name], "rb") as f:
@@ -89,12 +98,23 @@ def _fake_sources(monkeypatch, bench_page):
     async def fake_page(slug, max_age):
         if slug == "Stackable_Currency":
             return (FIX / "stackable.html").read_text()
-        if slug == "Reforging_Bench":
-            return bench_page
+        if slug in pages:
+            bench_calls.append(slug)
+            val = pages[slug]
+            if isinstance(val, Exception):
+                raise val
+            return val
         return "<html><body>no table</body></html>"
+
+    async def ok_none(*a, **k):
+        return None
 
     monkeypatch.setattr(gamedata, "_get", fake_get)
     monkeypatch.setattr(modpool, "_page", fake_page)
+    monkeypatch.setattr(modpool, "grant_slugs", lambda _: [])
+    monkeypatch.setattr(modpool, "refresh_tablet_uses", ok_none)
+    monkeypatch.setattr(catalog, "refresh", ok_none)
+    return bench_calls
 
 
 @pytest.fixture
@@ -137,6 +157,114 @@ def test_the_bench_list_rides_the_seed():
         "operational kv lands in kv_ops, which ships in the seed"
     )
     assert "kv_ops" in datapolicy.SEED_TABLES
+
+
+def test_bench_parser_tolerates_three_to_one_wording_without_reforge():
+    renamed = _bench_page().replace(
+        "Used in Three to One Reforge Crafting Bench Craft.",
+        "Used in Three to One Master Smith's Bench Craft.",
+    )
+    assert "Used in Three to One Reforge" not in renamed
+    rows = modpool.bench_recipes_from(renamed)
+    assert len(rows) == 93
+    assert {
+        "from": "Lesser Desert Rune",
+        "from_qty": 3,
+        "to": "Desert Rune",
+        "to_qty": 1,
+    } in rows
+    bad_headers = renamed.replace(
+        "<th>From</th><th>To</th>", "<th>Input</th><th>Output</th>"
+    )
+    assert modpool.bench_recipes_from(bad_headers) == []
+
+
+def test_refresh_uses_master_smiths_bench_slug_first_when_available(
+    monkeypatch, no_bench_after
+):
+    import asyncio
+
+    from app import db
+
+    master_html = (
+        "<div>Used in Three to One Master Smith's Bench Craft.</div>"
+        "<table><thead><tr><th>From</th><th>To</th></tr></thead>"
+        "<tbody><tr><td>Lesser Desert Rune x3</td><td>Desert Rune x1</td></tr></tbody></table>"
+    )
+    calls = _fake_sources(
+        monkeypatch,
+        {
+            "Master_Smiths_Bench": master_html,
+            "Reforging_Bench": _bench_page(),
+        },
+    )
+    state = asyncio.run(modpool.refresh(force=True))
+    assert calls == ["Master_Smiths_Bench"], (
+        "must prefer Master_Smiths_Bench and stop once non-empty"
+    )
+    assert db.kv_get("bench_recipes") == [
+        {"from": "Lesser Desert Rune", "from_qty": 3, "to": "Desert Rune", "to_qty": 1}
+    ]
+    assert "bench" not in (state.get("last_error") or "")
+
+
+def test_refresh_falls_back_to_reforging_bench_on_404_or_empty_master_smiths_page(
+    monkeypatch, no_bench_after
+):
+    import asyncio
+
+    from app import db
+
+    # Case 1: Master_Smiths_Bench raises HTTP error (404)
+    calls_404 = _fake_sources(
+        monkeypatch,
+        {
+            "Master_Smiths_Bench": RuntimeError("404 Not Found"),
+            "Reforging_Bench": _bench_page(),
+        },
+    )
+    state = asyncio.run(modpool.refresh(force=True))
+    assert calls_404 == ["Master_Smiths_Bench", "Reforging_Bench"]
+    assert len(db.kv_get("bench_recipes")) == 93
+    assert "bench" not in (state.get("last_error") or "")
+
+    # Case 2: Master_Smiths_Bench returns 200 OK with no Three to One table
+    db.kv_set("bench_recipes", [])
+    calls_empty = _fake_sources(
+        monkeypatch,
+        {
+            "Master_Smiths_Bench": "<html><body>placeholder</body></html>",
+            "Reforging_Bench": _bench_page(),
+        },
+    )
+    state = asyncio.run(modpool.refresh(force=True))
+    assert calls_empty == ["Master_Smiths_Bench", "Reforging_Bench"]
+    assert len(db.kv_get("bench_recipes")) == 93
+    assert "bench" not in (state.get("last_error") or "")
+
+
+def test_refresh_keeps_last_good_bench_list_when_all_bench_slugs_fail(
+    monkeypatch, no_bench_after
+):
+    import asyncio
+
+    from app import db
+
+    sentinel = [
+        {"from": "Liquid Paranoia", "from_qty": 3, "to": "Liquid Envy", "to_qty": 1}
+    ]
+    db.kv_set("bench_recipes", sentinel)
+    calls = _fake_sources(
+        monkeypatch,
+        {
+            "Master_Smiths_Bench": RuntimeError("404 Not Found"),
+            "Reforging_Bench": RuntimeError("503 Service Unavailable"),
+        },
+    )
+    state = asyncio.run(modpool.refresh(force=True))
+    assert calls == ["Master_Smiths_Bench", "Reforging_Bench"]
+    assert db.kv_get("bench_recipes") == sentinel
+    assert "bench" in (state.get("last_error") or "")
 
 
 # ------------------------------------------------------------------ the recipes (every install)

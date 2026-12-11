@@ -117,58 +117,175 @@ def test_the_orb_calls_a_crawl_stalled_only_past_the_longest_rate_wait(monkeypat
 
 
 def test_permanent_hardcore_and_early_access_leagues_are_skipped(monkeypatch):
-    """PoE 2 1.0 splits Early Access into a permanent realm (e.g. Early Access Standard): never treat it
-    as a current challenge league."""
+    """PoE 2 1.0 splits Early Access into a permanent realm (e.g. Early Access Standard) and adds
+    SSF / HC SSF / Solo Self-Found variants: never treat them as softcore challenge leagues."""
     import asyncio
 
-    for name in (
+    permanent_variants = (
         "Standard",
         "Hardcore",
-        "HC Forbidden Rites",
-        "HC Conquerors of Wraeclast",
-        "Early Access Standard",
-        "Standard (Early Access)",
-        "Hardcore Early Access",
-        "Early Access",
         "SSF Standard",
-        "",
-    ):
+        "Standard SSF",
+        "HC SSF Standard",
+        "Solo Self-Found Standard",
+        "SSF Hardcore",
+        "Hardcore SSF",
+        "HC SSF",
+        "Solo Self-Found Hardcore",
+        "Hardcore Solo Self-Found",
+        "Standard (Ruthless)",
+        "Hardcore (Ruthless)",
+        "SSF Hardcore (Ruthless)",
+        "Early Access",
+        "Early Access Standard",
+        "Early Access Hardcore",
+        "Standard (Early Access)",
+        "Hardcore (Early Access)",
+        "HC Early Access",
+        "Hardcore Early Access",
+        "SSF Early Access",
+        "Early Access SSF",
+        "HC SSF Early Access",
+        "Solo Self-Found Early Access",
+    )
+    for name in permanent_variants:
+        assert lh.is_permanent_league(name), f"should treat {name!r} as permanent"
+        assert lh.is_skipped_league(name), f"should skip permanent {name!r}"
+
+    skipped_challenge_variants = (
+        "HC Forbidden Rites",
+        "Hardcore Forbidden Rites",
+        "Forbidden Rites Hardcore",
+        "Forbidden Rites HC",
+        "HC Conquerors of Wraeclast",
+        "HC Dawn of the Hunt",
+        "SSF Conquerors of Wraeclast",
+        "Conquerors of Wraeclast SSF",
+        "Solo Self-Found Conquerors of Wraeclast",
+        "Conquerors of Wraeclast Solo Self-Found",
+        "HC SSF Conquerors of Wraeclast",
+        "SSF HC Conquerors of Wraeclast",
+        "Hardcore SSF Conquerors of Wraeclast",
+        "HC Solo Self-Found Conquerors of Wraeclast",
+        "Conquerors of Wraeclast HC SSF",
+        "SSF Forbidden Rites",
+        "HC SSF Forbidden Rites",
+    )
+    for name in skipped_challenge_variants:
         assert lh.is_skipped_league(name), f"should skip {name!r}"
-    for name in (
+        assert not lh.is_permanent_league(name), (
+            f"challenge variant {name!r} must not be treated as permanent"
+        )
+
+    softcore_challenge_leagues = (
         "Conquerors of Wraeclast",
+        "Conquerors of Wraeclast Standard",
         "Forbidden Rites",
         "Runes of Aldur",
         "Dawn of the Hunt",
         "Raise the Standard",
-    ):
+    )
+    for name in softcore_challenge_leagues:
         assert not lh.is_skipped_league(name), f"should keep {name!r}"
         assert not lh.is_permanent_league(name), (
             f"should not treat {name!r} as permanent"
         )
-    for name in (
-        "Standard",
-        "Hardcore",
-        "Early Access",
-        "Early Access Standard",
-        "Standard (Early Access)",
-        "SSF Standard",
+
+    for private_name in (
+        "Friends (PL99999)",
+        "friends (pl12345)",
+        "Standard (PL12345)",
+        "Hardcore (PL12345)",
+        "Early Access (PL12345)",
+        "SSF Friends (PL12345)",
+        "HC Friends (PL12345)",
     ):
-        assert lh.is_permanent_league(name), f"should treat {name!r} as permanent"
-    assert not lh.is_permanent_league("HC Dawn of the Hunt"), (
-        "HC challenge league is not a permanent realm"
-    )
+        assert not lh.is_permanent_league(private_name), (
+            f"private league {private_name!r} must not be permanent"
+        )
+        assert lh.is_skipped_league(private_name), (
+            f"private league {private_name!r} must be skipped"
+        )
+        assert lh.is_private_league(private_name), (
+            f"private league {private_name!r} must be recognized as private"
+        )
+
+    for blank in ("", "   "):
+        assert not lh.is_permanent_league(blank)
+        assert lh.is_skipped_league(blank)
 
     async def fake_get(path):
         assert path == "/Leagues"
         return [
+            {"Value": "SSF Conquerors of Wraeclast"},
+            {"Value": "HC SSF Conquerors of Wraeclast"},
+            {"Value": "Solo Self-Found Conquerors of Wraeclast"},
             {"Value": "Conquerors of Wraeclast"},
             {"Value": "HC Conquerors of Wraeclast"},
+            {"Value": "Conquerors of Wraeclast Hardcore"},
             {"Value": "Standard"},
+            {"Value": "SSF Standard"},
             {"Value": "Early Access Standard"},
+            {"Value": "SSF Early Access"},
             {"Value": "Standard (Early Access)"},
             {"Value": "Hardcore"},
+            {"Value": "Conquerors of Wraeclast Standard"},
         ]
 
     monkeypatch.setattr(lh, "_get", fake_get)
     kept = [league_row["Value"] for league_row in asyncio.run(lh._leagues())]
-    assert kept == ["Conquerors of Wraeclast"]
+    assert kept == ["Conquerors of Wraeclast", "Conquerors of Wraeclast Standard"]
+
+
+def test_base_league_name_strips_edge_mode_modifiers_and_preserves_casing():
+    cases = [
+        ("HC Forbidden Rites", "Forbidden Rites"),
+        ("Hardcore Forbidden Rites", "Forbidden Rites"),
+        ("Forbidden Rites Hardcore", "Forbidden Rites"),
+        ("Forbidden Rites HC", "Forbidden Rites"),
+        ("SSF Conquerors of Wraeclast", "Conquerors of Wraeclast"),
+        ("Conquerors of Wraeclast SSF", "Conquerors of Wraeclast"),
+        ("Solo Self-Found Conquerors of Wraeclast", "Conquerors of Wraeclast"),
+        ("HC SSF Conquerors of Wraeclast", "Conquerors of Wraeclast"),
+        ("SSF HC Conquerors of Wraeclast", "Conquerors of Wraeclast"),
+        ("HC Solo Self-Found Conquerors of Wraeclast", "Conquerors of Wraeclast"),
+        ("SSF Forbidden Rites HC", "Forbidden Rites"),
+        ("Forbidden Rites HC SSF", "Forbidden Rites"),
+        ("Conquerors of Wraeclast Standard", "Conquerors of Wraeclast Standard"),
+        ("Raise the Standard", "Raise the Standard"),
+        ("Hardcore", ""),
+        ("HC SSF", ""),
+        ("SSF Hardcore", ""),
+        ("Hardcore (Ruthless)", "Hardcore (Ruthless)"),
+        ("SSF Hardcore (Ruthless)", "Hardcore (Ruthless)"),
+        ("", ""),
+        ("   ", ""),
+    ]
+    for raw, expected in cases:
+        assert lh.base_league_name(raw) == expected, f"base_league_name({raw!r})"
+
+
+def test_parenthesized_permanent_realms_vs_parenthesized_challenge_leagues():
+    permanent_parenthesized = (
+        "Hardcore SSF (Ruthless)",
+        "HC (Ruthless)",
+        "HC SSF (Ruthless)",
+        "Standard SSF (Ruthless)",
+        "SSF Hardcore (Ruthless)",
+        "Hardcore Solo Self-Found (Ruthless)",
+        "Hardcore (Legacy)",
+        "Standard (Legacy)",
+    )
+    for name in permanent_parenthesized:
+        assert lh.is_permanent_league(name), f"{name!r} should be permanent"
+        assert lh.is_skipped_league(name), f"{name!r} should be skipped"
+
+    non_permanent_parenthesized = (
+        "Conquerors of Wraeclast (SSF)",
+        "Conquerors of Wraeclast (Ruthless)",
+        "Raise the Standard (Ruthless)",
+        "(Ruthless)",
+        " (Ruthless)",
+    )
+    for name in non_permanent_parenthesized:
+        assert not lh.is_permanent_league(name), f"{name!r} must not be permanent"

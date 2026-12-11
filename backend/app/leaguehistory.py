@@ -215,48 +215,54 @@ CATEGORIES = [
     "vaal",
 ]
 PRICE_FLOOR_EX = 5.0
-# Softcore challenge/event leagues worth comparing (skip HC variants and permanent realms: Standard, Hardcore, Early Access).
-_PERMANENT_EXACT = {
-    "standard",
-    "hardcore",
-    "early access",
-    "ssf standard",
-    "ssf hardcore",
-    "ssf early access",
-}
-_PERMANENT_PREFIXES = (
-    "early access ",
-    "hc early access",
-    "hardcore early access",
-    "standard (",
-    "hardcore (",
-)
+# Softcore challenge/event leagues worth comparing (skip HC/SSF variants, private leagues, and permanent realms: Standard, Hardcore, Early Access).
+_EARLY_ACCESS_RE = re.compile(r"\bearly access\b", re.IGNORECASE)
+_MODE = r"(?:hc|hardcore|ssf|solo self-found)"
+_SKIP_MODE_RE = re.compile(rf"\b{_MODE}\b", re.IGNORECASE)
+_EDGE_MODE_RE = re.compile(rf"^{_MODE}(?:\s+(?!\()|$)|\s+{_MODE}$", re.IGNORECASE)
+_TRAILING_PAREN_RE = re.compile(r"(?:\s+\([^)]*\))+$")
 REFRESH_S = (
     12 * 3600
 )  # re-pull current leagues at most twice a day; past leagues are final
 
 
+def base_league_name(name: str) -> str:
+    """Strip leading/trailing HC, Hardcore, SSF, and Solo Self-Found mode modifiers iteratively,
+    preserving the original casing of the remaining text."""
+    core = (name or "").strip()
+    while core:
+        stripped = _EDGE_MODE_RE.sub("", core).strip()
+        if stripped == core:
+            break
+        core = stripped
+    return core
+
+
+def is_private_league(name: str) -> bool:
+    """True for GGG private leagues, whose names carry a `(PL…)` suffix."""
+    return "(pl" in (name or "").strip().lower()
+
+
 def is_permanent_league(name: str) -> bool:
     """True for non-challenge permanent realms (Standard, Hardcore, Early Access variants)."""
     low = (name or "").strip().lower()
-    if not low:
+    if not low or is_private_league(low):
         return False
-    return (
-        low in _PERMANENT_EXACT
-        or low.startswith(_PERMANENT_PREFIXES)
-        or low.endswith(" (early access)")
-    )
+    if _EARLY_ACCESS_RE.search(low):
+        return True
+    core = base_league_name(_TRAILING_PAREN_RE.sub("", low))
+    return not core or core == "standard"
 
 
 def is_skipped_league(name: str) -> bool:
-    """True for permanent or Hardcore realms that should not be tracked as softcore challenge leagues."""
+    """True for permanent, private, Hardcore, or SSF realms that should not be tracked as softcore challenge leagues."""
     low = (name or "").strip().lower()
     if not low:
         return True
     return (
-        is_permanent_league(low)
-        or low.startswith(("hc ", "hardcore "))
-        or low.endswith(" hardcore")
+        is_private_league(low)
+        or is_permanent_league(low)
+        or bool(_SKIP_MODE_RE.search(low))
     )
 
 

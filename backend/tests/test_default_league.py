@@ -382,3 +382,331 @@ def test_c5_expired_trade_leagues_and_permanent_and_hc_retirement_and_unrelated_
     finally:
         db.kv_set("trade_leagues", None)
         settings.forget_youngest()
+
+
+def test_1_0_launch_rollover_with_ssf_listed_before_trade_picks_trade(monkeypatch):
+    """When GGG lists SSF/HC SSF variants ahead of the softcore trade league on 1.0 launch,
+    default league rollover must still pick the softcore trade league."""
+    now = 1_800_000_000.0
+    monkeypatch.setattr(settings.time, "time", lambda: now)
+
+    _set(["Forbidden Rites"], {"Forbidden Rites": "2026-09-04"})
+    db.kv_set(
+        "trade_leagues",
+        {
+            "at": now - 5,
+            "leagues": [
+                {
+                    "id": "SSF Conquerors of Wraeclast",
+                    "text": "SSF Conquerors of Wraeclast",
+                },
+                {
+                    "id": "HC SSF Conquerors of Wraeclast",
+                    "text": "HC SSF Conquerors of Wraeclast",
+                },
+                {
+                    "id": "Solo Self-Found Conquerors of Wraeclast",
+                    "text": "Solo Self-Found Conquerors of Wraeclast",
+                },
+                {
+                    "id": "HC Conquerors of Wraeclast",
+                    "text": "HC Conquerors of Wraeclast",
+                },
+                {
+                    "id": "Conquerors of Wraeclast",
+                    "text": "Conquerors of Wraeclast",
+                },
+                {"id": "Standard", "text": "Standard"},
+                {"id": "Early Access Standard", "text": "Early Access Standard"},
+            ],
+        },
+    )
+    try:
+        settings.forget_youngest()
+        assert settings.youngest_league() == "Conquerors of Wraeclast"
+        assert settings.get_settings()["league"] == "Conquerors of Wraeclast"
+    finally:
+        db.kv_set("trade_leagues", None)
+        settings.forget_youngest()
+
+
+def test_polluted_lh_current_with_ssf_cannot_beat_trade_via_missing_history(
+    monkeypatch,
+):
+    """Defense-in-depth: if lh_current ever contains an SSF/HC/permanent entry with 0 league_daily rows,
+    its missing-history sentinel ('9999-12-31') must NOT beat the real trade league."""
+    now = 1_800_000_000.0
+    monkeypatch.setattr(settings.time, "time", lambda: now)
+
+    _set(
+        [
+            "Conquerors of Wraeclast",
+            "SSF Conquerors of Wraeclast",
+            "HC Conquerors of Wraeclast",
+            "Early Access Standard",
+        ],
+        {"Conquerors of Wraeclast": "2026-12-11"},
+    )
+    try:
+        # Without trade_leagues
+        db.kv_set("trade_leagues", None)
+        settings.forget_youngest()
+        assert settings.youngest_league() == "Conquerors of Wraeclast"
+
+        # With fresh trade_leagues that also lists SSF and HC
+        db.kv_set(
+            "trade_leagues",
+            {
+                "at": now - 5,
+                "leagues": [
+                    {
+                        "id": "SSF Conquerors of Wraeclast",
+                        "text": "SSF Conquerors of Wraeclast",
+                    },
+                    {
+                        "id": "Conquerors of Wraeclast",
+                        "text": "Conquerors of Wraeclast",
+                    },
+                    {
+                        "id": "HC Conquerors of Wraeclast",
+                        "text": "HC Conquerors of Wraeclast",
+                    },
+                    {"id": "Early Access Standard", "text": "Early Access Standard"},
+                ],
+            },
+        )
+        settings.forget_youngest()
+        assert settings.youngest_league() == "Conquerors of Wraeclast"
+    finally:
+        db.kv_set("trade_leagues", None)
+        settings.forget_youngest()
+
+
+def test_early_access_and_permanent_ssf_variants_stick_even_when_omitted_from_trade_leagues(
+    monkeypatch,
+):
+    now = 1_800_000_000.0
+    monkeypatch.setattr(settings.time, "time", lambda: now)
+
+    _set(
+        ["Conquerors of Wraeclast"],
+        {"Conquerors of Wraeclast": "2026-12-11"},
+    )
+    db.kv_set(
+        "trade_leagues",
+        {
+            "at": now - 5,
+            "leagues": [
+                {"id": "Conquerors of Wraeclast", "text": "Conquerors of Wraeclast"},
+            ],
+        },
+    )
+    try:
+        for perm in (
+            "Early Access",
+            "Early Access Standard",
+            "Early Access Hardcore",
+            "Standard (Early Access)",
+            "Hardcore (Early Access)",
+            "SSF Early Access",
+            "HC SSF Early Access",
+            "SSF Standard",
+            "Hardcore SSF",
+            "HC SSF Standard",
+            "Solo Self-Found Standard",
+        ):
+            settings.save_settings({"league": perm})
+            assert settings.get_settings()["league"] == perm, (
+                f"permanent variant {perm!r} must stick"
+            )
+    finally:
+        db.kv_set("trade_leagues", None)
+        settings.forget_youngest()
+
+
+def test_trade_leagues_absent_retires_suffix_hc_and_ssf_while_current_variants_stick():
+    _set(
+        ["Conquerors of Wraeclast"],
+        {
+            "Forbidden Rites": "2026-09-04",
+            "Conquerors of Wraeclast": "2026-12-11",
+        },
+    )
+    db.kv_set("trade_leagues", None)
+
+    for ended in (
+        "Forbidden Rites Hardcore",
+        "SSF Forbidden Rites",
+        "HC SSF Forbidden Rites",
+        "Solo Self-Found Forbidden Rites",
+    ):
+        settings.save_settings({"league": ended})
+        assert settings.get_settings()["league"] == "Conquerors of Wraeclast", (
+            f"ended variant {ended!r} should retire"
+        )
+
+    for live in (
+        "HC Conquerors of Wraeclast",
+        "Conquerors of Wraeclast Hardcore",
+        "SSF Conquerors of Wraeclast",
+        "HC SSF Conquerors of Wraeclast",
+        "Solo Self-Found Conquerors of Wraeclast",
+    ):
+        settings.save_settings({"league": live})
+        assert settings.get_settings()["league"] == live, (
+            f"current variant {live!r} should stick"
+        )
+
+
+def test_explicit_live_ssf_choice_sticks_while_live_and_retires_when_ended(monkeypatch):
+    now = 1_800_000_000.0
+    monkeypatch.setattr(settings.time, "time", lambda: now)
+
+    _set(
+        ["Conquerors of Wraeclast"],
+        {
+            "Forbidden Rites": "2026-09-04",
+            "Conquerors of Wraeclast": "2026-12-11",
+        },
+    )
+    try:
+        # While SSF Conquerors of Wraeclast is live in trade_leagues, explicit choice sticks.
+        db.kv_set(
+            "trade_leagues",
+            {
+                "at": now - 5,
+                "leagues": [
+                    {
+                        "id": "Conquerors of Wraeclast",
+                        "text": "Conquerors of Wraeclast",
+                    },
+                    {
+                        "id": "SSF Conquerors of Wraeclast",
+                        "text": "SSF Conquerors of Wraeclast",
+                    },
+                    {
+                        "id": "HC SSF Conquerors of Wraeclast",
+                        "text": "HC SSF Conquerors of Wraeclast",
+                    },
+                ],
+            },
+        )
+        settings.save_settings({"league": "SSF Conquerors of Wraeclast"})
+        assert settings.get_settings()["league"] == "SSF Conquerors of Wraeclast"
+        settings.save_settings({"league": "HC SSF Conquerors of Wraeclast"})
+        assert settings.get_settings()["league"] == "HC SSF Conquerors of Wraeclast"
+
+        # Once a new league launches and SSF Conquerors of Wraeclast is gone from trade_leagues, it retires.
+        db.kv_set(
+            "trade_leagues",
+            {
+                "at": now - 2,
+                "leagues": [
+                    {"id": "SSF Next League", "text": "SSF Next League"},
+                    {"id": "Next League", "text": "Next League"},
+                    {"id": "Standard", "text": "Standard"},
+                ],
+            },
+        )
+        settings.forget_youngest()
+        assert settings.get_settings()["league"] == "Next League"
+    finally:
+        db.kv_set("trade_leagues", None)
+        settings.forget_youngest()
+
+
+def test_private_leagues_stick_case_insensitively_and_are_never_picked_as_youngest(
+    monkeypatch,
+):
+    now = 1_800_000_000.0
+    monkeypatch.setattr(settings.time, "time", lambda: now)
+
+    _set(
+        ["Friends (PL99999)", "friends (pl12345)", "Conquerors of Wraeclast"],
+        {"Conquerors of Wraeclast": "2026-12-11"},
+    )
+    try:
+        # Polluted lh_current with private leagues (missing history sentinel) must not beat challenge league.
+        db.kv_set("trade_leagues", None)
+        settings.forget_youngest()
+        assert settings.youngest_league() == "Conquerors of Wraeclast"
+
+        # Fresh trade_leagues listing private leagues ahead of the challenge league must not pick them,
+        # and a saved lowercase private league must stick (not retire).
+        db.kv_set(
+            "trade_leagues",
+            {
+                "at": now - 5,
+                "leagues": [
+                    {"id": "Standard (PL12345)", "text": "Standard (PL12345)"},
+                    {"id": "Friends (PL99999)", "text": "Friends (PL99999)"},
+                    {
+                        "id": "Conquerors of Wraeclast",
+                        "text": "Conquerors of Wraeclast",
+                    },
+                    {"id": "Standard", "text": "Standard"},
+                ],
+            },
+        )
+        _set(["Forbidden Rites"], {"Forbidden Rites": "2026-09-04"})
+        settings.forget_youngest()
+        assert settings.youngest_league() == "Conquerors of Wraeclast"
+
+        assert not settings._is_retired_league("friends (pl12345)")
+        settings.save_settings({"league": "friends (pl12345)"})
+        assert settings.get_settings()["league"] == "friends (pl12345)"
+    finally:
+        db.kv_set("trade_leagues", None)
+        settings.forget_youngest()
+
+
+def test_parenthesized_permanent_realm_sticks_when_omitted_from_trade_leagues(
+    monkeypatch,
+):
+    now = 1_800_000_000.0
+    monkeypatch.setattr(settings.time, "time", lambda: now)
+
+    _set(
+        ["Conquerors of Wraeclast"],
+        {"Conquerors of Wraeclast": "2026-12-11"},
+    )
+    db.kv_set(
+        "trade_leagues",
+        {
+            "at": now - 5,
+            "leagues": [
+                {"id": "Conquerors of Wraeclast", "text": "Conquerors of Wraeclast"},
+            ],
+        },
+    )
+    try:
+        settings.save_settings({"league": "Hardcore SSF (Ruthless)"})
+        assert settings.get_settings()["league"] == "Hardcore SSF (Ruthless)"
+    finally:
+        db.kv_set("trade_leagues", None)
+        settings.forget_youngest()
+
+
+def test_polluted_lh_current_filters_skipped_leagues_during_retirement_checks():
+    db.kv_set("trade_leagues", None)
+
+    # Polluted lh_current with only a permanent realm has no current challenge league:
+    # a saved challenge league must NOT be retired to Standard.
+    _set(
+        ["Early Access Standard"],
+        {"Conquerors of Wraeclast": "2026-12-11"},
+    )
+    settings.save_settings({"league": "Conquerors of Wraeclast"})
+    assert settings.get_settings()["league"] == "Conquerors of Wraeclast"
+
+    # Polluted lh_current carrying an ended SSF variant alongside the new challenge league:
+    # the ended SSF league must still retire to the current challenge league.
+    _set(
+        ["Conquerors of Wraeclast", "SSF Forbidden Rites"],
+        {
+            "Forbidden Rites": "2026-09-04",
+            "Conquerors of Wraeclast": "2026-12-11",
+        },
+    )
+    settings.save_settings({"league": "SSF Forbidden Rites"})
+    assert settings.get_settings()["league"] == "Conquerors of Wraeclast"

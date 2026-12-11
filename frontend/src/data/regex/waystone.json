@@ -166,7 +166,7 @@
     {
       "id": "ce4e5822",
       "text": "#% more Monster Life",
-      "regex": "er L",
+      "regex": "er Li",
       "trade": [
         "explicit.stat_95249895",
         "fractured.stat_95249895",

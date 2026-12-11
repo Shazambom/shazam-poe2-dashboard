@@ -1,6 +1,6 @@
 # Building a feature — the flow (owner, 2026-10-03; updated 2026-11-22)
 
-**Dependabot check → Plan → TDD → QA → code review → send to the owner to review locally.** One step at a
+**Dependabot check → Plan → TDD → QA → code review → blast radius → send to the owner to review locally.** One step at a
 time: each finishes, and its findings are fixed, before the next begins. The skills hold the method; this
 page holds the order and what each step must produce.
 
@@ -34,11 +34,15 @@ page holds the order and what each step must produce.
    Reproduce each defect yourself, fix the confirmed ones test-first, and re-verify in the app.
 4. **Code review.** Use the `/code-review high` skill. Fix what it confirms, test-first, and keep the gate
    green.
-5. **Send to the owner to review locally.**
+5. **Blast radius.** Use the `/blast-radius` skill on the final diff after review fixes land. Identify the
+   one or two facts the change's safety depends on, check risks beyond grep (cross-layer callers, wire
+   formats, caches, persistence, platform differences), and prove them by running real code rather than
+   writing them up. Fix any confirmed risk test-first and keep the gate green.
+6. **Send to the owner to review locally.**
    - Build the packaged app: `cd desktop && npm run dist:mac`, then
      `open desktop/release/mac-arm64/Arbiter.app`.
-   - Report plainly: what was built, what QA and the review found and fixed, what wasn't covered, and any
-     user data the run touched.
+   - Report plainly: what was built, what QA, the review, and blast-radius proofs found and fixed, what
+     wasn't covered, and any user data the run touched.
    - Shipping waits for an explicit "ship" (CLAUDE.md → "Web vs desktop"). Never commit unasked.
 
-A request that arrives mid-flow waits until step 5 is handed over.
+A request that arrives mid-flow waits until step 6 is handed over.

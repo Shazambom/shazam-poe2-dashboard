@@ -1,6 +1,6 @@
 {
- "ee2Tag": "v0.16.3",
- "ee2Commit": "68478104b235",
+ "ee2Tag": "v0.16.5",
+ "ee2Commit": "00a66009e19d",
  "modules": [
   "../../../../../shazam-poe2-dashboard/desktop/src/vendor/ee2-query/entry.js",
   "src/assets/data/index.ts",
@@ -37,47 +37,47 @@
   "src/web/price-check/trade/pathofexile-trade.ts",
   "src/web/price-check/trends/getDetailsId.ts"
  ],
- "syncedAt": "2026-11-24T07:44:54.678Z",
+ "syncedAt": "2026-12-11T18:20:46.965Z",
  "files": {
   "vendor/bundle.cjs": {
-   "sha256": "80837e01d945c9ced50e7baf5cd9d00316f22fc676b1daf2ba4aa3319ab3229a",
-   "bytes": 262953
+   "sha256": "11e10010056a7ec53a79dcd573e78918ae28f368a8fcfaa2244116e50e9e95be",
+   "bytes": 270183
   },
   "vendor/bundle.d.cts": {
    "sha256": "fa29697534a83b39b164f2c1d0940eebe5c959b18a1265684640a8ced0a6e17d",
    "bytes": 1880
   },
   "data/en/app_i18n.json": {
-   "sha256": "93091588afd261cbaf28f1c4c91e1b301797cb449a41eddc496c4ea5dcd78953",
-   "bytes": 23170
+   "sha256": "f72f4eb267c5c4a0fa5dee39c4970ee4ff022bd1429cc85809294537b62fbb4a",
+   "bytes": 23309
   },
   "data/en/client_strings.mjs": {
    "sha256": "595d3a2f99a824307b0e82f98e903469dc8526e46e483b79f4b5eda64cc7a688",
    "bytes": 7049
   },
   "data/en/items-name.index.bin": {
-   "sha256": "291088671a09c8f681eae89c9e8f505d222253ba8cc1f48c2e5da9ac7840a947",
-   "bytes": 28720
+   "sha256": "53e9329ac328f8e3ad34359daaa263bb12c8632eea170c7547a96916dcbc915e",
+   "bytes": 28664
   },
   "data/en/items-ref.index.bin": {
-   "sha256": "724a36f94d350840def3bbbd2d8c41103904fed9c8ba66d07e01370e6ac72275",
-   "bytes": 28720
+   "sha256": "82cd48fc40e152e01e56fd6c6e128fcd66fc4e9870fa79adc9178694a0e67bdb",
+   "bytes": 28664
   },
   "data/en/items.ndjson": {
-   "sha256": "b4757b4756433f5d729e93b0b25490fd72cd60cd54f6906aa9bd3a7053dfa139",
-   "bytes": 1671319
+   "sha256": "6f473326324dfff632ff4fadb5ce3a43caed5ca31eec14ea4132f256d2030776",
+   "bytes": 1668756
   },
   "data/en/stats-matcher.index.bin": {
-   "sha256": "8890939f0d617d732bf27e95bcc93a522a3abf2fa7681627fc9f2f15070e7c29",
-   "bytes": 38632
+   "sha256": "af8eede971f2549b56ab51c3f0cdbad29164bfe4b428b9f36084a21af74aea6a",
+   "bytes": 38648
   },
   "data/en/stats-ref.index.bin": {
-   "sha256": "f36032b87a5375254ebf146618c30fc7c4b2e3efa645a11cf70f71716540b06f",
-   "bytes": 20208
+   "sha256": "b1a0ca427df7fef0f7f4e33df8493f8ac55c743a8be3124be3b5ad2489f875de",
+   "bytes": 20568
   },
   "data/en/stats.ndjson": {
-   "sha256": "2ec9393adfdaef10efa8aacc6720cafe42f5d58661b0b8193ca8efb6923fea30",
-   "bytes": 895065
+   "sha256": "f2f26109a2e0657f8f30e15cd92c35d4106cb6e77f377017275cead3212737b3",
+   "bytes": 906821
   },
   "data/item-drop.json": {
    "sha256": "77c1b6ba52d1db0c68235d51984c2fa35f6e030e8fa29ccd5d84ec993acda022",
@@ -88,12 +88,12 @@
    "bytes": 9398
   },
   "data/trade/items.json": {
-   "sha256": "67878aa4db8e4dafc5e06969d6ceb651fda2700439ca433dc1edab7dd49317cc",
-   "bytes": 186667
+   "sha256": "af8d99908849b313b90836a2cc318cf1671713e4a05662b9608a9f0404b52c69",
+   "bytes": 186868
   },
   "data/trade/stats.json": {
-   "sha256": "c92a5576663b8a7d4a0a8dd606432b8c5578dea6c042e7d9142013f3070ae3e8",
-   "bytes": 855031
+   "sha256": "70d2e657fa92e16b700f23957865855998b9915303313b4c1aab8c1ea1fd13f9",
+   "bytes": 849853
   }
  }
 }

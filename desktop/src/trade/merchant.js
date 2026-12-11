@@ -14,7 +14,7 @@ const {
   SEARCH_POLICY,
   FETCH_POLICY,
 } = require('./listings.js')
-const { lookupItemMods } = require('./modsearch.js')
+const { lookupItemMods, ITEM_MOD_FIELDS } = require('./modsearch.js')
 const { TRADE_BASE, FETCH_MAX, INSTANT_BUYOUT } = require('./urls.js')
 
 const MAX_SHOP_ITEMS = 50
@@ -30,7 +30,7 @@ const FRAME_RARITY = { 0: 'Normal', 1: 'Magic', 2: 'Rare', 3: 'Unique', 4: 'Gem'
 const ITEM_KEYS = [
   'name', 'typeLine', 'baseType', 'rarity', 'frameType', 'icon', 'ilvl',
   'corrupted', 'mirrored', 'identified', 'properties', 'requirements',
-  'enchantMods', 'runeMods', 'implicitMods', 'explicitMods', 'craftedMods', 'fracturedMods',
+  'runeMods', ...ITEM_MOD_FIELDS,
 ]
 
 function projectItem(it) {

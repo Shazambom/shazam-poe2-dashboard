@@ -13,8 +13,8 @@ const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'src')
 const css = readFileSync(join(SRC, 'styles.css'), 'utf8')
 const inflJsx = readFileSync(join(SRC, 'components', 'InflationView.jsx'), 'utf8')
 
-const { parseThemeBlocks, presetTables } = await import('../src/lib/themeCss.js')
-const { contrast, hexToRgb, normHex, rgbToHex } = await import('../src/lib/color.js')
+const { isNeverThemed, parseThemeBlocks, presetTables } = await import('../src/lib/themeCss.js')
+const { contrast, deltaE, hexToRgb, mix, normHex, rgbToHex } = await import('../src/lib/color.js')
 const { blendHex, derive, isLightTheme, primariesOf } = await import('../src/lib/themeDerive.js')
 const { series: SERIES } = await import('../src/theme.js')
 
@@ -48,7 +48,66 @@ function cssDecl(selector, prop, themeId = null, isLight = false) {
   return themeVal ?? lightVal ?? baseVal
 }
 
-// Resolve a CSS color expression (var(--x), #hex, rgba(...), color-mix(in srgb, ...))
+// Split a CSS function argument list on top-level commas (preserving nested var(..., fallback)).
+function splitTopLevel(str) {
+  const out = []
+  let depth = 0
+  let start = 0
+  for (let i = 0; i < str.length; i++) {
+    if (str[i] === '(') depth++
+    else if (str[i] === ')') depth--
+    else if (str[i] === ',' && depth === 0) {
+      out.push(str.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  out.push(str.slice(start).trim())
+  return out
+}
+
+// Split a color-mix stop like `var(--mod-desecrated) var(--rarity-mix, 100%)` on its top-level space.
+function splitColorStop(stop) {
+  let depth = 0
+  let splitAt = -1
+  for (let i = 0; i < stop.length; i++) {
+    if (stop[i] === '(') depth++
+    else if (stop[i] === ')') depth--
+    else if (/\s/.test(stop[i]) && depth === 0) {
+      splitAt = i
+      break
+    }
+  }
+  assert.ok(splitAt > 0, `unsupported color-mix stop: ${stop}`)
+  return [stop.slice(0, splitAt).trim(), stop.slice(splitAt).trim()]
+}
+
+// Read theme-scoped custom properties declared on `html[data-theme="..."]` / `html[data-light="1"]` (e.g. --rarity-mix).
+function htmlThemeProp(prop, themeId = null, isLight = false) {
+  let lightVal = null
+  let themeVal = null
+  const wantLight = isLight ? 'html[data-light="1"]' : null
+  const wantTheme = themeId ? `html[data-theme="${themeId}"]` : null
+  const propRe = new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`, 'i')
+  for (const { sels, body } of cssRules) {
+    const m = body.match(propRe)
+    if (!m) continue
+    const val = m[1].trim()
+    if (wantLight && sels.includes(wantLight)) lightVal = val
+    if (wantTheme && sels.includes(wantTheme)) themeVal = val
+  }
+  return themeVal ?? lightVal
+}
+
+// Resolve a CSS percentage literal or `var(--tok, 100%)` expression to a 0..1 fraction.
+function resolvePct(expr, tokens) {
+  let raw = expr.trim()
+  const v = raw.match(/^var\(\s*(--[a-z0-9-]+)(?:,([^)]+))?\)$/i)
+  if (v) raw = (tokens[v[1]] ?? v[2] ?? '').trim()
+  assert.ok(/^\d+(?:\.\d+)?%$/.test(raw), `unsupported color-mix percentage: ${expr}`)
+  return Number(raw.slice(0, -1)) / 100
+}
+
+// Resolve a CSS color expression (var(--x), #hex, rgba(...), color-mix(in srgb|oklab, ...))
 // to a concrete #rrggbb color, compositing any translucency over `underHex`.
 function resolveColor(expr, tokens, underHex = null) {
   if (!expr) throw new Error('missing CSS color expression')
@@ -78,15 +137,14 @@ function resolveColor(expr, tokens, underHex = null) {
     return blendHex(fg, underHex, Number(rgbaLit[4]))
   }
   if (/^color-mix\(/i.test(s) && s.endsWith(')')) {
-    const parts = s.slice(s.indexOf('(') + 1, -1).split(',').map(part => part.trim())
-    assert.ok(parts.length === 3 && /^in\s+srgb$/i.test(parts[0]), `unsupported color-mix: ${expr}`)
-    const sp = parts[1].lastIndexOf(' ')
-    const pctStr = sp >= 0 ? parts[1].slice(sp + 1) : ''
-    assert.ok(/^\d+(?:\.\d+)?%$/.test(pctStr), `unsupported color-mix percentage: ${expr}`)
-    const p = Number(pctStr.slice(0, -1)) / 100
-    const a = resolveColor(parts[1].slice(0, sp).trim(), tokens, underHex)
+    const parts = splitTopLevel(s.slice(s.indexOf('(') + 1, -1))
+    const spaceMatch = parts[0]?.match(/^in\s+(srgb|oklab)$/i)
+    assert.ok(parts.length === 3 && spaceMatch, `unsupported color-mix: ${expr}`)
+    const [aExpr, pctExpr] = splitColorStop(parts[1])
+    const p = resolvePct(pctExpr, tokens)
+    const a = resolveColor(aExpr, tokens, underHex)
     const b = resolveColor(parts[2], tokens, underHex)
-    return blendHex(a, b, p)
+    return spaceMatch[1].toLowerCase() === 'oklab' ? mix(b, a, p) : blendHex(a, b, p)
   }
   throw new Error(`unsupported CSS color expression: ${expr}`)
 }
@@ -220,6 +278,50 @@ test('Board pulse-strip Hold and Movers labels meet WCAG AA (>= 4.5:1) on Divini
         ratio >= 4.5,
         `${id} .pulse-group.${group} .pulse-group-label (${fg}) on .pulse-group (${pgBg}) is ${ratio.toFixed(2)}:1, needs >= 4.5:1`,
       )
+    }
+  }
+})
+
+test('ItemCard .ic-desecrated and .ic-mutated use dedicated never-themed --mod-* tokens, meet WCAG AA (>= 4.5:1) on all presets, and stay distinct from --ink on Azmeri', () => {
+  const desDecl = cssDecl('.ic-desecrated .ic-line', 'color')
+  const mutDecl = cssDecl('.ic-mutated .ic-line', 'color')
+  assert.ok(desDecl && mutDecl, '.ic-desecrated .ic-line and .ic-mutated .ic-line must declare color')
+
+  // Provenance guard: item-card mod groups must not borrow unrelated P&L (--gain) or digest (--digest) tokens.
+  assert.doesNotMatch(desDecl, /--gain/, '.ic-desecrated must not borrow --gain (styleguide §4)')
+  assert.doesNotMatch(mutDecl, /--digest/, '.ic-mutated must not borrow --digest (styleguide §4)')
+  assert.match(desDecl, /--mod-desecrated/, '.ic-desecrated must reference dedicated --mod-desecrated token')
+  assert.match(mutDecl, /--mod-mutated/, '.ic-mutated must reference dedicated --mod-mutated token')
+  assert.match(desDecl, /--rarity-mix/, '.ic-desecrated must blend with --rarity-mix like .ic-explicit')
+  assert.match(mutDecl, /--rarity-mix/, '.ic-mutated must blend with --rarity-mix like .ic-explicit')
+
+  // Dedicated --mod-* tokens are game-semantic and never overwritten by presets / ThemeBuilder.
+  assert.equal(isNeverThemed('--mod-desecrated'), true, '--mod-desecrated must be never-themed')
+  assert.equal(isNeverThemed('--mod-mutated'), true, '--mod-mutated must be never-themed')
+  assert.ok(root.has('--mod-desecrated'), ':root must declare --mod-desecrated')
+  assert.ok(root.has('--mod-mutated'), ':root must declare --mod-mutated')
+
+  for (const { id, table, isLight } of ALL_THEMES) {
+    const rarityMix = htmlThemeProp('--rarity-mix', id, isLight)
+    const tok = { ...fullTokens(table), ...(rarityMix ? { '--rarity-mix': rarityMix } : {}) }
+    for (const [sel, decl] of [['.ic-desecrated .ic-line', desDecl], ['.ic-mutated .ic-line', mutDecl]]) {
+      const fg = resolveColor(decl, tok, tok['--panel'])
+      const ratio = contrast(fg, tok['--panel'])
+      assert.ok(
+        ratio >= 4.5,
+        `${id} ${sel} (${fg}) on --panel (${tok['--panel']}) is ${ratio.toFixed(2)}:1, needs >= 4.5:1`,
+      )
+      if (id === 'azmeri') {
+        const ink = normHex(tok['--ink'])
+        const [fr, fgC, fb] = hexToRgb(fg)
+        const [ir, ig, ib] = hexToRgb(ink)
+        const rgbDist = Math.hypot(fr - ir, fgC - ig, fb - ib)
+        const de = deltaE(fg, ink)
+        assert.ok(
+          rgbDist >= 30 && de >= 0.05,
+          `azmeri ${sel} (${fg}) must remain visually distinct from --ink (${ink}): rgbDist=${rgbDist.toFixed(1)}, dE=${de.toFixed(3)}`,
+        )
+      }
     }
   }
 })

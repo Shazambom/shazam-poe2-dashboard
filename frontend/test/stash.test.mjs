@@ -87,6 +87,7 @@ test('the Arbitrage rail lists only held arbitrage capital, biggest first', () =
 test('a group\'s accent is a token named after the game\'s category, neutral when it has none', () => {
   assert.equal(S.groupAccent("Atziri's Temple"), 'var(--grp-atziri-s-temple, var(--muted))')
   assert.equal(S.groupAccent('Soul Cores'), 'var(--grp-soul-cores, var(--muted))')
+  assert.equal(S.groupAccent('Conquerors'), 'var(--grp-conquerors, var(--muted))')
 })
 
 // QA pass 1 (2026-10-03)

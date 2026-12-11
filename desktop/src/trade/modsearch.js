@@ -16,6 +16,17 @@ const BUNDLE = path.join(__dirname, '..', 'vendor', 'ee2-query', 'vendor', 'bund
 const GROUPS = { prefix: ['explicit', 'desecrated'], suffix: ['explicit', 'desecrated'], corrupted: ['enchant'], enchant: ['enchant'] }
 const groupsFor = (affix) => GROUPS[affix] || []
 
+const CATEGORY_TABLE_RE = /CATEGORY_TO_TRADE_ID\w*\s*=\s*(?:\/\*[\s\S]*?\*\/\s*)?new\s+Map\s*\(\s*\[([\s\S]*?)\]\s*\)/
+
+function parseCategoryTable(src) {
+  const match = String(src || '').match(CATEGORY_TABLE_RE)
+  if (match) {
+    const tradeId = new Map([...match[1].matchAll(/\["([^"]+)"[^,]*,\s*"([^"]+)"\]/g)].map(m => [m[1], m[2]]))
+    if (tradeId.size > 0) return tradeId
+  }
+  throw new Error('modsearch: CATEGORY_TO_TRADE_ID table missing or empty in EE2 bundle')
+}
+
 // The catalogue, read on first use. Callers that overlap share the one read; a read that fails throws to
 // its callers and the next call reads again (nothing is kept from it).
 const catalogue = lazyAsync(loadCatalogue)
@@ -31,16 +42,21 @@ async function loadCatalogue() {
     byGroup.set(g.id, m)
   }
   // EE2's own category → trade category table, read out of its bundle.
+  // EE2's items.ndjson occasionally omits spaces (e.g. "CrestShield" vs "Crest Shield" in the map).
   const src = await fsp.readFile(BUNDLE, 'utf8')
-  const table = src.slice(src.indexOf('CATEGORY_TO_TRADE_ID = /* @__PURE__ */ new Map(['), src.indexOf(']);', src.indexOf('CATEGORY_TO_TRADE_ID')))
-  const tradeId = new Map([...table.matchAll(/\["([^"]+)"[^,]*,\s*"([^"]+)"\]/g)].map(m => [m[1], m[2]]))
+  const tradeId = parseCategoryTable(src)
+  const tradeIdCompact = new Map([...tradeId].map(([k, v]) => [k.replace(/\s+/g, ''), v]))
   // base name → trade category, through EE2's category of the base.
   const ofBase = new Map()
   for (const line of (await fsp.readFile(path.join(DATA, 'en', 'items.ndjson'), 'utf8')).split('\n')) {
     if (!line) continue
     const it = JSON.parse(line)
     const cat = it.namespace === 'ITEM' && it.craftable && it.craftable.category
-    if (cat && tradeId.has(cat)) ofBase.set(it.refName, tradeId.get(cat))
+    const tid = cat && (tradeId.get(cat) ?? tradeIdCompact.get(cat.replace(/\s+/g, '')))
+    if (tid) ofBase.set(it.refName, tid)
+  }
+  if (ofBase.size === 0) {
+    throw new Error('modsearch: no base categories resolved from items.ndjson')
   }
   return { byGroup, ofBase, byGroupLower: groupLowerIndex(byGroup) }
 }
@@ -80,10 +96,13 @@ async function lookup({ text, affix, bases }) {
 const ITEM_MOD_GROUPS = [
   ['fracturedMods', ['fractured', 'explicit']],
   ['explicitMods', ['explicit', 'desecrated']],
+  ['desecratedMods', ['desecrated', 'explicit']],
+  ['mutatedMods', ['mutated', 'explicit']],
   ['implicitMods', ['implicit']],
   ['craftedMods', ['crafted', 'explicit']],
   ['enchantMods', ['enchant']],
 ]
+const ITEM_MOD_FIELDS = ITEM_MOD_GROUPS.map(([field]) => field)
 
 // A mod line as the site sends it: a string, or an object with a description or text.
 const modLineText = (raw) => (typeof raw === 'string' ? raw : (raw?.description ?? raw?.text ?? ''))
@@ -147,4 +166,4 @@ async function lookupItemMods(item) {
   return { category, mods }
 }
 
-module.exports = { lookup, lookupItemMods, groupsFor }
+module.exports = { lookup, lookupItemMods, groupsFor, parseCategoryTable, ITEM_MOD_FIELDS }

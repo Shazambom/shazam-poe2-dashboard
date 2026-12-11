@@ -67,6 +67,8 @@ function renderWaystone(it) {
     ...(it.rarity === 'rare' ? [it.name] : []),
     `Waystone (Tier ${it.tier})`,
     '--------',
+    `Waystone Tier: ${it.tier}`,
+    `Monster Level: ${it.tier + 64}${aug}`,
     `Revives Available: ${it.revives}${aug}`,
     ...y('Item Rarity', it.iir), ...y(packLabel, it.pack), ...y('Monster Rarity', it.mrar), ...y('Monster Effectiveness', it.eff), ...y('Waystone Drop Chance', it.drop),
     '--------', `Item Level: ${it.tier + 64}`, '--------',

@@ -25,6 +25,8 @@ const SAFE_ZONES = new Set([
   'ardura caravan',
   'the ardura caravan',
   'kingsmarch',
+  'the hideaway',
+  'all that remains',
   "the hooded one's camp",
 ])
 

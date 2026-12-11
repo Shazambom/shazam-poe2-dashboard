@@ -50,6 +50,42 @@ test('ItemCard renders every block from the fixtures with token-driven rarity cl
   assert.ok(html.includes('ic-augmented'), 'augmented values are marked')
 })
 
+test('itemCardProps and ItemCard include desecratedMods and mutatedMods (string and object forms) after explicitMods', () => {
+  const item = {
+    name: 'Abyssal Grasp',
+    typeLine: 'Gold Ring',
+    frameType: 2,
+    explicitMods: ['+50 to maximum Life'],
+    desecratedMods: [
+      '+65 to maximum [Life|Life]',
+      { description: '18% increased [Melee|Melee Damage]' },
+    ],
+    mutatedMods: [
+      { description: '+40 to maximum [Mana|Mana]' },
+      '+12% to [Chaos|Chaos Resistance]',
+    ],
+    craftedMods: ['+20 to Strength'],
+  }
+  const props = itemCardProps(item)
+  assert.deepEqual(props.blocks.map(b => b.kind), ['explicit', 'desecrated', 'mutated', 'crafted'])
+  assert.deepEqual(props.blocks[1], {
+    kind: 'desecrated',
+    lines: [{ text: '+65 to maximum Life' }, { text: '18% increased Melee Damage' }],
+  })
+  assert.deepEqual(props.blocks[2], {
+    kind: 'mutated',
+    lines: [{ text: '+40 to maximum Mana' }, { text: '+12% to Chaos Resistance' }],
+  })
+
+  const html = renderToStaticMarkup(React.createElement(ItemCard, { item }))
+  assert.ok(html.includes('ic-block ic-desecrated'), 'renders .ic-desecrated block')
+  assert.ok(html.includes('ic-block ic-mutated'), 'renders .ic-mutated block')
+  assert.ok(html.includes('18% increased Melee Damage'))
+  assert.ok(html.includes('+40 to maximum Mana'))
+  assert.ok(!html.includes('[Melee|Melee Damage]') && !html.includes('[Mana|Mana]'))
+  assert.ok(!/#[0-9a-f]{6}/i.test(html), 'no raw hex in card markup')
+})
+
 // The volume rule (CLAUDE.md): a sale's price is native to the currency it was paid in, so the
 // total is the raw sum per currency — nothing converted through the reference.
 test('salesStats totals are raw sums per currency, the most valuable first', () => {

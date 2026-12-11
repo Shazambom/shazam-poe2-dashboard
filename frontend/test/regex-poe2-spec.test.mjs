@@ -267,6 +267,47 @@ test('PoE 2 0.5.x real waystone: affix headers and { Implicit Modifier } never c
   assert.equal(poe2Search(generate('waystone', W({ avoid: [faridun.id] }), WTABLE), WAYSTONE_MAGIC_FLAMES), true)
 })
 
+test('PoE 2 1.0.0 real waystone: Monster Level / Area Level headers never collide with #% more Monster Life', () => {
+  const monsterLife = findMod(WTABLE, '#% more Monster Life')
+  const mkWaystone = (levelLine, extraMod = '') => `Item Class: Waystones
+Rarity: Rare
+Mystic Solitude
+Waystone (Tier 15)
+--------
+Waystone Tier: 15
+${levelLine}
+Revives Available: 2 (augmented)
+Item Rarity: +45% (augmented)
+--------
+Item Level: 79
+--------
+{ Prefix Modifier "Frostbitten" (Tier: 1) }
+Monsters deal 18(15-19)% of Damage as Extra Cold${extraMod ? `\n${extraMod}` : ''}
+--------
+Can be used in a Map Device, allowing you to enter a Map. Waystones can only be used once.`
+
+  const avoidStr = generate('waystone', W({ avoid: [monsterLife.id] }), WTABLE)
+  const wantAnyStr = generate('waystone', W({ want: [{ id: monsterLife.id, min: 0 }] }), WTABLE)
+  const want35Str = generate('waystone', W({ want: [{ id: monsterLife.id, min: 35 }] }), WTABLE)
+  const want36Str = generate('waystone', W({ want: [{ id: monsterLife.id, min: 36 }] }), WTABLE)
+
+  for (const levelLine of ['Monster Level: 79', 'Monster Level: 80 (augmented)', 'Area Level: 79', 'Area Level: 80 (augmented)']) {
+    const waystoneWithout = mkWaystone(levelLine)
+    assert.equal(poe2Search(avoidStr, waystoneWithout), true, `avoid #more Monster Life (${avoidStr}) must not reject "${levelLine}"`)
+    assert.equal(poe2Search(wantAnyStr, waystoneWithout), false, `want #more Monster Life (${wantAnyStr}) must not falsely match "${levelLine}"`)
+  }
+
+  // Positive control: a 1.0 waystone that actually rolls 35(30-40)% more Monster Life
+  const waystoneWithLife = mkWaystone(
+    'Monster Level: 79',
+    '{ Prefix Modifier "Titan\'s" (Tier: 1) }\n35(30-40)% more Monster Life'
+  )
+  assert.equal(poe2Search(avoidStr, waystoneWithLife), false)
+  assert.equal(poe2Search(wantAnyStr, waystoneWithLife), true)
+  assert.equal(poe2Search(want35Str, waystoneWithLife), true)
+  assert.equal(poe2Search(want36Str, waystoneWithLife), false)
+})
+
 test('PoE 2 0.5.x real tablets: kind filters, rolled minimums, unscalable mods, and affix headers', () => {
   // Delirium filter must NOT match a Ritual tablet whose suffix is "of Devotion"!
   const deliriumOnly = generate('tablet', T({ type: { ...defaults.tablet.type, delirium: true } }), TTABLE)

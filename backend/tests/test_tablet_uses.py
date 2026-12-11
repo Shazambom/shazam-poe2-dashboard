@@ -144,6 +144,102 @@ def test_an_unreadable_tablet_page_keeps_the_last_good_list_and_fails_the_run(
     assert "tablet" in (err or ""), "the cron sees it (exit 1), never a silent keep"
 
 
+def test_refresh_preserves_known_unique_uses_when_launch_day_samples_are_missing(
+    fake_pages,
+):
+    """When poe2db resets for a new patch before trade samples exist, listed uniques keep their
+    last known uses instead of being wiped, delisted uniques still drop, and fresh samples win."""
+    from app import db
+
+    db.kv_set(
+        "tablet_uses",
+        [
+            {"name": None, "base": "Breach Tablet", "uses": 10},
+            {"name": "Freedom of Faith", "base": "Ritual Tablet", "uses": 5},
+            {"name": "Wraeclast Besieged", "base": "Breach Tablet", "uses": 5},
+            {"name": "Clear Skies", "base": "Delirium Tablet", "uses": 5},
+            {"name": "Forgotten By Time", "base": "Expedition Tablet", "uses": 3},
+        ],
+    )
+    # Patch-day reset: Freedom_of_Faith has no sample yet, Wraeclast_Besieged has a fresh sample
+    # with updated uses, Clear_Skies page fails to fetch, and Forgotten By Time is not listed.
+    fake_pages["Freedom_of_Faith"] = page("Forgotten_By_Time")
+    fake_pages["Wraeclast_Besieged"] = page("Wraeclast_Besieged").replace(
+        "5 uses remaining", "8 uses remaining"
+    )
+    err = asyncio.run(modpool.refresh_tablet_uses(0))
+    assert err is None
+    by_name = {r["name"]: r for r in db.kv_get("tablet_uses") if r.get("name")}
+    assert by_name["Freedom of Faith"] == {
+        "name": "Freedom of Faith",
+        "base": "Ritual Tablet",
+        "uses": 5,
+    }, "listed unique without a sample yet carries forward its last known uses"
+    assert by_name["Clear Skies"] == {
+        "name": "Clear Skies",
+        "base": "Delirium Tablet",
+        "uses": 5,
+    }, "listed unique whose page failed to fetch carries forward its last known uses"
+    assert by_name["Wraeclast Besieged"] == {
+        "name": "Wraeclast Besieged",
+        "base": "Breach Tablet",
+        "uses": 8,
+    }, "a fresh sample always replaces the carried-over value"
+    assert by_name["Mastered Domain"] == {
+        "name": "Mastered Domain",
+        "base": "Irradiated Tablet",
+        "uses": 1,
+    }
+    assert "Forgotten By Time" not in by_name, (
+        "uniques removed from poe2db's Tablet list are dropped"
+    )
+
+
+def test_tablet_unique_pages_unescapes_html_entities():
+    html = (
+        '<div id="TabletUnique" class="tab-pane">'
+        '<a class="UniqueItem" href="Atziris_Tablet">'
+        '<span class="uniqueName">Atziri&#039;s &amp; Co</span></a>'
+        "</div>"
+    )
+    assert modpool.tablet_unique_pages(html) == [("Atziris_Tablet", "Atziri's & Co")]
+
+
+def test_refresh_tablet_uses_merges_atomically_after_fetches(monkeypatch, fake_pages):
+    """A concurrent update to tablet_uses while unique pages are being fetched is preserved
+    when this run misses that unique (atomic kv_update merge after I/O, not pre-fetch kv_get)."""
+    from starlette.concurrency import run_in_threadpool
+
+    from app import db
+
+    db.kv_set("tablet_uses", [])
+    fake_pages["Freedom_of_Faith"] = page("Forgotten_By_Time")
+    orig_page = modpool._page
+
+    async def racing_page(slug, max_age):
+        if slug == "Freedom_of_Faith":
+            # Simulate a concurrent refresh committing Freedom of Faith mid-flight.
+            await run_in_threadpool(
+                db.kv_set,
+                "tablet_uses",
+                [
+                    {"name": None, "base": "Ritual Tablet", "uses": 10},
+                    {"name": "Freedom of Faith", "base": "Ritual Tablet", "uses": 5},
+                ],
+            )
+        return await orig_page(slug, max_age)
+
+    monkeypatch.setattr(modpool, "_page", racing_page)
+    err = asyncio.run(modpool.refresh_tablet_uses(0))
+    assert err is None
+    by_name = {r["name"]: r for r in db.kv_get("tablet_uses") if r.get("name")}
+    assert by_name["Freedom of Faith"] == {
+        "name": "Freedom of Faith",
+        "base": "Ritual Tablet",
+        "uses": 5,
+    }
+
+
 def test_refresh_runs_the_tablet_step():
     import inspect
 

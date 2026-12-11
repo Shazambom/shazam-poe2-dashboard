@@ -14,11 +14,11 @@ const NEVER_THEMED = new Set([
   '--radius', '--radius-lg', '--shadow-1', '--shadow-2', '--ease', '--font', '--mono', '--card-gradient', '--glow-gold',
 ])
 
-// Never themed: the set above, plus every --grp-* token — the Stash's league-mechanic accents are game
-// semantics like rarity, and each theme tunes only how much of the hue survives (--grp-mix, set per theme
-// outside the preset blocks: it is a percentage, not a colour). One rule, so a new category's token needs
-// no second list.
-export const isNeverThemed = (k) => NEVER_THEMED.has(k) || k.startsWith('--grp-')
+// Never themed: the set above, plus every --grp-* and --mod-* token — the Stash's league-mechanic
+// accents and item-card mod-group accents are game semantics like rarity, and each theme tunes only
+// how much of the hue survives (--grp-mix / --rarity-mix, set per theme outside the preset blocks:
+// percentages, not colours). One rule, so a new category or mod token needs no second list.
+export const isNeverThemed = (k) => NEVER_THEMED.has(k) || k.startsWith('--grp-') || k.startsWith('--mod-')
 
 // { root: Map(token → value), presets: { id: Map(token → value) } } in source order.
 export function parseThemeBlocks(cssText) {

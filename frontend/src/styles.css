@@ -45,6 +45,8 @@
   --rarity-unique: #af6025;
   --rarity-gem: #1ba29b;
   --rarity-currency: #aa9e82;
+  --mod-desecrated: #9be28d;
+  --mod-mutated: #e6c5ff;
   --radius: 6px;
   --radius-lg: 12px;
   --shadow-1: 0 1px 2px rgba(0,0,0,.35);
@@ -70,7 +72,7 @@
   --grp-mix: 85%;
   --grp-currency: #aa9e82; --grp-ritual: #cf645e; --grp-abyss: #86ad5a; --grp-breach: #9384d8; --grp-delirium: #c9ccd3;
   --grp-essences: #bf6bbd; --grp-expedition: #c8845a; --grp-fragments: #8494b0; --grp-runes: #c79bb0;
-  --grp-soul-cores: #d4a58c; --grp-atziri-s-temple: #d0607f; --grp-gems: #78bfd6; --grp-uncut-gems: #45aaa6; --grp-idols: #5fae78;
+  --grp-soul-cores: #d4a58c; --grp-atziri-s-temple: #d0607f; --grp-gems: #78bfd6; --grp-uncut-gems: #45aaa6; --grp-idols: #5fae78; --grp-conquerors: #c4586a;
 }
 
 /* ---- Theme presets: COLOUR ONLY. Each block re-assigns every themed token (lint:style checks the set,
@@ -410,6 +412,8 @@ a { color: var(--live); }
 .ic-line { color: var(--ink-2); line-height: 1.4; }
 .ic-augmented { color: var(--live); }
 .ic-implicit .ic-line, .ic-explicit .ic-line, .ic-crafted .ic-line, .ic-fractured .ic-line { color: color-mix(in oklab, var(--rarity-magic) var(--rarity-mix, 100%), var(--ink)); }
+.ic-desecrated .ic-line { color: color-mix(in oklab, var(--mod-desecrated) var(--rarity-mix, 100%), var(--ink)); }
+.ic-mutated .ic-line { color: color-mix(in oklab, var(--mod-mutated) var(--rarity-mix, 100%), var(--ink)); }
 .ic-rune .ic-line, .ic-enchant .ic-line { color: var(--live); }
 .ic-flags .ic-line { color: var(--loss); }
 .ws-chip.warn { color: var(--afk); border-color: rgba(224,168,58,.45); }

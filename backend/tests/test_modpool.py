@@ -936,3 +936,370 @@ def test_refresh_refuses_to_wipe_mod_pools_when_repoe_derives_nothing(
         "catalog.refresh must not run with an empty RePoE base_items export"
     )
     assert st.get("last_error") and "0 pools" in st["last_error"]
+
+
+# ------------------------------------------------------------------ PoE2 1.0 shield split & weapon classes
+def _split_shield_export(export: modpool.Export) -> modpool.Export:
+    """Clone the fixture export with Shield bases split into TowerShield, CrestShield, and
+    RoundShield (keeping the legacy Shield class entry with 0 released bases, plus HiddenItem
+    and FishingRod)."""
+    classes = dict(export.classes)
+    for cid, name in (
+        ("TowerShield", "Tower Shields"),
+        ("CrestShield", "Crest Shields"),
+        ("RoundShield", "Round Shields"),
+    ):
+        classes[cid] = {
+            "category": "[Shield]",
+            "category_id": cid,
+            "name": name,
+            "influence_tags": None,
+        }
+    bases = {}
+    for bid, b in export.bases.items():
+        if b.get("item_class") == "Shield" and b.get("release_state") == "released":
+            tags = set(b.get("tags") or [])
+            if "str_shield" in tags:
+                new_cid = "TowerShield"
+            elif "str_int_shield" in tags:
+                new_cid = "CrestShield"
+            elif "str_dex_shield" in tags:
+                new_cid = "RoundShield"
+            else:
+                new_cid = "TowerShield"
+            bases[bid] = {**b, "item_class": new_cid}
+        else:
+            bases[bid] = b
+    return modpool.Export(
+        mods=export.mods,
+        bases=bases,
+        classes=classes,
+        augments=export.augments,
+    )
+
+
+def test_split_shields_derive_three_shield_pools_plus_bucklers(export):
+    split = _split_shield_export(export)
+    d = modpool.derive(split)
+    by_class = {}
+    for p in d.pools:
+        by_class.setdefault(p["class"], []).append(p)
+    assert "Shields" not in by_class
+    assert "Hidden Items" not in by_class
+    assert "Fishing Rods" not in by_class
+    for cls, expected_name in (
+        ("Tower Shields", "Tower Shields · Str"),
+        ("Crest Shields", "Crest Shields · Str/Int"),
+        ("Round Shields", "Round Shields · Str/Dex"),
+    ):
+        assert cls in by_class and len(by_class[cls]) == 1, cls
+        pool = by_class[cls][0]
+        assert pool["name"] == expected_name
+        built = modpool.build_pool(pool, d.families, d.sections)
+        base = built["sections"][0]
+        assert base["prefix"] and base["suffix"], cls
+    assert "Bucklers" in by_class
+    assert "Bucklers · Dex" in {p["name"] for p in by_class["Bucklers"]}
+    for pool in by_class["Bucklers"]:
+        built = modpool.build_pool(pool, d.families, d.sections)
+        assert built["sections"][0]["prefix"] and built["sections"][0]["suffix"]
+
+
+def test_classes_of_resolves_shield_group_after_split_without_hidden_items(export):
+    split = _split_shield_export(export)
+    plural = modpool.plural_index(split.classes)
+    expected = {"Tower Shields", "Crest Shields", "Round Shields", "Bucklers"}
+    for target in ("Shield", "Shields", "[Shield|Shield]", ["Shields"]):
+        resolved = modpool.classes_of(target, plural, split)
+        assert set(resolved) == expected, (target, resolved)
+        assert len(resolved) == len(expected), (target, resolved)
+        assert "Hidden Items" not in resolved
+        assert "Shields" not in resolved
+    armour = modpool.classes_of("Armour", plural, split)
+    assert expected.issubset(armour)
+    assert "Hidden Items" not in armour
+    assert modpool.classes_of("Default", plural, split) == [], (
+        "generic bookkeeping tags must never expand via by_tag"
+    )
+
+
+def test_classes_of_preserves_pre_1_0_shield_vs_buckler_separation(export):
+    ctags = modpool._class_tags(export)
+    assert "HiddenItem" not in ctags
+    assert "FishingRod" not in ctags
+    plural = modpool.plural_index(export.classes)
+    assert modpool.classes_of("Shield", plural, export) == ["Shields"]
+    assert modpool.classes_of("Shields", plural, export) == ["Shields"]
+    assert modpool.classes_of(["Shields"], plural, export) == ["Shields"]
+    assert modpool.classes_of("Buckler", plural, export) == ["Bucklers"]
+    assert modpool.classes_of("Bucklers", plural, export) == ["Bucklers"]
+
+
+def test_assemble_maps_shield_essence_grants_after_split_without_duplicating_bucklers(
+    export,
+):
+    split = _split_shield_export(export)
+    d = modpool.derive(split)
+    body = modpool.grant_from(
+        "Greater Essence of the Body", (FIX / "essence-greater-body.html").read_text()
+    )
+    assert body is not None
+    distinct = {
+        "name": "Essence of Shielding",
+        "kind": "essence",
+        "tier": 1,
+        "rows": [
+            {
+                "class": "Shields",
+                "text": "+50 to Armour",
+                "affix": "prefix",
+                "level": 10,
+            },
+            {
+                "class": "Bucklers",
+                "text": "+50 to Evasion",
+                "affix": "prefix",
+                "level": 10,
+            },
+        ],
+    }
+    shields_only = {
+        "name": "Essence of Block",
+        "kind": "essence",
+        "tier": 1,
+        "rows": [
+            {
+                "class": "Shields",
+                "text": "+5% Block Chance",
+                "affix": "suffix",
+                "level": 10,
+            }
+        ],
+    }
+    res = modpool.assemble(
+        d,
+        export=split,
+        currencies=[],
+        grants=[body, distinct, shields_only],
+        source={},
+    )
+    by_class: dict[str, list[dict]] = {}
+    for p in res["pools"]:
+        by_class.setdefault(p["class"], []).append(p)
+    for cls in ("Tower Shields", "Crest Shields", "Round Shields"):
+        assert by_class[cls], cls
+        for pool in by_class[cls]:
+            ess = {g["name"]: g for g in pool["data"]["grants"]["essences"]}
+            assert "Greater Essence of the Body" in ess, cls
+            assert len(ess["Greater Essence of the Body"]["rows"]) == 1
+            assert ess["Greater Essence of the Body"]["rows"][0]["class"] == "Shields"
+            assert ess["Essence of Shielding"]["rows"] == [distinct["rows"][0]]
+            assert ess["Essence of Block"]["rows"] == [shields_only["rows"][0]]
+    assert by_class["Bucklers"]
+    for pool in by_class["Bucklers"]:
+        buckler_ess = {g["name"]: g for g in pool["data"]["grants"]["essences"]}
+        assert len(buckler_ess["Greater Essence of the Body"]["rows"]) == 1
+        assert (
+            buckler_ess["Greater Essence of the Body"]["rows"][0]["class"] == "Bucklers"
+        )
+        assert buckler_ess["Essence of Shielding"]["rows"] == [distinct["rows"][1]], (
+            "Bucklers must match its own row and never duplicate the Shields row"
+        )
+        assert buckler_ess["Essence of Block"]["rows"] == [shields_only["rows"][0]]
+
+
+def test_swords_daggers_and_traps_in_classes_of(export):
+    plural = modpool.plural_index(export.classes)
+    for target in ("Sword", "Swords", ["Sword"], ["Swords"]):
+        resolved = modpool.classes_of(target, plural, export)
+        assert set(resolved) == {"One Hand Swords", "Two Hand Swords"}, (
+            target,
+            resolved,
+        )
+        assert "Hidden Items" not in resolved
+    assert modpool.classes_of("Dagger", plural, export) == ["Daggers"]
+    assert modpool.classes_of("Daggers", plural, export) == ["Daggers"]
+    assert modpool.classes_of("Trap", plural, export) == ["Traps"]
+    assert modpool.classes_of("Traps", plural, export) == ["Traps"]
+
+    martial = modpool.classes_of("[MartialWeapon|Martial Weapon]", plural, export)
+    caster = modpool.classes_of("[CasterWeapon|Caster Weapon]", plural, export)
+    weapon = modpool.classes_of("Weapon", plural, export)
+    all_eq = modpool.classes_of("All Equipment", plural, export)
+
+    assert "Traps" in weapon and "Traps" in all_eq
+    assert "Traps" not in martial and "Traps" not in caster
+    for cls in ("One Hand Swords", "Two Hand Swords", "Daggers"):
+        assert cls in martial and cls in weapon
+    for group in (martial, caster, weapon, all_eq):
+        assert "Fishing Rods" not in group
+        assert "Hidden Items" not in group
+
+
+def test_split_shields_ignore_leftover_demigod_golden_shield_on_shield_class(export):
+    """C12a: Leaving attribute-less unique-only FourShieldDemigod ('Golden Shield') on
+    item_class='Shield' after the 1.0 shield split must neither keep 'Shields' active in
+    classes_of() nor produce a bogus 'shield' pool."""
+    split = _split_shield_export(export)
+    demigod_id = "Metadata/Items/Armours/Shields/FourShieldDemigod"
+    assert demigod_id in export.bases
+    bases = {
+        **split.bases,
+        demigod_id: {**export.bases[demigod_id], "item_class": "Shield"},
+    }
+    with_demigod = modpool.Export(
+        mods=split.mods,
+        bases=bases,
+        classes=split.classes,
+        augments=split.augments,
+    )
+    assert "Shield" not in modpool._class_tags(with_demigod)
+    plural = modpool.plural_index(with_demigod.classes)
+    expected = {"Tower Shields", "Crest Shields", "Round Shields", "Bucklers"}
+    for target in ("Shield", "Shields", ["Shields"]):
+        resolved = modpool.classes_of(target, plural, with_demigod)
+        assert set(resolved) == expected, (target, resolved)
+        assert "Shields" not in resolved
+    derived_split = modpool.derive(with_demigod)
+    assert "Shields" not in {p["class"] for p in derived_split.pools}
+    assert "shield" not in {p["id"] for p in derived_split.pools}
+
+
+def test_classes_of_handles_plural_group_names(export):
+    """C11: Plural group names ('Weapons', 'Martial Weapons', 'Caster Weapons') must expand
+    via groups instead of falling through to by_tag and silently dropping Wands/Staves/Sceptres/Traps."""
+    plural = modpool.plural_index(export.classes)
+    weapon = modpool.classes_of("Weapon", plural, export)
+    assert len(weapon) == 18
+    for target in ("Weapons", ["Weapons"]):
+        resolved = modpool.classes_of(target, plural, export)
+        assert set(resolved) == set(weapon), (target, resolved)
+        assert len(resolved) == 18
+        for cls in ("Wands", "Staves", "Sceptres", "Traps"):
+            assert cls in resolved, (target, cls)
+    assert modpool.classes_of("Martial Weapons", plural, export) == modpool.classes_of(
+        "Martial Weapon", plural, export
+    )
+    assert modpool.classes_of("Caster Weapons", plural, export) == modpool.classes_of(
+        "Caster Weapon", plural, export
+    )
+    assert set(modpool.classes_of("Caster Weapons", plural, export)) == {
+        "Wands",
+        "Staves",
+        "Sceptres",
+    }
+
+
+def test_augments_do_not_merge_fallback_shields_category_onto_explicit_bucklers(export):
+    """C12b: When an augment defines separate 'Shields' and 'Bucklers' categories after the
+    shield split, Bucklers must keep only its explicit 'Bucklers' text/bonded while a
+    'Shields'-only augment still applies to all 4 shield classes and Adept Rune (RuneDexterity)
+    still merges 'All Equipment' + 'Armour'."""
+    split = _split_shield_export(export)
+    augments = {
+        "Metadata/Items/SoulCores/RuneDexterity": export.augments[
+            "Metadata/Items/SoulCores/RuneDexterity"
+        ],
+        "Metadata/Items/SoulCores/TestSplitShieldBucklerRune": {
+            "type_name": "Rune",
+            "required_level": 10,
+            "categories": {
+                "Shields": {
+                    "target": ["Shields"],
+                    "stat_text": ["+20% increased Block Chance"],
+                    "bonded_stat_text": ["+10% Shield Bonded"],
+                },
+                "Bucklers": {
+                    "target": ["Bucklers"],
+                    "stat_text": ["+20% increased Parry Damage"],
+                    "bonded_stat_text": ["+10% Buckler Bonded"],
+                },
+            },
+        },
+        "Metadata/Items/SoulCores/TestShieldsOnlyRune": {
+            "type_name": "Rune",
+            "required_level": 10,
+            "categories": {
+                "Shields": {
+                    "target": ["Shields"],
+                    "stat_text": ["+30 to maximum Life"],
+                    "bonded_stat_text": [],
+                },
+            },
+        },
+    }
+    bases = {
+        **split.bases,
+        "Metadata/Items/SoulCores/TestSplitShieldBucklerRune": {
+            "name": "Split Shield Rune"
+        },
+        "Metadata/Items/SoulCores/TestShieldsOnlyRune": {"name": "Shields Only Rune"},
+    }
+    split_aug = modpool.Export(
+        mods=split.mods,
+        bases=bases,
+        classes=split.classes,
+        augments=augments,
+    )
+    d = modpool.derive(split_aug)
+    res = modpool.assemble(d, export=split_aug, currencies=[], grants=[], source={})
+    by_class: dict[str, list[dict]] = {}
+    for p in res["pools"]:
+        by_class.setdefault(p["class"], []).append(p)
+
+    for pool in by_class["Bucklers"]:
+        augs = {a["name"]: a for a in pool["data"]["grants"]["augments"]}
+        assert augs["Split Shield Rune"]["text"] == ["+20% increased Parry Damage"]
+        assert augs["Split Shield Rune"]["bonded"] == ["+10% Buckler Bonded"]
+        assert augs["Shields Only Rune"]["text"] == ["+30 to maximum Life"]
+        assert augs["Adept Rune"]["text"] == ["+9 to Dexterity"]
+        assert augs["Adept Rune"]["bonded"] == [
+            "+20 to maximum Life",
+            "+20 to maximum Mana",
+        ]
+
+    for cls in ("Tower Shields", "Crest Shields", "Round Shields"):
+        for pool in by_class[cls]:
+            augs = {a["name"]: a for a in pool["data"]["grants"]["augments"]}
+            assert augs["Split Shield Rune"]["text"] == [
+                "+20% increased Block Chance"
+            ], cls
+            assert augs["Split Shield Rune"]["bonded"] == ["+10% Shield Bonded"], cls
+            assert augs["Shields Only Rune"]["text"] == ["+30 to maximum Life"], cls
+
+
+def test_assemble_caches_grant_classes_without_eager_recomputation(export, monkeypatch):
+    """C2: assemble() must call classes_of at most once per unique grant row class across
+    all pools and grants (no eager dict.setdefault evaluation)."""
+    from collections import Counter
+
+    split = _split_shield_export(export)
+    no_aug = modpool.Export(
+        mods=split.mods,
+        bases=split.bases,
+        classes=split.classes,
+        augments={},
+    )
+    d = modpool.derive(no_aug)
+    body = modpool.grant_from(
+        "Greater Essence of the Body", (FIX / "essence-greater-body.html").read_text()
+    )
+    assert body is not None
+    alloy = modpool.grant_from("Runic Alloy", (FIX / "alloy-runic.html").read_text())
+    assert alloy is not None
+    grants = [body, alloy]
+    unique_grant_classes = {r["class"] for g in grants for r in g["rows"]}
+
+    calls: Counter[str] = Counter()
+    real_classes_of = modpool.classes_of
+
+    def spy(target, plural, exp):
+        if isinstance(target, str):
+            calls[target] += 1
+        return real_classes_of(target, plural, exp)
+
+    monkeypatch.setattr(modpool, "classes_of", spy)
+    modpool.assemble(d, export=no_aug, currencies=[], grants=grants, source={})
+    assert calls, "expected grant fallback resolution to invoke classes_of"
+    assert set(calls).issubset(unique_grant_classes)
+    assert all(count == 1 for count in calls.values()), dict(calls)

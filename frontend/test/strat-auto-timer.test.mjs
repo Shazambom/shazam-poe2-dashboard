@@ -57,6 +57,56 @@ test('classifyZone identifies hideouts, safe towns/refuges, and combat zones acc
   }
 })
 
+test('classifyZone 1.0.0 guardrails: Act 5/6 towns are safe by name and areaId, new combat zones stay combat', () => {
+  // Act 5 / Act 6 towns verified from poe2db 1.0.0 (G5_town = The Hideaway, G6_town = All That Remains)
+  assert.equal(classifyZone('The Hideaway'), 'safe')
+  assert.equal(classifyZone('All That Remains'), 'safe')
+  assert.equal(classifyZone('The Hideaway', 'G5_town'), 'safe')
+  assert.equal(classifyZone('All That Remains', 'G6_town'), 'safe')
+  assert.equal(classifyZone('Unknown Act 5 Town', 'G5_town'), 'safe')
+  assert.equal(classifyZone('Unknown Act 6 Town', 'G6_town'), 'safe')
+
+  // 1.0.0 combat zones (strongholds, Act 5 combat, conqueror fortresses) must not false-positive as safe
+  assert.equal(classifyZone('Stronghold', 'MapStronghold'), 'combat')
+  assert.equal(classifyZone('Sanguar Stronghold', 'League_Stronghold_1'), 'combat')
+  assert.equal(classifyZone('Garrisoned Estate', 'G5_19'), 'combat')
+  assert.equal(classifyZone('Oriath Slums', 'G5_1'), 'combat')
+  assert.equal(classifyZone('Iron Fortress', 'ConquerorFortress_1'), 'combat')
+})
+
+test('seedless portal to Act 5/6 towns pauses timer and preserves pending combat area-gen', () => {
+  let state = createAutoTimerState()
+  let doc = docWithStrat()
+
+  // Enter combat map
+  let r = applyClientLogEvent(state, { type: 'area-gen', level: 80, areaId: 'MapCrypt', seed: '801', ts: 10 }, doc, 10_000)
+  state = r.state
+  r = applyClientLogEvent(state, { type: 'zone', zone: 'Crypt', ts: 11 }, doc, 11_000)
+  state = r.state; doc = r.doc
+  assert.equal(sc.running(sc.activeStrat(doc).timer), true)
+  assert.equal(sc.activeStrat(doc).maps.count, 1)
+
+  // Portal to existing Act 5 town instance (no area-gen) -> pauses timer, does not increment maps
+  r = applyClientLogEvent(state, { type: 'zone', zone: 'The Hideaway', ts: 25 }, doc, 25_000)
+  state = r.state; doc = r.doc
+  assert.equal(r.action, 'pause')
+  assert.equal(sc.running(sc.activeStrat(doc).timer), false)
+  assert.equal(sc.activeStrat(doc).maps.count, 1)
+
+  // Open portals for next map, visit Act 6 town before entering -> keeps pendingGen so map counts cleanly
+  r = applyClientLogEvent(state, { type: 'area-gen', level: 80, areaId: 'MapSavannah', seed: '802', ts: 30 }, doc, 30_000)
+  state = r.state
+  r = applyClientLogEvent(state, { type: 'zone', zone: 'All That Remains', ts: 35 }, doc, 35_000)
+  state = r.state; doc = r.doc
+  assert.equal(sc.running(sc.activeStrat(doc).timer), false)
+  assert.equal(state.pendingGen?.seed, '802', 'Act 6 town visit must not discard pending combat area-gen')
+
+  r = applyClientLogEvent(state, { type: 'zone', zone: 'Savannah', ts: 40 }, doc, 40_000)
+  doc = r.doc
+  assert.equal(r.action, 'resume-and-count')
+  assert.equal(sc.activeStrat(doc).maps.count, 2)
+})
+
 test('entering a combat zone resumes the clock and increments maps.count once per unique seed', () => {
   let state = createAutoTimerState()
   let doc = docWithStrat()

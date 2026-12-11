@@ -7,6 +7,7 @@ import { createRequire } from 'node:module'
 
 const require = createRequire(import.meta.url)
 const { projectShopRows, parseProfileAccount, makeMerchantFetcher, makeMerchantPricer, MAX_SHOP_ITEMS, CURSOR_TTL_MS } = require('../src/trade/merchant.js')
+const { ITEM_MOD_FIELDS } = require('../src/trade/modsearch.js')
 
 const ID = (i) => i.toString(16).padStart(64, '0')
 const rawEntry = (id, {
@@ -483,6 +484,58 @@ test('projectShopRows resolves Rare mods via shared modsearch catalogue without 
   assert.equal(rows[0].matchedMods.category, 'accessory.ring')
   assert.ok(rows[0].matchedMods.mods.length >= 1)
   assert.equal(rows[0].matchedMods.mods[0].value, 50)
+})
+
+test('projectShopRows preserves desecratedMods and mutatedMods on row.item, resolves them into matchedMods on Rare items, and still strips disallowed fields', async () => {
+  const entry = rawEntry(ID(11), {
+    name: 'Abyssal Band',
+    typeLine: 'Gold Ring',
+    baseType: 'Gold Ring',
+    rarity: 'Rare',
+    frameType: 2,
+  })
+  entry.item.explicitMods = []
+  entry.item.desecratedMods = ['+65 to maximum Life']
+  entry.item.mutatedMods = ['+40 to maximum Mana']
+  entry.item.disallowedBlob = 'STRIP_ME'
+
+  const rows = await projectShopRows({ result: [entry] })
+  assert.equal(rows.length, 1)
+  assert.deepEqual(rows[0].item.desecratedMods, ['+65 to maximum Life'])
+  assert.deepEqual(rows[0].item.mutatedMods, ['+40 to maximum Mana'])
+  assert.equal(rows[0].item.disallowedBlob, undefined)
+  assert.doesNotMatch(JSON.stringify(rows), /STRIP_ME|SHOULD_NOT_PASS|WHISPER_SECRET|HIDEOUT_SECRET|SecretPlayer/)
+  assert.ok(rows[0].matchedMods, 'Rare item with only desecrated/mutated mods gets matchedMods')
+  assert.equal(rows[0].matchedMods.category, 'accessory.ring')
+  assert.ok(rows[0].matchedMods.mods.some(m => m.ids.includes('desecrated.stat_3299347043') && m.value === 65))
+  assert.ok(rows[0].matchedMods.mods.some(m => m.ids.some(id => id.startsWith('explicit.')) && m.value === 40))
+})
+
+test('modsearch exports ITEM_MOD_FIELDS and projectShopRows preserves every ITEM_MOD_FIELDS entry plus runeMods', async () => {
+  assert.ok(Array.isArray(ITEM_MOD_FIELDS) && ITEM_MOD_FIELDS.length >= 7, 'modsearch.js must export ITEM_MOD_FIELDS')
+  for (const field of ['fracturedMods', 'explicitMods', 'desecratedMods', 'mutatedMods', 'implicitMods', 'craftedMods', 'enchantMods']) {
+    assert.ok(ITEM_MOD_FIELDS.includes(field), `ITEM_MOD_FIELDS must include ${field}`)
+  }
+
+  const entry = rawEntry(ID(12), {
+    name: 'All-Mod Signet',
+    typeLine: 'Gold Ring',
+    baseType: 'Gold Ring',
+    rarity: 'Rare',
+    frameType: 2,
+  })
+  const expectedFields = [...ITEM_MOD_FIELDS, 'runeMods']
+  for (const field of expectedFields) {
+    entry.item[field] = [`sample-${field}`]
+  }
+  entry.item.unexpectedModField = ['should-be-stripped']
+
+  const rows = await projectShopRows({ result: [entry] })
+  assert.equal(rows.length, 1)
+  for (const field of expectedFields) {
+    assert.deepEqual(rows[0].item[field], [`sample-${field}`], `projectShopRows must preserve ${field}`)
+  }
+  assert.equal(rows[0].item.unexpectedModField, undefined)
 })
 
 test('makeMerchantPricer delegates to makeRechecker and samples deeper ranks past page 1', async () => {
