@@ -183,6 +183,9 @@ Check these every time; each one has cost a deploy before. (The general rules ev
   chain sleeps.
 - **Lint-rule changes land on `main` only by the owner.** If the release diff touches `ops/lint/`, `ops/lint.sh`,
   `ops/audit.sh` or another guard-protected path, ask the owner, push `main` with their OK, and only then publish.
+- **A change to `publish-github.sh` runs the whole gate before it is committed.** Stubbed copies of the script run in
+  `desktop/test/publish-*.test.mjs` and `backend/tests/test_regression_gate.py`; run `ops/run-tests.sh` (lint
+  included), not just the desktop tests, or the publish's own gate finds them one run at a time.
 - **A local `-beta` build forces the beta channel**, so its diagnostics telemetry is on — useful for checking the
   release build itself while CI runs.
 
@@ -297,6 +300,11 @@ Check these every time; each one has cost a deploy before. (The general rules ev
 - **Two drafts share a tag** (`ensure-draft` refuses): delete the stray one in the GitHub UI.
 
 ## Lessons from deploys
+
+- **2026-12-11, 0.3.20-beta.1: a release-script change is tested like product code.** Changing `publish-github.sh`
+  mid-deploy cost two publish runs: once to the backend's stubbed copy of the script, once to `ruff format`. Run
+  `ops/run-tests.sh` before committing the change (now in "Before you run"). The GGG trade-data churn that
+  started it is recorded below (2026-12-11, supersedes 2026-10-05).
 
 - **2026-10-08, 0.3.15-beta.1: accept the change, not the ids.** An accept line is a glob over the WHOLE reported line
   (`cards    exalted` matches nothing; `cards    exalted: None -> *` does). A list of changed ids is only valid for one
