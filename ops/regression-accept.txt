@@ -1,7 +1,7 @@
 # The differences the next release intends, checked by ops/regression-diff.py inside
 # desktop/publish-github.sh. It is valid for ONE version, and every line must still match a reported
 # difference. Anything not listed blocks the release. Whole-line comments only.
-version: 0.3.19-beta.2
+version: 0.3.19
 # Hold confidence switched from absolute 30M floor to scale-free relative liquidity (ranking, hold scores, and returns unchanged)
 hold     *: scores/returns changed (top5 *)
 # Arbitrage 6h recent window off-by-one fix, trimmed 24h range preserving 2h step re-pricings, and skipping blocked edges during search (6c85bcb)
