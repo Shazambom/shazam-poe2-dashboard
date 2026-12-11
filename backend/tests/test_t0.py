@@ -219,6 +219,32 @@ def test_league_crawl_verdict_names_a_full_or_cold_crawl_and_nothing_else():
         v(current=True, items=500, fetched=400, stored_hits=10) == "league-full-crawl"
     )
     assert v(current=True, items=0, fetched=0, stored_hits=0) is None
+    # Launch day: poe2scout has no daily rows yet, so the empty fetches are no crawl at all.
+    assert v(current=True, items=4, fetched=4, stored_hits=0, empty=4) is None
+    assert v(current=True, items=4, fetched=4, stored_hits=0, empty=3) is None
+    # A seeded client owes a T0 only for a league the seed could have carried.
+    seed_at = _day("2026-12-10") + 3600
+
+    def new(first_day: str, seed_day: str | None = None) -> str | None:
+        return v(
+            current=True,
+            items=100,
+            fetched=100,
+            stored_hits=0,
+            seed_at=seed_at,
+            seed_day=seed_day,
+            lacked_since=[first_day] * 100,
+        )
+
+    assert new("2026-12-11") is None, "the league began after the seed"
+    assert new("2026-12-09") is None, "its first day was not final yet"
+    assert new("2026-12-08") == "league-full-crawl", "it had final days"
+    assert new("2026-12-11", seed_day="2026-12-11") == "league-full-crawl", (
+        "the seed verified days for it and they are missing"
+    )
+    assert new("2026-12-12", seed_day="2026-12-11") is None, (
+        "items whose history began after the verified day were never in the seed"
+    )
 
 
 def _crawl(monkeypatch, leagues, universe, history):
@@ -284,6 +310,179 @@ def test_a_past_item_with_no_history_is_final_and_not_refetched(monkeypatch, lin
     fetched = result["fetched"]
     assert fetched == {}, "nothing left to fetch"
     assert not [m for t, m in lines if t == "T0"], lines
+
+
+def _day(day: str) -> int:
+    return leaguehistory.marketseries.day_to_epoch(day)
+
+
+@pytest.fixture
+def seeded(monkeypatch):
+    """Reset the crawl's state and set what the bundled seed carried: `rows` of league_daily, the
+    previous crawl's current leagues, the seed's verified-day records, and the UTC day it was cut
+    (market_meta.snapshot_version, the export's epoch; None = no seed landed)."""
+
+    def setup(rows=(), lh_current=(), cuts=None, cut_on=None):
+        with db.tx() as c:
+            c.execute("DELETE FROM league_daily")
+            c.execute(
+                "DELETE FROM kv_ops WHERE key LIKE 'lh_%' OR key LIKE 'seed_cut:%'"
+            )
+            c.execute("DELETE FROM market_meta WHERE key='snapshot_version'")
+            c.executemany("INSERT INTO league_daily VALUES(?,?,?,?,?,?)", rows)
+            if cut_on:
+                c.execute(
+                    "INSERT INTO market_meta(key, value) VALUES('snapshot_version', ?)",
+                    (str(_day(cut_on) + 1380),),
+                )
+        db.kv_set("lh_current", list(lh_current))
+        for league, day in (cuts or {}).items():
+            db.kv_set(
+                f"seed_cut:{league}",
+                {"day": day, "through": day, "stale": [], "revised": [], "at": 1.0},
+            )
+
+    yield setup
+    with db.tx() as c:
+        c.execute("DELETE FROM league_daily")
+        c.execute("DELETE FROM kv_ops WHERE key LIKE 'lh_%' OR key LIKE 'seed_cut:%'")
+        c.execute("DELETE FROM market_meta WHERE key='snapshot_version'")
+
+
+NEW = "Conquerors of Wraeclast"
+ITEMS = [287, 291, 295, 4287]
+OLD_ROW = ("Forbidden Rites", 291, "2026-12-06", 292.7, 292.7, 100)
+
+
+def _days(*days):
+    """Every item's DailyStats: one row per day."""
+    return {
+        i: [{"Time": d, "Close": 10.0, "Average": 10.0, "Volume": 5} for d in days]
+        for i in ITEMS
+    }
+
+
+def _t0s(lines):
+    return [m for t, m in lines if t == "T0"]
+
+
+def test_a_brand_new_league_with_no_daily_rows_yet_is_no_t0(monkeypatch, lines, seeded):
+    """On launch day poe2scout lists the new current league before any daily close exists."""
+    seeded(rows=[OLD_ROW], lh_current=["Forbidden Rites"], cut_on="2026-12-10")
+    _crawl(
+        monkeypatch, [{"Value": NEW, "IsCurrent": True}], ITEMS, {i: [] for i in ITEMS}
+    )
+    assert not _t0s(lines), lines
+
+
+def test_a_new_league_stays_no_t0_on_the_crawls_after_launch_day(
+    monkeypatch, lines, seeded
+):
+    """The seed predates the league. The first crawl finds nothing and records the league as
+    current; the next one pulls its first day, which no seed this client holds could carry."""
+    seeded(rows=[OLD_ROW], lh_current=["Forbidden Rites"], cut_on="2026-12-10")
+    league = [{"Value": NEW, "IsCurrent": True}]
+    _crawl(monkeypatch, league, ITEMS, {i: [] for i in ITEMS})
+    _crawl(monkeypatch, league, ITEMS, _days("2026-12-11"))
+    assert not _t0s(lines), lines
+
+
+def test_a_day0_seed_with_no_verified_day_is_no_t0_when_day1_lands(
+    monkeypatch, lines, seeded
+):
+    """A Day-0 seed lists the new league with seed_cut.day=None (unverified rows stripped by design)."""
+    seeded(rows=[OLD_ROW], lh_current=[NEW], cuts={NEW: None}, cut_on="2026-12-11")
+    _crawl(
+        monkeypatch,
+        [{"Value": NEW, "IsCurrent": True}],
+        ITEMS,
+        _days("2026-12-11", "2026-12-12"),
+    )
+    assert not _t0s(lines), lines
+
+
+def test_a_cold_client_crawling_a_current_league_is_still_a_t0(
+    monkeypatch, lines, seeded
+):
+    """No seed landed: the client builds the current league itself."""
+    seeded()
+    _crawl(
+        monkeypatch,
+        [{"Value": "Forbidden Rites", "IsCurrent": True}],
+        ITEMS,
+        _days("2026-12-10"),
+    )
+    assert any(m.startswith("league-full-crawl:") for m in _t0s(lines)), lines
+
+
+def test_a_current_league_missing_its_verified_rows_is_still_a_t0(
+    monkeypatch, lines, seeded
+):
+    seeded(
+        rows=[("Runes of Aldur", 291, "2026-09-01", 350.0, 350.0, 100)],
+        lh_current=["Forbidden Rites"],
+        cuts={"Forbidden Rites": "2026-12-10"},
+        cut_on="2026-12-11",
+    )
+    _crawl(
+        monkeypatch,
+        [{"Value": "Forbidden Rites", "IsCurrent": True}],
+        ITEMS,
+        _days("2026-12-10"),
+    )
+    assert any(m.startswith("league-full-crawl:") for m in _t0s(lines)), lines
+
+
+def test_a_verified_day_is_owed_even_when_the_seeds_lh_current_lags(
+    monkeypatch, lines, seeded
+):
+    """The seed's lh_current comes from the server's 12h crawl and can lag its seed poll: a seed that
+    verified a day for the league owes its rows whatever lh_current says."""
+    seeded(
+        rows=[OLD_ROW],
+        lh_current=["Forbidden Rites"],
+        cuts={NEW: "2026-12-12"},
+        cut_on="2026-12-13",
+    )
+    _crawl(
+        monkeypatch,
+        [{"Value": NEW, "IsCurrent": True}],
+        ITEMS,
+        _days("2026-12-11", "2026-12-12"),
+    )
+    assert any(m.startswith("league-full-crawl:") for m in _t0s(lines)), lines
+
+
+def test_items_that_first_traded_after_the_verified_day_are_not_owed(
+    monkeypatch, lines, seeded
+):
+    """A seed verified launch day, when only one tracked item had traded. A fresh install pulling
+    the rest, which began trading the next day, is not rebuilding anything the seed owed."""
+    seeded(
+        rows=[OLD_ROW, (NEW, 291, "2026-12-11", 10.0, 10.0, 5)],
+        lh_current=[NEW],
+        cuts={NEW: "2026-12-11"},
+        cut_on="2026-12-12",
+    )
+    history = _days("2026-12-12", "2026-12-13")
+    history[291] = _days("2026-12-11", "2026-12-12", "2026-12-13")[291]
+    _crawl(monkeypatch, [{"Value": NEW, "IsCurrent": True}], ITEMS, history)
+    assert not _t0s(lines), lines
+
+
+def test_an_established_league_the_seed_never_verified_is_a_t0(
+    monkeypatch, lines, seeded
+):
+    """A seed poll that lost its cut (a reset server, a broken listing) records day=None for a league
+    with weeks of final days; the export strips them all. The client rebuilding it is a T0."""
+    seeded(rows=[OLD_ROW], lh_current=[NEW], cuts={NEW: None}, cut_on="2026-12-20")
+    _crawl(
+        monkeypatch,
+        [{"Value": NEW, "IsCurrent": True}],
+        ITEMS,
+        _days("2026-12-11", "2026-12-19"),
+    )
+    assert any(m.startswith("league-full-crawl:") for m in _t0s(lines)), lines
 
 
 def test_digest_cold_start_with_a_seed_bundled_is_a_t0(monkeypatch, lines):

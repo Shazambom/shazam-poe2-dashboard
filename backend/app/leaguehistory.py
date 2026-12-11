@@ -22,6 +22,7 @@ import re
 import threading
 import time
 import urllib.parse
+from collections.abc import Sequence
 from string import Template
 from typing import TypedDict
 
@@ -470,26 +471,70 @@ async def fetch_item(name: str, item_id: int, current: bool) -> int:
     return len(rows)
 
 
+# A seed is cut when the server exports it, but the day its server verifies trails the export: a day
+# is final only after it ends, and the server's poll then has to see it final for most items.
+SEED_LAG_S = 2 * 86400
+
+
+def seed_edge(seed_at: int | None, seed_day: str | None) -> str | None:
+    """The last day of a current league's history the market seed this install holds owes: the day
+    its server verified for the league, or at least the last day already final when it was cut
+    (`seed_at`, the export's epoch). None when no seed landed: then everything is owed."""
+    if seed_at is None:
+        return None
+    return max(
+        time.strftime("%Y-%m-%d", time.gmtime(seed_at - SEED_LAG_S)), seed_day or ""
+    )
+
+
 def crawl_verdict(
-    current: bool, items: int, fetched: int, stored_hits: int, was_current: bool = False
+    current: bool,
+    items: int,
+    fetched: int,
+    stored_hits: int,
+    was_current: bool = False,
+    *,
+    empty: int = 0,
+    seed_at: int | None = None,
+    seed_day: str | None = None,
+    lacked_since: Sequence[str] = (),
 ) -> str | None:
     """Was this league's crawl a full-sync fallback? A past league is fetched once and then marked
     complete, so refetching a tenth of it means the marks were missing, unless the league was
     current on the previous crawl: it just ended, and its final pass over every item is by design
-    (a current league is never marked complete). A current league refreshes wholesale every 12h by
-    design; that is a fallback only when the client held (almost) no history for it, which means
-    the seed's league_daily never landed."""
+    (a current league is never marked complete).
+
+    A current league refreshes wholesale every 12h by design; that is a fallback only when the client
+    held (almost) none of the history poe2scout returned (`empty` fetches returned nothing) and the
+    seed owed it: `lacked_since` holds the first day of each item the client had no history for, and
+    the seed owes an item whose history began by its `seed_edge`. A league that began after the seed
+    is crawled from scratch on every install of that build; that is no fallback."""
     if not items:
         return None
     if not current and was_current:
         return None
     if not current:
         return "league-full-crawl" if fetched >= 0.1 * items else None
-    return (
-        "league-full-crawl"
-        if fetched >= 0.5 * items and stored_hits < 0.5 * items
-        else None
-    )
+    if fetched - empty < 0.5 * items or stored_hits >= 0.5 * items:
+        return None
+    edge = seed_edge(seed_at, seed_day)
+    if edge is not None and sum(1 for d in lacked_since if d <= edge) < 0.5 * items:
+        return None
+    return "league-full-crawl"
+
+
+def _seed_facts(name: str) -> tuple[int | None, str | None, dict[int, str]]:
+    """What the market seed this install holds owes a current league: when it was cut
+    (snapshot_version, the export's epoch; None when no seed landed), the day its server verified
+    (kv seed_cut:<league>), and each item's first day of the league's history on hand now."""
+    seed_at = db._read_snapshot_version(db.MARKET_DB_PATH)
+    seed_day = (db.kv_get(f"seed_cut:{name}") or {}).get("day")
+    with db.q() as c:
+        first = c.execute(
+            "SELECT item_id, MIN(day) FROM league_daily WHERE league=? GROUP BY item_id",
+            (name,),
+        ).fetchall()
+    return seed_at if seed_at > 0 else None, seed_day, {r[0]: r[1] for r in first}
 
 
 def _marks(name: str) -> tuple[set, dict]:
@@ -664,24 +709,45 @@ async def backfill(force: bool = False, full: bool = True) -> CrawlResult:
                         mark_dirty()
                     else:
                         tally["empty"] += 1
-                # Beta telemetry: why this league did or did not crawl (counts only), and whether that
-                # was a full-sync fallback (a T0 blocker).
-                devtelemetry.tlog(
-                    "lh",
-                    f"league={name!r} current={current} was_current={name in was_current} items={len(item_ids)} complete={tally['complete']} fresh={tally['fresh']} fetched={tally['fetched']} empty={tally['empty']} errors={tally['errors']} s={time.time() - t0:.0f}",
+                # Beta telemetry: why this league did or did not crawl (counts only), what the seed
+                # could carry for it, and whether the crawl was a full-sync fallback (a T0 blocker).
+                seed_at, seed_day, first_days = (
+                    await run_in_threadpool(_seed_facts, name)
+                    if current
+                    else (None, None, {})
                 )
                 stored_hits = sum(1 for i in item_ids if stored.get((name, i)))
+                lacked_since = [
+                    d
+                    for i, d in first_days.items()
+                    if i in item_ids and not stored.get((name, i))
+                ]
+                facts = (
+                    f" seed_at={seed_at} seed_day={seed_day} lacked={len(lacked_since)}"
+                    if current
+                    else ""
+                )
+                devtelemetry.tlog(
+                    "lh",
+                    f"league={name!r} current={current} was_current={name in was_current} items={len(item_ids)} complete={tally['complete']} fresh={tally['fresh']} fetched={tally['fetched']} empty={tally['empty']} errors={tally['errors']} s={time.time() - t0:.0f}"
+                    + facts,
+                )
                 verdict = crawl_verdict(
                     current,
                     len(item_ids),
                     tally["fetched"],
                     stored_hits,
                     was_current=name in was_current,
+                    empty=tally["empty"],
+                    seed_at=seed_at,
+                    seed_day=seed_day,
+                    lacked_since=lacked_since,
                 )
                 if verdict and not force:
                     devtelemetry.t0(
                         verdict,
-                        f"league={name!r} current={current} items={len(item_ids)} fetched={tally['fetched']} stored={stored_hits} complete_marks={tally['complete']}",
+                        f"league={name!r} current={current} items={len(item_ids)} fetched={tally['fetched']} empty={tally['empty']} stored={stored_hits} complete_marks={tally['complete']}"
+                        + facts,
                     )
         progress.update(
             {
