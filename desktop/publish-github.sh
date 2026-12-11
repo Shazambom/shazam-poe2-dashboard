@@ -35,14 +35,27 @@ VER=$(node -p "require('./package.json').version")
 # Network is required to release anyway; a failing sync restores the vendored tree to HEAD and aborts
 # so the next run's test gate does not fail on partial files. If the sync changes files, re-run the
 # test gate before committing so a broken vendor update never gets committed or pushed.
-if ! node scripts/sync-ee2.mjs ${EE2_TAG:+--tag "$EE2_TAG"}; then
+REGEX=../frontend/src/data/regex
+SYNCED=(src/vendor/ee2-query test/goldens/ee2-query "$REGEX")
+abort_sync() {
   # From HEAD, not the index: an earlier run may have staged a sync (`git add -A`) before its gate failed.
-  git checkout HEAD -- src/vendor/ee2-query test/goldens/ee2-query
-  git clean -fdq -- src/vendor/ee2-query test/goldens/ee2-query
-  echo "FATAL: EE2 query port sync failed; restored src/vendor/ee2-query and test/goldens/ee2-query to HEAD"
+  git checkout HEAD -- "${SYNCED[@]}"
+  git clean -fdq -- "${SYNCED[@]}"
+  echo "FATAL: $*"
   exit 1
+}
+node scripts/sync-ee2.mjs ${EE2_TAG:+--tag "$EE2_TAG"} \
+  || abort_sync "EE2 query port sync failed; restored src/vendor/ee2-query and test/goldens/ee2-query to HEAD"
+# The Regex tab's tables are built from that GGG snapshot and pinned to its hash
+# (frontend/test/regex-data.test.mjs). GGG adding trade entries moves only the hash (PoE2 1.0 launch
+# day: every few minutes), so the release rebuilds and carries it. A snapshot that changes the tables
+# changes what players see: that is a reviewed change, so stop and restore.
+if ! (cd ../frontend && node scripts/sync-regex-data.mjs) \
+  || ! git diff --quiet HEAD -- "$REGEX" ":(exclude)$REGEX/MANIFEST.json"; then
+  abort_sync "GGG's new trade stats change the Regex tables; restored the sync. Review them:" \
+    "cd frontend && node scripts/sync-regex-data.mjs, read the waystone/tablet diff, commit, re-run"
 fi
-git add -A src/vendor/ee2-query test/goldens/ee2-query
+git add -A src/vendor/ee2-query test/goldens/ee2-query "$REGEX/MANIFEST.json"
 if ! git diff --cached --quiet; then
   ../ops/run-tests.sh
   git commit -q -m "chore(ee2-query): sync vendored EE2 port for $VER" -m "Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"

@@ -17,6 +17,7 @@ function runPublish(ghBehavior) {
   mkdirSync(join(repo, 'desktop/market-seed'), { recursive: true })
   mkdirSync(join(repo, 'desktop/release'), { recursive: true })
   mkdirSync(join(repo, 'ops'), { recursive: true })
+  mkdirSync(join(repo, 'frontend/src/data/regex'), { recursive: true }) // the Regex rebuild after the EE2 sync
   mkdirSync(bin)
 
   const ver = '0.3.99-beta.1'

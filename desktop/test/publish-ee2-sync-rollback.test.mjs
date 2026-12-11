@@ -27,6 +27,9 @@ function runFailedSync({ stagedBroken = false } = {}) {
     cpSync(join(ROOT, 'desktop/publish-github.sh'), join(repo, 'desktop/publish-github.sh'))
     writeFileSync(join(vendorDir, 'MANIFEST.json'), '{"ee2Tag":"v0.1.0"}\n')
     writeFileSync(join(goldenDir, 'sample.json'), '{"ok":true}\n')
+    // The sync's restore also covers the Regex tables built from its GGG snapshot.
+    mkdirSync(join(repo, 'frontend/src/data/regex'), { recursive: true })
+    writeFileSync(join(repo, 'frontend/src/data/regex/MANIFEST.json'), '{"sourceSha256":"one"}\n')
     writeFileSync(join(repo, 'ops/run-tests.sh'), '#!/bin/bash\nexit 0\n')
     chmodSync(join(repo, 'ops/run-tests.sh'), 0o755)
 

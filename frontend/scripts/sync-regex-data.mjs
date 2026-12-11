@@ -1,6 +1,8 @@
 // Build the Regex tab's tables (frontend/src/data/regex/{waystone,tablet}.json) from the
-// hand-maintained inputs. No network. Run by hand in a reviewed change; the drift test in
-// frontend/test/regex-data.test.mjs fails the gate when the tables or their inputs are stale.
+// hand-maintained inputs. No network. Run by hand after changing an input, in a reviewed change;
+// desktop/publish-github.sh runs it after the EE2 sync and carries a hash-only result (a change to
+// the tables stops the release for review). The drift test in frontend/test/regex-data.test.mjs
+// fails the gate when the tables or their inputs are stale.
 //
 //   node scripts/sync-regex-data.mjs
 //
