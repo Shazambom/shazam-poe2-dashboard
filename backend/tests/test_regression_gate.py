@@ -177,6 +177,7 @@ def _run_publish_stubbed(
     repo = tmp_path / "repo"
     (repo / "desktop").mkdir(parents=True)
     (repo / "ops").mkdir(parents=True)
+    (repo / "frontend").mkdir(parents=True)  # the Regex rebuild after the EE2 sync runs there
     (repo / "desktop" / "package.json").write_text('{"version": "0.3.99-beta.1"}\n')
     pub = repo / "desktop" / "publish-github.sh"
     _write_exec(pub, script_text)
@@ -208,7 +209,7 @@ exit 0
 echo "git $*" >> {log_file}
 case "$1" in
   branch) echo main ;;
-  diff) exit {diff_exit} ;;
+  diff) [ "$2" = "--cached" ] && exit {diff_exit}; exit 0 ;;
   rev-parse) echo deadbeef ;;
   *) exit 0 ;;
 esac
