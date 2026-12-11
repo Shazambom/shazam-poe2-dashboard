@@ -1,6 +1,6 @@
 {
   "source": "data/regex inputs + ee2-query/data/trade/stats.json",
-  "sourceSha256": "70d2e657fa92e16b700f23957865855998b9915303313b4c1aab8c1ea1fd13f9",
+  "sourceSha256": "64a580360558805d90da30f43f90a90542e46f358a54fdb634ceaf4198441b14",
   "files": {
     "map-names.json": {
       "sha256": "d9fca2b8e336cc0fab88eab3b86249c8dc352f84f26fe87ca9f9f4c66ce190c8",
