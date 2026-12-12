@@ -113,7 +113,7 @@ CATEGORIES = {RAVEN: {"category": "Delirium"}, HAWK: {"category": "Idols"}}
 
 
 def built(metas=(RAVEN, BLOOM, FLUX1, FLUX5, HAWK, CHAOS), bridged=()):
-    return catalog.build(BASES, STATIC, metas, set(bridged), CATEGORIES)
+    return catalog.build(BASES, STATIC, metas, dict(bridged), CATEGORIES)
 
 
 def test_art_path_is_read_from_a_trade_site_icon():
@@ -151,11 +151,26 @@ def test_an_unlisted_item_gets_its_own_id_name_category_and_art():
 
 def test_a_colliding_id_bridged_ids_and_unknown_ids_are_left_out():
     c = built(
-        metas=(RAVEN, HAWK, CHAOS, "Metadata/Items/Not/InBaseItems"), bridged=(CHAOS,)
+        metas=(RAVEN, HAWK, CHAOS, "Metadata/Items/Not/InBaseItems"),
+        bridged={CHAOS: "chaos"},
     )
     assert HAWK not in c, "hawk-idol is a different trade-site item"
     assert CHAOS not in c and "Metadata/Items/Not/InBaseItems" not in c
     assert set(c) == {RAVEN}
+
+
+def test_a_bridged_item_the_trade_list_dropped_keeps_the_bridges_id_and_gets_game_name_and_art():
+    """The 1.0 trade list emptied its lineage support gem group; the bridge still mapped the 75 gems,
+    so they showed as an id with no icon (owner, 2026-12-12)."""
+    c = built(metas=(RAVEN, CHAOS), bridged={RAVEN: "ravens-key", CHAOS: "chaos"})
+    assert c == {
+        RAVEN: {
+            "id": "ravens-key",
+            "name": "Raven's Reflection",
+            "category": "Delirium",
+            "art": "Art/2DItems/Maps/TangamazuKey",
+        }
+    }, "the listed bridged item needs nothing from the catalog"
 
 
 def test_icon_url_is_poe2dbs_copy_of_the_game_art():
@@ -276,6 +291,38 @@ def test_the_registry_names_and_prices_catalog_items_bridge_and_user_still_win(
     assert any(
         c["id"] == "ravens-reflection" and c["name"] == "Raven's Reflection"
         for c in r.to_json()["currencies"]
+    )
+
+
+def test_the_registry_shows_a_bridged_item_the_trade_list_dropped_by_its_game_name_and_icon(
+    clean_kv,
+):
+    entry = {"id": "ravens-key", "name": "Raven's Reflection", "icon": "data:x"}
+    db.kv_set("meta_catalog", {RAVEN: entry, CHAOS: {**entry, "id": "not-chaos"}})
+    db.kv_set("meta_bridge", {RAVEN: "ravens-key", CHAOS: "chaos"})
+    r = Registry()
+    cur = r.by_id["ravens-key"]
+    assert (cur.name, cur.icon) == ("Raven's Reflection", "data:x")
+    assert r.by_id["chaos"].icon is None and "not-chaos" not in r.by_id, (
+        "a catalog entry that disagrees with the bridge is ignored"
+    )
+    r._apply_bridge({RAVEN: "ravens-key"}, {RAVEN: {**entry, "icon": "data:y"}})
+    assert r.by_id["ravens-key"].name == "Raven's Reflection"
+
+
+def test_a_catalog_that_arrives_after_the_bridge_names_the_bridged_item(clean_kv):
+    db.kv_set("meta_bridge", {RAVEN: "ravens-key"})
+    r = Registry()
+    assert r.by_id["ravens-key"].name == "ravens-key"
+    r._apply_bridge(
+        {RAVEN: "ravens-key"},
+        {RAVEN: {"id": "ravens-key", "name": "Raven's Reflection", "icon": "data:x"}},
+    )
+    cur = r.by_id["ravens-key"]
+    assert (cur.name, cur.icon, cur.metadata_ids) == (
+        "Raven's Reflection",
+        "data:x",
+        [RAVEN],
     )
 
 

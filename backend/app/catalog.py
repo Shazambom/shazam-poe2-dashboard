@@ -11,7 +11,9 @@ base_items) and the trade site's item list (`trade_static_cache`):
   name, its exchange category and its icon — poe2db's copy of the game art, fetched here and carried
   as data, so installs contact no new host;
 - an id that would collide with a different trade-site item is left out; the bridge's ids are the
-  bridge's. Installs only read the result (`currencies.Registry`)."""
+  bridge's. An item the bridge maps to an id the trade site no longer lists (1.0 emptied the lineage
+  support gem group) keeps the bridge's id and gets the game's name and icon the same way.
+  Installs only read the result (`currencies.Registry`)."""
 
 from __future__ import annotations
 
@@ -56,7 +58,7 @@ def icon_source(art: str) -> str:
     return f"{ICON_CDN}{art}.webp"
 
 
-def build(bases: dict, static: dict, metas, bridged: set, categories: dict) -> dict:
+def build(bases: dict, static: dict, metas, bridge: dict, categories: dict) -> dict:
     entries = [
         e
         for g in (static or {}).get("result", [])
@@ -68,9 +70,24 @@ def build(bases: dict, static: dict, metas, bridged: set, categories: dict) -> d
         by_name.setdefault(e.get("text"), []).append(e)
     ids = {e["id"] for e in entries}
     out: dict[str, dict] = {}
+
+    def unlisted(tid: str, meta: str, b: dict) -> dict:
+        return {
+            "id": tid,
+            "name": b["name"],
+            "category": (categories.get(meta) or {}).get("category")
+            or b.get("item_class"),
+            "art": _art(b),
+        }
+
     for meta in sorted(set(metas)):
         b = bases.get(meta)
-        if meta in bridged or not b or not b.get("name"):
+        if not b or not b.get("name"):
+            continue
+        tid = bridge.get(meta)
+        if tid:
+            if tid not in ids:
+                out[meta] = unlisted(tid, meta, b)
             continue
         named = by_name.get(b["name"], [])
         if len(named) > 1:
@@ -81,13 +98,7 @@ def build(bases: dict, static: dict, metas, bridged: set, categories: dict) -> d
         elif not named:
             tid = _slug(b["name"])
             if tid and tid not in ids:
-                out[meta] = {
-                    "id": tid,
-                    "name": b["name"],
-                    "category": (categories.get(meta) or {}).get("category")
-                    or b.get("item_class"),
-                    "art": _art(b),
-                }
+                out[meta] = unlisted(tid, meta, b)
     return out
 
 
@@ -109,7 +120,7 @@ def _prepare_catalog(bases: dict, metas, categories) -> tuple[dict, dict] | None
         bases,
         static,
         metas if metas is not None else _digest_metas(),
-        set(db.kv_get("meta_bridge", {}) or {}),
+        db.kv_get("meta_bridge", {}) or {},
         categories
         if categories is not None
         else (db.kv_get("gold_fees_meta", {}) or {}),

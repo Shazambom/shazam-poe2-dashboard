@@ -57,6 +57,7 @@ class Registry:
         self.unmapped_meta: set[str] = set()
         self.loaded_at: float | None = None
         self._cache_applied = False
+        self._static_ids: set[str] = set()  # the ids the trade site's list names
         self._seed_overrides: dict[
             str, str
         ] = {}  # currency_map.json (offline fallback)
@@ -193,6 +194,7 @@ class Registry:
                     cur.icon = entry.get("image") or cur.icon
                     cur.category = cur.category or cat
                     by_id[tid] = cur
+                    self._static_ids.add(tid)
             self.by_id = by_id
             self._rebuild_links()
 
@@ -217,20 +219,20 @@ class Registry:
             self.meta_to_trade.clear()
             self.unmapped_meta.clear()
             self._stems_n = -1  # icon URLs may have updated on existing IDs; rebuild stem index on next lookup
-            # The catalog names what the others don't: an id the bridge or a user maps is theirs.
+            # The catalog names what the others don't: an id a user maps is theirs, and so is the
+            # bridge's (the catalog may only name an item under the id the bridge gave it).
             catalog = {
                 m: e
                 for m, e in self._catalog.items()
                 if isinstance(e, dict)
                 and e.get("id")
-                and m not in self._bridge
+                and self._bridge.get(m, e["id"]) == e["id"]
                 and m not in self._user_overrides
             }
             by_id = dict(self.by_id)  # copy-on-write, as in _apply_static
             for e in catalog.values():
-                if (
-                    e.get("name") and e["id"] not in by_id
-                ):  # not on the trade site: the game's own name/icon
+                # Not on the trade site: the game's own name/icon.
+                if e.get("name") and e["id"] not in self._static_ids:
                     by_id[e["id"]] = Currency(
                         id=e["id"],
                         name=e["name"],
