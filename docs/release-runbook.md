@@ -301,6 +301,12 @@ Check these every time; each one has cost a deploy before. (The general rules ev
 
 ## Lessons from deploys
 
+- **2026-12-12, 0.3.21: a timing test can stop a publish; re-run it alone before touching anything.** The stable run
+  stopped at the second test gate on `desktop/test/feedback-screens-missing.test.mjs` ("screens the sweep had no time
+  left for": a 60 ms per-screen budget equal to the 60 ms total, so under the gate's load the first screen can finish
+  inside it). Nothing had been pushed. Alone it passed 5 of 5, and the re-run published. The test still needs a
+  budget that cannot race; until then a lone failure there is the race, not the release.
+
 - **2026-12-11, 0.3.20-beta.1: a release-script change is tested like product code.** Changing `publish-github.sh`
   mid-deploy cost two publish runs: once to the backend's stubbed copy of the script, once to `ruff format`. Run
   `ops/run-tests.sh` before committing the change (now in "Before you run"). The GGG trade-data churn that
