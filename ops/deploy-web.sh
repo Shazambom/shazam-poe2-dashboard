@@ -28,8 +28,9 @@ case "$WHAT" in
 esac
 case "$WHAT" in
   all | frontend)
-    rsync -az --delete --exclude='node_modules' --exclude='dist' frontend/src/ "$HOST:$REMOTE/frontend/src/"
-    rsync -az frontend/nginx.conf "$HOST:$REMOTE/frontend/nginx.conf"
+    # The whole build context, not only src/: the image builds from package.json, vite.config.js
+    # and index.html too (a stale vite.config.js on the box failed the 2026-12-12 deploy).
+    rsync -az --delete --exclude='node_modules' --exclude='dist' frontend/ "$HOST:$REMOTE/frontend/"
     ;;
   *) ;;
 esac
