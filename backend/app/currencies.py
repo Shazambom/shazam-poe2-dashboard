@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 
 from starlette.concurrency import run_in_threadpool
 
-from . import db, devtelemetry, gateway, marketseries
+from . import catalog, db, devtelemetry, gateway, marketseries
 from .config import SEED_DIR, TRADE_STATIC_URL
 
 log = logging.getLogger(__name__)
@@ -181,20 +181,14 @@ class Registry:
             # Copy-on-write: other modules iterate `by_id` from worker threads without the lock, so a
             # rebuild publishes a new dict instead of changing the one they may be iterating.
             by_id = dict(self.by_id)
-            for group in data.get("result", []):
-                cat = group.get("label") or group.get("id")
-                for entry in group.get("entries", []):
-                    tid = entry.get("id")
-                    if not tid:
-                        continue
-                    cur = by_id.get(tid) or Currency(
-                        id=tid, name=entry.get("text", tid)
-                    )
-                    cur.name = entry.get("text", cur.name)
-                    cur.icon = entry.get("image") or cur.icon
-                    cur.category = cur.category or cat
-                    by_id[tid] = cur
-                    self._static_ids.add(tid)
+            for group, entry in catalog.static_entries(data):
+                tid = entry["id"]
+                cur = by_id.get(tid) or Currency(id=tid, name=entry.get("text", tid))
+                cur.name = entry.get("text", cur.name)
+                cur.icon = entry.get("image") or cur.icon
+                cur.category = cur.category or group.get("label") or group.get("id")
+                by_id[tid] = cur
+                self._static_ids.add(tid)
             self.by_id = by_id
             self._rebuild_links()
 

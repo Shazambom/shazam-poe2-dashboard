@@ -354,3 +354,22 @@ def test_the_catalog_is_market_data_that_rides_the_seed():
 def test_the_pipeline_builds_it():
     src = (Path(__file__).resolve().parents[1] / "app" / "modpool.py").read_text()
     assert "await catalog.refresh(" in src
+
+
+def test_a_trade_list_separator_is_a_heading_not_an_item(clean_kv):
+    """The 1.0 trade list writes its sub-headings as entries with the id "sep"; the last one
+    ("Uncut Skill Gems") became a pickable item with no icon (QA, 2026-12-12)."""
+    sep = {"id": "sep", "text": "Uncut Skill Gems"}
+    static = {
+        "result": [
+            {**STATIC["result"][0], "entries": [sep, *STATIC["result"][0]["entries"]]}
+        ]
+    }
+    r = Registry()
+    r._apply_static(static)
+    assert "sep" not in r.by_id and "chaos" in r.by_id
+    bases = {**BASES, "Metadata/Items/Sep": base("Sep", "2DItems/Currency/Sep")}
+    c = catalog.build(bases, static, ["Metadata/Items/Sep"], {}, {})
+    assert c["Metadata/Items/Sep"]["id"] == "sep", (
+        "a heading does not take an item's id"
+    )
