@@ -21,6 +21,7 @@ import { useTweaks } from '../lib/tweaks.js'
 import { yieldTiers } from '../lib/yieldTier.js'
 import { DEFAULT_FILTERS, filtersFromSettings, filtersToSave, sameSearch, searchKeyOf, streamQuery } from '../lib/routeFilters.js'
 import { activePreset } from '../lib/arbPresets.js'
+import { standouts } from '../lib/loopBands.js'
 import { compareAmountOrder, makeExchange } from '../lib/price.js'
 import { useShallow } from 'zustand/shallow'
 
@@ -141,10 +142,7 @@ export default function RoutesView({ capital, status, currencies }) {
   const prices = useApi(() => api.stratPrices(), []).data?.prices
   const wealthPrices = useStatus(useShallow(s => s.status?.wealth_prices || null))
   const exchangeFn = useMemo(() => makeExchange(prices || {}, wealthPrices), [prices, wealthPrices])
-  // Surface only the standout loops: those at least 1σ better-than-mean on the SELECTED metric
-  // (velocity/score by default), and split what's left into σ bands so the truly exceptional
-  // loops read apart from the merely-good. Degenerate data (too few loops, no spread, or nothing
-  // clears +1σ) falls back to showing everything so the view never blanks.
+  // A long list shows only its standout loops on the SELECTED metric, in σ bands; a short one shows whole (lib/loopBands.js).
   const banded = useMemo(() => {
     const [byKey, defDir] = SORTS[sort.key] ?? SORTS.score
     const byValue = sort.key === 'margin'
@@ -160,21 +158,10 @@ export default function RoutesView({ capital, status, currencies }) {
       return arr
     }
     const all = () => ({ rows: display([...routes]).slice(0, limit).map(r => ({ r, band: 0 })), active: false })
-    const vals = routes.map(acc).filter(Number.isFinite)
-    if (vals.length < 3) return all()
-    const mean = vals.reduce((a, b) => a + b, 0) / vals.length
-    const sd = Math.sqrt(vals.reduce((a, b) => a + (b - mean) ** 2, 0) / vals.length)
-    if (!(sd > 0)) return all()
-    // σ better-than-mean: +ve = better. Non-finite (∞ velocity / free gold) counts as top-tier.
-    const sig = (r) => {
-      const v = acc(r);
-      if (!Number.isFinite(v)) return (v > 0) === desc ? 9 : -9;
-      return (desc ? v - mean : mean - v) / sd
-    }
-    let kept = routes.filter(r => sig(r) >= 1)
-    if (!kept.length) return all()
-    kept = display(kept).slice(0, limit)
-    return { rows: kept.map(r => ({ r, band: Math.min(4, Math.max(1, Math.floor(sig(r)))) })), active: true }
+    const kept = standouts(routes, acc, desc)
+    if (!kept) return all()
+    const band = new Map(kept.map(k => [k.r, k.band]))
+    return { rows: display(kept.map(k => k.r)).slice(0, limit).map(r => ({ r, band: band.get(r) })), active: true }
   }, [routes, sort, f.limit, exchangeFn, ref])
   const shown = banded.rows
   const tiers = useMemo(() => yieldTiers(shown.map(({ r }) => r.velocity_inf ? Infinity : r.velocity)), [shown])
