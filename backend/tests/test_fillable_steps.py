@@ -476,10 +476,8 @@ def test_a_wide_ask_bid_gap_is_priced_at_the_ask_not_the_average(monkeypatch):
     assert out[("a", "b")]["rate"] == 13.0
 
 
-def test_pair_activity_sums_all_recent_closed_hours_and_trims_outliers(monkeypatch):
-    """vol_recent must include the boundary closed hour (h >= recent_since, matching pair_volume)
-    and range_24h must trim single-hour outlier prints on active 24h markets while still flagging
-    genuinely wild markets."""
+def _volume_db(monkeypatch, rows, now_h):
+    """An in-memory digest_markets holding `rows` (league, hour, a, b, vol_a, vol_b), read at half past `now_h`."""
     import contextlib
     import sqlite3
 
@@ -489,22 +487,7 @@ def test_pair_activity_sums_all_recent_closed_hours_and_trims_outliers(monkeypat
         "CREATE TABLE digest_markets "
         "(league TEXT, hour INTEGER, cur_a TEXT, cur_b TEXT, vol_a REAL, vol_b REAL)"
     )
-    now_h = 1_800_000_000 - (1_800_000_000 % 3600)
-    # 24 closed hours: [now_h - 24h .. now_h - 1h]; current hour `now_h` is still open.
-    for i in range(1, 25):
-        h = now_h - i * 3600
-        # Pair 1 ("steady", "divine"): 22 calm hours (px 10..15) + 2 extreme single-hour outliers.
-        px_steady = 1.0 if i == 15 else (100.0 if i == 13 else (10.0 + (i % 6)))
-        conn.execute(
-            "INSERT INTO digest_markets VALUES (?, ?, ?, ?, ?, ?)",
-            ("L", h, "steady", "divine", 60.0, 60.0 / px_steady),
-        )
-        # Pair 2 ("wild", "divine"): swings 10x every other hour all day.
-        px_wild = 10.0 if i % 2 == 0 else 100.0
-        conn.execute(
-            "INSERT INTO digest_markets VALUES (?, ?, ?, ?, ?, ?)",
-            ("L", h, "wild", "divine", 60.0, 60.0 / px_wild),
-        )
+    conn.executemany("INSERT INTO digest_markets VALUES (?, ?, ?, ?, ?, ?)", rows)
 
     @contextlib.contextmanager
     def _q():
@@ -516,6 +499,24 @@ def test_pair_activity_sums_all_recent_closed_hours_and_trims_outliers(monkeypat
     digest._activity_cache.clear()
     digest._volume_cache.clear()
 
+
+def test_pair_activity_sums_all_recent_closed_hours_and_trims_outliers(monkeypatch):
+    """vol_recent must include the boundary closed hour (h >= recent_since, matching pair_volume)
+    and range_24h must trim single-hour outlier prints on active 24h markets while still flagging
+    genuinely wild markets."""
+    now_h = 1_800_000_000 - (1_800_000_000 % 3600)
+    rows = []
+    # 24 closed hours: [now_h - 24h .. now_h - 1h]; current hour `now_h` is still open.
+    for i in range(1, 25):
+        h = now_h - i * 3600
+        # Pair 1 ("steady", "divine"): 22 calm hours (px 10..15) + 2 extreme single-hour outliers.
+        px_steady = 1.0 if i == 15 else (100.0 if i == 13 else (10.0 + (i % 6)))
+        rows.append(("L", h, "steady", "divine", 60.0, 60.0 / px_steady))
+        # Pair 2 ("wild", "divine"): swings 10x every other hour all day.
+        px_wild = 10.0 if i % 2 == 0 else 100.0
+        rows.append(("L", h, "wild", "divine", 60.0, 60.0 / px_wild))
+    _volume_db(monkeypatch, rows, now_h)
+
     act = digest._pair_activity("L", recent_hours=6, stab_hours=24)
     # All 6 closed hours [now_h - 6h .. now_h - 1h] contribute -> 6 * 60 / 6 == 60.0 (not 50.0).
     assert act["vol_recent"][("steady", "divine")] == pytest.approx(60.0)
@@ -525,6 +526,27 @@ def test_pair_activity_sums_all_recent_closed_hours_and_trims_outliers(monkeypat
     # Single-hour outliers trimmed on 24h steady pair, genuinely wild pair still flagged.
     assert act["range_24h"][("divine", "steady")] <= 2.0
     assert act["range_24h"][("divine", "wild")] >= 9.0
+
+
+def test_a_young_leagues_volume_is_averaged_over_the_hours_it_has_existed(monkeypatch):
+    """Owner, 2026-12-11 (Conquerors of Wraeclast, six hours old): "a league starts with low volume then ramps up".
+    Balanced averages volume over 72 hours, so a market trading 60 an hour read as 5 an hour and no loop passed.
+    Hours before the league existed are not quiet hours; a quiet hour since it began still counts as zero."""
+    now_h = 1_800_000_000 - (1_800_000_000 % 3600)
+    young = [("Y", now_h - i * 3600, "ex", "chaos", 60.0, 30.0) for i in range(1, 7)]
+    # a market that first traded two hours ago is averaged over the league's six hours, not its own two
+    late = [("Y", now_h - i * 3600, "ex", "alch", 60.0, 60.0) for i in (1, 2)]
+    old = [("M", now_h - i * 3600, "ex", "chaos", 60.0, 30.0) for i in (1, 2, 200)]
+    _volume_db(monkeypatch, young + late + old, now_h)
+
+    vol = digest._pair_volume("Y", 72)
+    assert vol[("ex", "chaos")] == pytest.approx(60.0)
+    assert vol[("chaos", "ex")] == pytest.approx(30.0)
+    assert vol[("ex", "alch")] == pytest.approx(20.0)
+    assert digest._pair_volume("Y", 3)[("ex", "chaos")] == pytest.approx(60.0)
+    # a league older than the window is averaged over the whole window, as before
+    assert digest._pair_volume("M", 72)[("ex", "chaos")] == pytest.approx(120.0 / 72)
+    assert digest._pair_volume("nobody", 72) == {}
 
 
 def test_trimmed_range_preserves_fresh_2h_repricing_and_trims_single_hour_glitches():
@@ -540,34 +562,21 @@ def test_trimmed_range_preserves_fresh_2h_repricing_and_trims_single_hour_glitch
 def test_pair_activity_sorts_hours_before_trimmed_range(monkeypatch):
     """Rows returned newest-first (or arbitrary order) from SQLite must be ordered oldest->newest
     before _trimmed_range evaluates the newest 2 traded hours."""
-    import contextlib
-    import sqlite3
-
-    conn = sqlite3.connect(":memory:")
-    conn.row_factory = sqlite3.Row
-    conn.execute(
-        "CREATE TABLE digest_markets "
-        "(league TEXT, hour INTEGER, cur_a TEXT, cur_b TEXT, vol_a REAL, vol_b REAL)"
-    )
     now_h = 1_800_000_000 - (1_800_000_000 % 3600)
     # Insert newest hours FIRST (i=1, 2 at px=50; i=3..24 at px=10) so unsorted insertion order
     # puts the repriced hours at the front instead of the end.
-    for i in range(1, 25):
-        h = now_h - i * 3600
-        px = 50.0 if i <= 2 else 10.0
-        conn.execute(
-            "INSERT INTO digest_markets VALUES (?, ?, ?, ?, ?, ?)",
-            ("L", h, "reprice", "divine", 60.0, 60.0 / px),
+    rows = [
+        (
+            "L",
+            now_h - i * 3600,
+            "reprice",
+            "divine",
+            60.0,
+            60.0 / (50.0 if i <= 2 else 10.0),
         )
-
-    @contextlib.contextmanager
-    def _q():
-        yield conn
-
-    monkeypatch.setattr(digest.db, "q", _q)
-    monkeypatch.setattr(digest.registry, "resolve_meta", lambda m: m)
-    monkeypatch.setattr(digest.time, "time", lambda: float(now_h + 1800))
-    digest._activity_cache.clear()
+        for i in range(1, 25)
+    ]
+    _volume_db(monkeypatch, rows, now_h)
 
     act = digest._pair_activity("L", recent_hours=6, stab_hours=24)
     assert act["range_24h"][("divine", "reprice")] == pytest.approx(5.0)

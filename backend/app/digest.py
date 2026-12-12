@@ -586,7 +586,8 @@ def _pair_activity(league: str, recent_hours: int, stab_hours: int) -> dict:
 
 def pair_volume(league: str, hours: float = 24) -> dict[tuple[str, str], float]:
     """Executed volume per hour of the *source* currency for each directed pair,
-    averaged over the whole window (quiet hours count as zero — that's the point)."""
+    averaged over the whole window (quiet hours count as zero — that's the point). A league younger
+    than the window is averaged over the hours it has existed: the hours before it began are not quiet hours."""
     # Versioned on the digest hour, like window_rates: a catch-up after a day closed must not leave the empty
     # answer computed while the data was stale in place for ten minutes (no edge passes the depth yardstick).
     return cache.memo(
@@ -599,13 +600,19 @@ def pair_volume(league: str, hours: float = 24) -> dict[tuple[str, str], float]:
 
 
 def _pair_volume(league: str, hours: float) -> dict[tuple[str, str], float]:
-    since = _hour(time.time()) - hours * 3600
+    now = _hour(time.time())
+    since = now - hours * 3600
     with db.q() as c:
+        first = c.execute(
+            "SELECT MIN(hour) FROM digest_markets WHERE league=?", (league,)
+        ).fetchone()[0]
         rows = c.execute(
             """SELECT cur_a, cur_b, SUM(vol_a) va, SUM(vol_b) vb FROM digest_markets
                             WHERE league=? AND hour>=? GROUP BY cur_a, cur_b""",
             (league, since),
         ).fetchall()
+    if first is not None and first > since:
+        hours = max(1.0, (now - first) / 3600)  # the closed hours since its first
     out: dict[tuple[str, str], float] = {}
     for r in rows:
         a, b = registry.resolve_meta(r["cur_a"]), registry.resolve_meta(r["cur_b"])
