@@ -26,6 +26,7 @@ import re
 from starlette.concurrency import run_in_threadpool
 
 from . import db, gamedata
+from .currencies import static_entries
 
 log = logging.getLogger("poe2arb.catalog")
 
@@ -56,15 +57,6 @@ def _art(base: dict) -> str:
 
 def icon_source(art: str) -> str:
     return f"{ICON_CDN}{art}.webp"
-
-
-def static_entries(static: dict | None):
-    """(group, entry) for every item of the trade list. An entry with the id "sep" is one of the
-    list's sub-headings, not an item."""
-    for g in (static or {}).get("result", []):
-        for e in g.get("entries", []):
-            if e.get("id") and e["id"] != "sep":
-                yield g, e
 
 
 def build(bases: dict, static: dict, metas, bridge: dict, categories: dict) -> dict:

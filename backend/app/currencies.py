@@ -8,7 +8,9 @@ Two id spaces exist:
 Metadata ids are linked to trade ids in this precedence (low → high):
   1. seed override file (`data/currency_map.json`) — a small offline fallback.
   2. the catalog (`meta_catalog` in kv_ops, `catalog.py`) — the game's item table joined to the trade
-     site's list by exact name on shazam; names the exchange items the bridge doesn't list.
+     site's list by exact name on shazam; names the exchange items the bridge doesn't list, and
+     gives the game's name and icon to any item the trade site's list lacks (under the bridge's id
+     when the bridge maps it).
   3. **poe2scout bridge** (`meta_bridge` in kv_ops) — AUTHORITATIVE. poe2scout returns
      each currency's GGG `BaseItemTypeId` alongside its trade `ApiId`, giving an exact
      metadata→trade map; the crawl persists it. This is the real source of truth.
@@ -30,7 +32,7 @@ from dataclasses import dataclass, field
 
 from starlette.concurrency import run_in_threadpool
 
-from . import catalog, db, devtelemetry, gateway, marketseries
+from . import db, devtelemetry, gateway, marketseries
 from .config import SEED_DIR, TRADE_STATIC_URL
 
 log = logging.getLogger(__name__)
@@ -38,6 +40,26 @@ log = logging.getLogger(__name__)
 STATIC_CACHE_KEY = (
     "trade_static_cache"  # operational kv: the last good /data/static (names + icons)
 )
+
+
+def static_entries(static: dict | None):
+    """(group, entry) for every item of the trade site's list. An entry with the id "sep" is one of
+    the list's sub-headings, not an item."""
+    for g in (static or {}).get("result", []):
+        for e in g.get("entries", []):
+            if e.get("id") and e["id"] != "sep":
+                yield g, e
+
+
+def cacheable(static: dict) -> dict:
+    """The trade site's list as `trade_static_cache` keeps it: items only, the fields the app reads."""
+    groups: dict[int, dict] = {}
+    for g, e in static_entries(static):
+        group = groups.setdefault(
+            id(g), {"id": g.get("id"), "label": g.get("label"), "entries": []}
+        )
+        group["entries"].append({k: e[k] for k in ("id", "text", "image") if e.get(k)})
+    return {"result": list(groups.values())}
 
 
 @dataclass
@@ -57,7 +79,7 @@ class Registry:
         self.unmapped_meta: set[str] = set()
         self.loaded_at: float | None = None
         self._cache_applied = False
-        self._static_ids: set[str] = set()  # the ids the trade site's list names
+        self._static_ids: set[str] = set()  # the ids the trade site's latest list names
         self._seed_overrides: dict[
             str, str
         ] = {}  # currency_map.json (offline fallback)
@@ -132,7 +154,7 @@ class Registry:
             r = await gateway.request("GET", TRADE_STATIC_URL, policy="trade")
             r.raise_for_status()
             data = r.json()
-            if not any(g.get("entries") for g in data.get("result", [])):
+            if next(static_entries(data), None) is None:
                 raise ValueError("empty static payload")
         except (
             Exception
@@ -156,23 +178,7 @@ class Registry:
             self._apply_static(data)
             self.loaded_at = time.time()
             count = len(self.by_id)
-        await run_in_threadpool(
-            db.kv_set,
-            STATIC_CACHE_KEY,
-            {
-                "result": [
-                    {
-                        "id": g.get("id"),
-                        "label": g.get("label"),
-                        "entries": [
-                            {k: e[k] for k in ("id", "text", "image") if e.get(k)}
-                            for e in g.get("entries", [])
-                        ],
-                    }
-                    for g in data.get("result", [])
-                ]
-            },
-        )
+        await run_in_threadpool(db.kv_set, STATIC_CACHE_KEY, cacheable(data))
         log.info("registry loaded %d trade currencies", count)
         return True
 
@@ -181,15 +187,16 @@ class Registry:
             # Copy-on-write: other modules iterate `by_id` from worker threads without the lock, so a
             # rebuild publishes a new dict instead of changing the one they may be iterating.
             by_id = dict(self.by_id)
-            for group, entry in catalog.static_entries(data):
+            listed = set()
+            for group, entry in static_entries(data):
                 tid = entry["id"]
                 cur = by_id.get(tid) or Currency(id=tid, name=entry.get("text", tid))
                 cur.name = entry.get("text", cur.name)
                 cur.icon = entry.get("image") or cur.icon
                 cur.category = cur.category or group.get("label") or group.get("id")
                 by_id[tid] = cur
-                self._static_ids.add(tid)
-            self.by_id = by_id
+                listed.add(tid)
+            self.by_id, self._static_ids = by_id, listed
             self._rebuild_links()
 
     async def keep_static_fresh(self) -> None:
@@ -227,11 +234,13 @@ class Registry:
             for e in catalog.values():
                 # Not on the trade site: the game's own name/icon.
                 if e.get("name") and e["id"] not in self._static_ids:
+                    old = by_id.get(e["id"])
                     by_id[e["id"]] = Currency(
                         id=e["id"],
                         name=e["name"],
                         icon=e.get("icon"),
                         category=e.get("category"),
+                        metadata_ids=list(old.metadata_ids) if old else [],
                     )
             self.by_id = by_id
             for source in (

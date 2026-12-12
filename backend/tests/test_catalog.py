@@ -13,7 +13,9 @@ The rule, measured on real data (all 30 art-path matches are also exact-name mat
   ("ravens-reflection"), its game name, its exchange category, and its icon (poe2db's copy of the
   game art, fetched by the pipeline and carried as data, so installs contact no new host);
 - an id that would collide with a different trade-site item is left out; ids the bridge maps are
-  the bridge's (bridge and user overrides beat the catalog)."""
+  the bridge's (bridge and user overrides beat the catalog);
+- an item the bridge maps to an id the trade site no longer lists keeps the bridge's id and gets the
+  game's name and icon like any other unlisted item."""
 
 import base64
 import json
@@ -23,7 +25,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # backend/
-from app import catalog, datapolicy, db
+from app import catalog, currencies, datapolicy, db
 from app.currencies import Registry
 
 RAVEN = "Metadata/Items/Currency/Delirium/DeliriumPinnacleKey"
@@ -112,8 +114,8 @@ STATIC = {
 CATEGORIES = {RAVEN: {"category": "Delirium"}, HAWK: {"category": "Idols"}}
 
 
-def built(metas=(RAVEN, BLOOM, FLUX1, FLUX5, HAWK, CHAOS), bridged=()):
-    return catalog.build(BASES, STATIC, metas, dict(bridged), CATEGORIES)
+def built(metas=(RAVEN, BLOOM, FLUX1, FLUX5, HAWK, CHAOS), bridge=None):
+    return catalog.build(BASES, STATIC, metas, bridge or {}, CATEGORIES)
 
 
 def test_art_path_is_read_from_a_trade_site_icon():
@@ -152,7 +154,7 @@ def test_an_unlisted_item_gets_its_own_id_name_category_and_art():
 def test_a_colliding_id_bridged_ids_and_unknown_ids_are_left_out():
     c = built(
         metas=(RAVEN, HAWK, CHAOS, "Metadata/Items/Not/InBaseItems"),
-        bridged={CHAOS: "chaos"},
+        bridge={CHAOS: "chaos"},
     )
     assert HAWK not in c, "hawk-idol is a different trade-site item"
     assert CHAOS not in c and "Metadata/Items/Not/InBaseItems" not in c
@@ -162,7 +164,7 @@ def test_a_colliding_id_bridged_ids_and_unknown_ids_are_left_out():
 def test_a_bridged_item_the_trade_list_dropped_keeps_the_bridges_id_and_gets_game_name_and_art():
     """The 1.0 trade list emptied its lineage support gem group; the bridge still mapped the 75 gems,
     so they showed as an id with no icon (owner, 2026-12-12)."""
-    c = built(metas=(RAVEN, CHAOS), bridged={RAVEN: "ravens-key", CHAOS: "chaos"})
+    c = built(metas=(RAVEN, CHAOS), bridge={RAVEN: "ravens-key", CHAOS: "chaos"})
     assert c == {
         RAVEN: {
             "id": "ravens-key",
@@ -307,7 +309,46 @@ def test_the_registry_shows_a_bridged_item_the_trade_list_dropped_by_its_game_na
         "a catalog entry that disagrees with the bridge is ignored"
     )
     r._apply_bridge({RAVEN: "ravens-key"}, {RAVEN: {**entry, "icon": "data:y"}})
-    assert r.by_id["ravens-key"].name == "Raven's Reflection"
+    assert r.by_id["ravens-key"].icon == "data:y", "a newer catalog redraws the item"
+
+
+def test_an_item_the_live_trade_list_dropped_takes_the_catalogs_name(clean_kv):
+    """The seed's cached list may still name an item the live list has dropped."""
+    gem = {"id": "ravens-key", "text": "Old Name", "image": "/old.png"}
+    db.kv_set("meta_bridge", {RAVEN: "ravens-key"})
+    db.kv_set(
+        "meta_catalog",
+        {RAVEN: {"id": "ravens-key", "name": "Raven's Reflection", "icon": "data:x"}},
+    )
+    r = Registry()
+    r._apply_static({"result": [{"id": "Gems", "entries": [gem]}]})
+    assert r.by_id["ravens-key"].name == "Old Name", "listed: the trade site names it"
+    r._apply_static(STATIC)
+    cur = r.by_id["ravens-key"]
+    assert (cur.name, cur.icon) == ("Raven's Reflection", "data:x")
+
+
+def test_a_learned_link_survives_a_rebuild_of_a_catalog_item(clean_kv):
+    db.kv_set(
+        "meta_catalog",
+        {RAVEN: {"id": "ravens-reflection", "name": "Raven's Reflection"}},
+    )
+    r = Registry()
+    r._link("Metadata/Items/Learned", "ravens-reflection")
+    r._rebuild_links()
+    assert "Metadata/Items/Learned" in r.by_id["ravens-reflection"].metadata_ids
+
+
+def test_the_stored_trade_list_carries_no_headings():
+    sep = {"id": "sep", "text": "Uncut Skill Gems"}
+    group = {**STATIC["result"][0], "entries": [sep, *STATIC["result"][0]["entries"]]}
+    stored = currencies.cacheable({"result": [group, {"id": "Misc", "entries": [sep]}]})
+    assert [e["id"] for g in stored["result"] for e in g["entries"]] == [
+        "chaos",
+        "thaumaturgic-flux-2",
+        "thaumaturgic-flux-5",
+    ]
+    assert not list(currencies.static_entries({"result": [{"entries": [sep]}]}))
 
 
 def test_a_catalog_that_arrives_after_the_bridge_names_the_bridged_item(clean_kv):

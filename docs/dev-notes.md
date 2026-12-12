@@ -52,7 +52,7 @@ market seed → [`db-maintenance.md`](./db-maintenance.md) → "Building / refre
 ### Deploy to the web test env (fast iteration)
 
 ```bash
-./ops/deploy-web.sh              # tests → rsync backend/app + sidecar + frontend/src + compose → rebuild both
+./ops/deploy-web.sh              # tests → rsync backend/app + sidecar + frontend + compose → rebuild both
 ./ops/deploy-web.sh backend      # ... rebuild only the backend container (or `frontend`)
 ./ops/deploy-web.sh ops          # sync the seed publisher/exporter/uploader to shazam:~/bin
 ```
@@ -84,7 +84,7 @@ in the docker group, so compound commands need `sudo bash -c`).
 
 **Lessons (web test env and feedback bot)** — condensed, newest first:
 
-- *(none recorded yet)*
+- 2026-12-12: the frontend image builds from everything in `frontend/` (`package.json`, `vite.config.js`, `index.html`), not only `src/`. The script synced `src/` alone, so the box built with a months-old `vite.config.js` and failed. It now syncs the whole directory; a new build input needs no script change.
 
 ---
 

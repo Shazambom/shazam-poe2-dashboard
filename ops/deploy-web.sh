@@ -2,7 +2,7 @@
 # Deploy to the WEB TEST ENV on shazam (staging — this is NOT shipping; see CLAUDE.md
 # "Web vs desktop"). Runs the full test gate first; a red test aborts before any rsync.
 #
-#   ./ops/deploy-web.sh              # tests → rsync backend/app + frontend/src → rebuild both
+#   ./ops/deploy-web.sh              # tests → rsync backend/app + frontend → rebuild both
 #   ./ops/deploy-web.sh backend      # ... rebuild only the backend container
 #   ./ops/deploy-web.sh frontend     # ... rebuild only the frontend container
 #   ./ops/deploy-web.sh ops          # also sync ops/ (publisher + exporter) to shazam's ~/bin
@@ -30,7 +30,7 @@ case "$WHAT" in
   all | frontend)
     # The whole build context, not only src/: the image builds from package.json, vite.config.js
     # and index.html too (a stale vite.config.js on the box failed the 2026-12-12 deploy).
-    rsync -az --delete --exclude='node_modules' --exclude='dist' frontend/ "$HOST:$REMOTE/frontend/"
+    rsync -az --delete --exclude='node_modules' --exclude='dist' --exclude='.env*' frontend/ "$HOST:$REMOTE/frontend/"
     ;;
   *) ;;
 esac
