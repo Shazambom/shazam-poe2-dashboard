@@ -131,6 +131,16 @@ def hubs(g, rv: dict[str, float], n: int = HUB_N) -> set[str]:
     return set(memo[2][:n])
 
 
+def league_traded_value(g, rv: dict[str, float]) -> float:
+    """Executed reference value per hour across every market, each market once. A trade shows on both of its sides
+    (a sold for b, b sold for a); a market the graph holds one side of, or with one side unvalued, still counts whole."""
+    pairs: dict[tuple[str, str], float] = {}
+    for (a, b), w in _weights(g, rv).items():
+        k = (a, b) if a < b else (b, a)
+        pairs[k] = max(pairs.get(k, 0.0), w)
+    return sum(pairs.values())
+
+
 def traded_value(g, rv: dict[str, float]) -> dict[str, float]:
     """Executed reference value per hour flowing OUT of each currency (the weights PageRank runs over,
     summed per source): how much of a thing actually trades."""

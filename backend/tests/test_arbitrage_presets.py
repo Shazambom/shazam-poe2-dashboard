@@ -9,7 +9,6 @@ import json
 import sqlite3
 import sys
 from pathlib import Path
-from typing import ClassVar
 
 import pytest
 
@@ -354,18 +353,10 @@ def test_presets_endpoint_serves_the_one_definition():
 
 
 def test_the_search_applies_the_conversion(monkeypatch):
-    class StubGraph:
-        s = settings._merged({"reference": "divine"})
-        adj: ClassVar[dict] = {}
-
-        def values(self):
-            return {"divine": 1.0, "exalted": 0.01}
-
-        def market_edges(self):
-            return ()
-
+    empty = _league([], reference="divine")
+    monkeypatch.setattr(empty, "values", lambda: {"divine": 1.0, "exalted": 0.01})
     monkeypatch.setattr(
-        routes.graph, "cached_graph", lambda volume_window_h=None: StubGraph()
+        routes.graph, "cached_graph", lambda volume_window_h=None: empty
     )
     monkeypatch.setattr(routes, "loop_currencies", lambda g, v: set())
     monkeypatch.setattr(routes.db, "get_capital", dict)
@@ -374,50 +365,66 @@ def test_the_search_applies_the_conversion(monkeypatch):
     assert f["min_margin_pct"] == 20  # a ratio: unchanged
 
 
-def _league(depths, traded=0.0, reference="exalted"):
-    """A league of markets each holding `depths[i]` exalted and trading `traded` exalted an hour from this side."""
+def _league(depths, traded=0.0, reference="exalted", one_sided=()):
+    """A league of exalted markets: market i holds `depths[i]` exalted and trades `traded` exalted an hour, seen from
+    both of its sides (the other side is `m{i}`, worth one exalted). `one_sided` markets have only the exalted side."""
     from app.arbitrage.graph import Edge, Graph
 
     g = Graph(settings._merged({"reference": reference}))
     for i, depth in enumerate(depths):
         ladder = [{"rate": 1.0, "stock": depth}]
         g.add(Edge("exalted", f"m{i}", "digest", 1.0, ladder, vol_in_per_h=traded))
+        if i not in one_sided:
+            g.add(Edge(f"m{i}", "exalted", "digest", 1.0, ladder, vol_in_per_h=traded))
     return g
+
+
+def _values(g, ex=1.0):
+    """Every currency of `g` worth one exalted, exalted worth `ex` of the reference."""
+    return {c: ex for e in g.edges.values() for c in (e.src, e.dst)} | {"exalted": ex}
 
 
 def test_the_volume_bar_is_a_share_of_everything_the_league_trades():
     """See routes.LEAGUE_TRADE_REFERENCE. A league trading a thousandth of the reference asks a thousandth of the
-    preset's volume; one trading ten times it asks ten times as much. Each trade shows on both of its sides."""
+    preset's volume; one trading ten times it asks ten times as much. A market counts once, whether the league holds
+    both of its sides or one (a book with stock on one side only, or a side with no value)."""
     ref = routes.LEAGUE_TRADE_REFERENCE
-    ex = {"exalted": 1.0}
-    assert routes.volume_scale(_league([1, 1], ref / 1000), ex) == pytest.approx(0.001)
-    assert routes.volume_scale(_league([1] * 4, ref * 5), ex) == pytest.approx(10.0)
-    # in exalted whatever the reference currency
-    assert routes.volume_scale(
-        _league([1, 1], ref / 1000), {"exalted": 0.01}
-    ) == pytest.approx(0.001)
-    assert (
-        routes.volume_scale(_league([]), ex) == 1.0
-    )  # nothing measured: the bar as written
+
+    def scale(g, ex=1.0):
+        return routes.volume_scale(g, _values(g, ex))
+
+    assert scale(_league([1], ref / 1000)) == pytest.approx(0.001)
+    assert scale(_league([1, 1], ref * 5)) == pytest.approx(10.0)
+    assert scale(_league([1, 1], ref * 5, one_sided={0})) == pytest.approx(10.0)
+    one = _league([1], ref / 1000)
+    assert routes.volume_scale(one, {"exalted": 1.0}) == pytest.approx(
+        0.001
+    )  # m0 has no value
+    assert scale(_league([1], ref / 1000), ex=0.01) == pytest.approx(
+        0.001
+    )  # in exalted whatever the reference
+    assert scale(_league([])) == 1.0  # nothing measured: the bar as written
 
 
 def test_the_depth_bar_shrinks_with_a_thin_leagues_typical_market():
     """See routes.MATURE_MARKET_DEPTH: the median market's depth over a mature league's, never above 1."""
     mature = routes.MATURE_MARKET_DEPTH
-    ex = {"exalted": 1.0}
-    assert routes.depth_scale(_league([mature / 100] * 3), ex) == pytest.approx(0.01)
-    assert routes.depth_scale(
-        _league([1, mature / 2, mature * 50]), {"exalted": 0.01}
-    ) == pytest.approx(0.5)
-    assert routes.depth_scale(_league([mature, mature * 40]), ex) == 1.0
-    assert routes.depth_scale(_league([]), ex) == 1.0
+
+    def scale(depths, ex=1.0):
+        g = _league(depths)
+        return routes.depth_scale(g, _values(g, ex))
+
+    assert scale([mature / 100] * 3) == pytest.approx(0.01)
+    assert scale([1, mature / 2, mature * 50], ex=0.01) == pytest.approx(0.5)
+    assert scale([mature, mature * 40]) == 1.0
+    assert scale([]) == 1.0
 
 
 def test_the_search_scales_the_depth_and_volume_bars_to_the_league(monkeypatch):
     thin = _league(
-        [routes.MATURE_MARKET_DEPTH / 100] * 2, routes.LEAGUE_TRADE_REFERENCE / 1000
+        [routes.MATURE_MARKET_DEPTH / 100], routes.LEAGUE_TRADE_REFERENCE / 1000
     )
-    monkeypatch.setattr(thin, "values", lambda: {"exalted": 1.0})
+    monkeypatch.setattr(thin, "values", lambda: _values(thin))
     monkeypatch.setattr(routes.graph, "cached_graph", lambda volume_window_h=None: thin)
     monkeypatch.setattr(routes, "loop_currencies", lambda g, v: set())
     monkeypatch.setattr(routes.db, "get_capital", dict)
@@ -503,20 +510,12 @@ def test_the_market_graph_keeps_its_own_volume_window_whatever_the_arbitrage_pre
 def test_the_route_search_builds_over_the_presets_window(monkeypatch):
     asked = []
 
-    class StubGraph:
-        s = settings._merged({})
-        adj: ClassVar[dict] = {}
-
-        def values(self):
-            return {"exalted": 1.0}
-
-        def market_edges(self):
-            return ()
-
+    empty = _league([])
+    monkeypatch.setattr(empty, "values", lambda: {"exalted": 1.0})
     monkeypatch.setattr(
         routes.graph,
         "cached_graph",
-        lambda volume_window_h=None: asked.append(volume_window_h) or StubGraph(),
+        lambda volume_window_h=None: asked.append(volume_window_h) or empty,
     )
     monkeypatch.setattr(
         routes, "get_settings", lambda: settings._merged({"volume_window_h": 72})

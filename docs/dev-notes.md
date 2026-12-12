@@ -617,7 +617,11 @@ Full table + steps: [`release-runbook.md`](./release-runbook.md) → "Two channe
   margin. The deep scan adds rows silently (no chip, no summary text — the UI speaks for itself).
 - **Liquidity floor = 200 ex (owner mandate 2026-09-17):** `settings.DEFAULTS.filters.min_liquidity_ref`,
   `routes.RECOMMENDED_MIN_LIQUIDITY_REF`, and user migration 6 (`_liq_floor_v2`) which lifts SAVED filters
-  once — liquidity decides whether a loop can be traded at all. The Arbitrage legend carries no search
+  once — liquidity decides whether a loop can be traded at all. **The floor is an amount for a mature league
+  (owner, 2026-12-11/12):** the search scales the two market-size bars to the league: `min_volume_ref_per_h` by what
+  the league trades across all pairs (`routes.volume_scale`, a share of `LEAGUE_TRADE_REFERENCE`, uncapped) and
+  `min_liquidity_ref` by its median market's depth (`routes.depth_scale`, never above 1, no floor: "keep scaling it").
+  A league hours old applies a few exalted; a mature league applies the figure as written. The Arbitrage legend carries no search
   statistics by design (owner: "let the UI speak for itself").
 - **Fillable steps (owner mandate 2026-09-17):** (1) `digest.directed_rates` — a digest edge a->b exists only
   if the RECEIVING side had standing stock that hour (`hi_stock_*` > 0); traded volume is never a stand-in

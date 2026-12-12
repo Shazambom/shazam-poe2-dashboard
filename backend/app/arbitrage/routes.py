@@ -328,6 +328,7 @@ def _route_from(
 # Recommended per-step minimums, baked into the default filters (settings.py). These are
 # the MIN across a route's steps, so filtering the route enforces the bar at every step.
 # Users can lower them, but the UI warns them (routes below this are usually unfillable).
+# They are amounts for a mature league: the search applies them scaled to the league (LEAGUE_TRADE_REFERENCE below).
 RECOMMENDED_MIN_LIQUIDITY_REF = 200.0
 RECOMMENDED_MIN_VOLUME_REF_PER_H = 100.0
 
@@ -432,7 +433,8 @@ def _route_filters(
 # league, and in a small league. Measured 2026-11-30 to 12-11, exalted per hour: Forbidden Rites 171M falling to 42M,
 # Runes of Aldur 34M to 10M, Standard 690M, HC Forbidden Rites 280k to 30k, Conquerors of Wraeclast's first hours 30k-110k.
 LEAGUE_TRADE_REFERENCE = 100_000_000.0
-# Depth: the league's median market against a mature league's, never above 1. The thinnest mature league measured (HC
+# Depth: the league's median market against a mature league's, never above 1 and with no floor (owner, 2026-12-12;
+# docs/dev-notes.md, "Liquidity floor"). The thinnest mature league measured (HC
 # Forbidden Rites) is the reference, so every mature league keeps the bar as written (Forbidden Rites 9,000-11,000
 # exalted, Runes of Aldur 13,000-27,000, Standard 250,000; Conquerors of Wraeclast at seven hours: 33).
 MATURE_MARKET_DEPTH = 6500.0
@@ -441,14 +443,7 @@ MATURE_MARKET_DEPTH = 6500.0
 def volume_scale(g: Graph, ref_value: dict[str, float]) -> float:
     """What the league trades per hour across every pair, over LEAGUE_TRADE_REFERENCE. 1 when nothing is measured."""
     ex = ref_value.get(settings_mod.ARBITRAGE_UNIT) or 1.0
-    # each trade is counted from both of its sides
-    traded = (
-        sum(
-            (e.vol_in_per_h or 0.0) * ref_value.get(e.src, 0.0)
-            for _k, e in g.market_edges()
-        )
-        / 2
-    )
+    traded = centrality.league_traded_value(g, ref_value)
     return traded / ex / LEAGUE_TRADE_REFERENCE if traded > 0 else 1.0
 
 
@@ -813,6 +808,8 @@ def _diag(
     returned and what it was sized from. Owner, 2026-09-23 (0.3.4-beta.2): the Arbitrage page
     "jumping between a few offerings and many"; not reproducible on a copy of the data, and
     stable is blind. Off the request thread; never raises."""
+    if not devtelemetry.enabled():
+        return
     try:
         quoted = sum(
             1 for _k, e in g.market_edges() if e.meta.get("quoted_by_volume_rule")

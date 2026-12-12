@@ -1228,6 +1228,9 @@ def _tlog_capture(monkeypatch):
 
     got = []
     monkeypatch.setattr(devtelemetry, "tlog", lambda tag, msg: got.append((tag, msg)))
+    monkeypatch.setattr(
+        devtelemetry, "enabled", lambda: True
+    )  # a beta client: senders skip their work otherwise
 
     def drain():
         for t in threading.enumerate():
@@ -1265,3 +1268,7 @@ def test_every_route_search_posts_one_diagnostic_line(frozen, monkeypatch):
     list(arbitrage.stream_routes({}, None))
     got = [m for t, m in drain() if t == "routes"]
     assert len(got) == 2 and "cached=True" in got[1], got
+    # a stable client does none of the diagnostic's work
+    monkeypatch.setattr(arbitrage.routes.devtelemetry, "enabled", lambda: False)
+    list(arbitrage.stream_routes({}, None))
+    assert len([m for t, m in drain() if t == "routes"]) == 2

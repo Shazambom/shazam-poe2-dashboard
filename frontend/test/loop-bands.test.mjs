@@ -1,6 +1,5 @@
-// Which loops the Arbitrage page shows. A long list is cut to its standouts (1σ better than the mean on the sorted
-// column); a short one is shown whole. Owner, 2026-12-12 (Conquerors of Wraeclast, day one): the search returned 4
-// loops and the page showed 1 ("I only see one tho"): four values are too few to call three of them ordinary.
+// Which loops the Arbitrage page shows: the rule and why are in src/lib/loopBands.js. Owner, 2026-12-12: the search
+// returned 4 loops and the page showed 1 ("I only see one tho").
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { MIN_LOOPS_TO_BAND, standouts } from '../src/lib/loopBands.js'
