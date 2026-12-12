@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import statistics
 import time
 
 from .. import cache, centrality, db, devtelemetry, digest, orderbook, pairscore
@@ -423,6 +424,44 @@ def _route_filters(
     return {**f, "min_margin_pct": eff} if eff != base else f
 
 
+# The two bars that measure a market's size are written for one league size and follow the league (owner, 2026-12-11,
+# seven hours into Conquerors of Wraeclast, where Balanced hid all 286 loops: "a scaling filter over time", "the league
+# starts with low volume then ramps up", "make the volume pairwise relative to the value being traded across all pairs").
+# Volume: a market's traded value against everything the league trades, so a preset's exalted-per-hour figure is a share
+# of LEAGUE_TRADE_REFERENCE. It holds its meaning when the league is hours old, when exalted has inflated late in a
+# league, and in a small league. Measured 2026-11-30 to 12-11, exalted per hour: Forbidden Rites 171M falling to 42M,
+# Runes of Aldur 34M to 10M, Standard 690M, HC Forbidden Rites 280k to 30k, Conquerors of Wraeclast's first hours 30k-110k.
+LEAGUE_TRADE_REFERENCE = 100_000_000.0
+# Depth: the league's median market against a mature league's, never above 1. The thinnest mature league measured (HC
+# Forbidden Rites) is the reference, so every mature league keeps the bar as written (Forbidden Rites 9,000-11,000
+# exalted, Runes of Aldur 13,000-27,000, Standard 250,000; Conquerors of Wraeclast at seven hours: 33).
+MATURE_MARKET_DEPTH = 6500.0
+
+
+def volume_scale(g: Graph, ref_value: dict[str, float]) -> float:
+    """What the league trades per hour across every pair, over LEAGUE_TRADE_REFERENCE. 1 when nothing is measured."""
+    ex = ref_value.get(settings_mod.ARBITRAGE_UNIT) or 1.0
+    # each trade is counted from both of its sides
+    traded = (
+        sum(
+            (e.vol_in_per_h or 0.0) * ref_value.get(e.src, 0.0)
+            for _k, e in g.market_edges()
+        )
+        / 2
+    )
+    return traded / ex / LEAGUE_TRADE_REFERENCE if traded > 0 else 1.0
+
+
+def depth_scale(g: Graph, ref_value: dict[str, float]) -> float:
+    """How far the league's markets have grown toward a mature league's, in (0, 1]: its median market's depth over
+    MATURE_MARKET_DEPTH. 1 when nothing is measured."""
+    ex = ref_value.get(settings_mod.ARBITRAGE_UNIT) or 1.0
+    depths = [d for _k, e in g.market_edges() if (d := e.capacity_ref(ref_value)) > 0]
+    if not depths:
+        return 1.0
+    return min(1.0, statistics.median(depths) / ex / MATURE_MARKET_DEPTH)
+
+
 def _keep(r: dict, f: dict) -> bool:
     if r["margin_pct"] < f.get("min_margin_pct", -INF):
         return False
@@ -497,6 +536,13 @@ def _search_setup(filters: dict | None, start_currencies: list[str] | None):
         {**s["filters"], **(filters or {})},
         ref_value.get(settings_mod.ARBITRAGE_UNIT) or 1.0,
     )
+    f = {
+        **f,
+        "min_volume_ref_per_h": (f.get("min_volume_ref_per_h") or 0)
+        * volume_scale(g, ref_value),
+        "min_liquidity_ref": (f.get("min_liquidity_ref") or 0)
+        * depth_scale(g, ref_value),
+    }
     usable = loop_currencies(g, ref_value)
     capital = {c: q for c, q in db.get_capital().items() if c in usable}
     # A saved "Start from" arbitrage may no longer use (a hub that left the top) falls back to the holdings.
@@ -774,7 +820,8 @@ def _diag(
         msg = (
             f"cached={cached} routes={routes} after_filters={after_filters} candidates={candidates} "
             f"ms={int((time.time() - t0) * 1000)} notional={bool(notional)} "
-            f"starts={len(starts or ())} edges={len(g.edges)} quoted={quoted}"
+            f"starts={len(starts or ())} edges={len(g.edges)} quoted={quoted} "
+            f"vol_scale={volume_scale(g, g.values()):.2e} depth_scale={depth_scale(g, g.values()):.4f}"
         )
         devtelemetry.tlog("routes", msg)  # queues; never waits on the network
     except Exception:
