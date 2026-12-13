@@ -125,3 +125,12 @@ test('lookupItemMods resolves desecratedMods (string and object forms) and mutat
   assert.ok(capped.mods.some(m => m.value === 35))
   assert.ok(!capped.mods.some(m => m.ids.some(id => id.startsWith('implicit.'))), 'implicitMods yielded to desecrated/mutated under 8-mod cap')
 })
+
+test('a Time-Lost jewel family finds its own radius stat, a plus after "also grant" dropped as the site prints it', async () => {
+  const plain = await lookup({ text: 'Small Passive Skills in Radius also grant #% increased Armour', affix: 'prefix', bases: [] })
+  assert.ok(plain.stats && plain.stats[0].length, 'the radius stat, not the plain jewel one')
+  const signed = await lookup({ text: 'Notable Passive Skills in Radius also grant +# to Maximum Rage', affix: 'prefix', bases: [] })
+  assert.ok(signed.stats && signed.stats[0].length)
+  const jewel = await lookup({ text: '#% increased Armour', affix: 'prefix', bases: [] })
+  assert.notDeepEqual(plain.stats, jewel.stats)
+})

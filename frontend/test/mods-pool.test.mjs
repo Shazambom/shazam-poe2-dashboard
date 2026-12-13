@@ -4,7 +4,7 @@
 // weight = the column's sum, chance = the ratio.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { prepare, atLevel, visible, modMatches, shownChance, bandOf, inPool, tagLabel, namedTiers } from '../src/lib/mods/pool.js'
+import { prepare, atLevel, visible, modMatches, shownChance, bandOf, inPool, tagLabel, namedTiers, openId } from '../src/lib/mods/pool.js'
 
 const tier = (tier, name, ilvl, text) => ({ tier, name, ilvl, text })
 const fam = (id, text, tags, tiers) => ({ id, text, tags, tiers })
@@ -111,4 +111,21 @@ test('the Mods filter forgives a typo only when nothing on the whole tab matches
   assert.deepEqual(visible(base.suffix.rows, { tags: new Set(), hit }).map(r => r.family.id), ['a'])
   const typo = modMatches([base, chrono], 'colld')
   assert.deepEqual(visible(base.suffix.rows, { tags: new Set(), hit: typo }).map(r => r.family.id), ['a'], 'a real typo still finds it')
+})
+
+test('a row prints its tags as the pool labels them (a Bloodmark\'s people, not the domain)', () => {
+  const pool = prepare({
+    tags: [{ id: 'conquerors_maraketh_mod', label: 'Maraketh' }, { id: 'gem', label: 'Gem' }],
+    sections: [{ id: 'conquerors', suffix: [{ id: 'f', text: '+# to Level of all Wind Skill Gems', tags: ['conquerors_maraketh_mod', 'gem', 'energy_shield'], tiers: [] }] }],
+  })
+  const f = pool.sections[0].suffix[0]
+  assert.deepEqual(f.labels, ['Maraketh', 'Gem', 'Energy Shield'])
+  assert.match(f.search, /Maraketh/)
+  assert.doesNotMatch(f.search, /Conquerors/)
+})
+
+test('a row opens on its own: the same family in the base table and in a section a socketable opens are two rows', () => {
+  assert.equal(openId('base', 'suffix:CriticalStrikeChance'), 'suffix:CriticalStrikeChance', 'the base table keeps the plain id (the session already holds those)')
+  assert.notEqual(openId('marksman', 'suffix:CriticalStrikeChance'), openId('base', 'suffix:CriticalStrikeChance'))
+  assert.notEqual(openId('marksman', 'x'), openId('soul', 'x'))
 })

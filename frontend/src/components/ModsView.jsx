@@ -155,7 +155,7 @@ export default function ModsView() {
     return (
       <div className={`mods-body ${affixes.length === 1 ? 'one' : ''}`}>
         {affixes.map(a => (
-          <ModTable key={a} title={TITLES[a]} affix={a} rows={shown[i][a]} total={level[a].total} expanded={open.rows} onToggle={toggleRow} onTrade={modLookup ? onTrade : null} onStash={stashable ? onStash : null}
+          <ModTable key={a} title={TITLES[a]} section={pool.sections[i].id} affix={a} rows={shown[i][a]} total={level[a].total} expanded={open.rows} onToggle={toggleRow} onTrade={modLookup ? onTrade : null} onStash={stashable ? onStash : null}
                     ilvl={s.ilvl} floor={floored ? s.floor : 0} empty={empty} grants={pool.grants} prices={prices} />
         ))}
       </div>

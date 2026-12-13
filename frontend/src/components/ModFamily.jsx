@@ -9,7 +9,7 @@ import Cur from './Cur.jsx'
 // below the min level. Memoization keeps unaffected families stable across filter keystrokes.
 // The name column goes when no tier has one (a corruption implicit and its upgrade). Under the
 // tiers, what forces one (an essence, an alloy) and what it costs.
-function ModFamily({ row, open, ilvl, floor, perTier, affix, onToggle, onTrade, onStash, grants, prices }) {
+function ModFamily({ row, open, openId, ilvl, floor, perTier, affix, onToggle, onTrade, onStash, grants, prices }) {
   const { family, k, n, chance } = row
   const named = open && namedTiers(family)
   const forced = open ? forcedBy(family, grants) : []
@@ -17,16 +17,16 @@ function ModFamily({ row, open, ilvl, floor, perTier, affix, onToggle, onTrade, 
   return (
     <div className="mods-fam-wrap">
       <div className={`mods-fam ${k === 0 ? 'out' : ''} ${on ? 'on-item' : ''}`} role="button" aria-expanded={open} tabIndex={0} data-id={family.id}
-           onClick={() => onToggle(family.id)}
+           onClick={() => onToggle(openId ?? family.id)}
            onKeyDown={e => {
              if (e.key === 'Enter' || e.key === ' ' || (open && e.key === 'Escape')) {
                e.preventDefault()
-               onToggle(family.id)
+               onToggle(openId ?? family.id)
              }
            }}>
         <span className="mods-caret" aria-hidden="true">{open ? '▾' : '▸'}</span>
         <span className="mods-text">{lines(family.text)}</span>
-        <span className="mods-fam-tags">{family.tags.slice(0, 2).map(tagLabel).join(' · ')}</span>
+        <span className="mods-fam-tags">{(family.labels || family.tags.map(tagLabel)).slice(0, 2).join(' · ')}</span>
         <span className="mods-num">{on ? row.onItem : `${k} / ${n}`}</span>
         <span className="mods-num mods-chance">{on ? '–' : pct(chance)}</span>
       </div>

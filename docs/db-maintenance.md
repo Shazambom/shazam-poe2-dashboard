@@ -197,4 +197,5 @@ RePoE PoE2 export and poe2db's currency pages, rebuilt on shazam as the first st
 `ops/publish-market-snapshot.sh` and shipped in the seed (`datapolicy.SEED_TABLES`). Clients only
 read them (`/api/mods/*`). Their schema is a JSON payload per item type, so a change in what the
 Mods tab needs is a change in the producer and a new seed, no migration. `kv_ops.mods_meta` holds
-the source hashes of the last rebuild.
+the source hashes of the last rebuild and, under `radius`, the Time-Lost jewel wording that build used (the
+next build falls back on it when poe2db's page cannot be read).

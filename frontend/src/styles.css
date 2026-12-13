@@ -1279,7 +1279,7 @@ code { background: var(--bg); padding: 1px 5px; border-radius: 3px; font-size: 1
 .mods-tier.above, .mods-tier.below { color: var(--muted); }
 .mods-tier.cut { border-top: 1px solid var(--line-strong); }
 .mods-tier-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mods-total { border-top: 1px solid var(--line-strong); color: var(--ink-2); font-weight: 600; font-size: 13px; padding: 8px 12px 10px; }
+.mods-total { grid-template-columns: minmax(0, 1fr) 64px 64px; border-top: 1px solid var(--line-strong); color: var(--ink-2); font-weight: 600; font-size: 13px; padding: 8px 12px 10px; }
 .mods-rows .empty.small { padding: 24px 8px; }
 .mods-body.one { grid-template-columns: 1fr; }
 .mods-section { display: grid; gap: 12px; }

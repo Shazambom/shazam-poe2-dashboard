@@ -77,8 +77,9 @@ function groupLowerIndex(byGroup) {
   return out
 }
 
-// The site prints a stat without its sign: "+# to maximum Life" is listed as "# to maximum Life".
-const siteText = (line) => line.replace(/^\+/, '')
+// The site prints a stat without its sign: "+# to maximum Life" is listed as "# to maximum Life", and a
+// Time-Lost jewel's "… in Radius also grant +# to Maximum Rage" as "… also grant # to Maximum Rage".
+const siteText = (line) => line.replace(/(^|also grant )\+/, '$1')
 const cleanModLine = (t) => String(t ?? '').replace(/\[([^\]|]*)\|([^\]]*)\]/g, '$2').replace(/\[([^\]]*)\]/g, '$1').trim()
 
 // { stats: [[ids of line 1], [ids of line 2], …] | null, category: 'accessory.ring' | null }

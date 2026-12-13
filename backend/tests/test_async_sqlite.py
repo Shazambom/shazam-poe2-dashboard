@@ -875,7 +875,7 @@ def test_mod_refresh_reads_and_replaces_tables_off_loop(monkeypatch, worker_call
     monkeypatch.setattr(modpool, "_page", page)
     monkeypatch.setattr(modpool, "state", dict(modpool.state))
     monkeypatch.setattr(
-        modpool, "derive", lambda _export: SimpleNamespace(families=[{}])
+        modpool, "derive", lambda _export, _scopes: SimpleNamespace(families=[{}])
     )
     monkeypatch.setattr(
         modpool, "assemble", lambda *_args, **_kwargs: {"pools": [{}], "currencies": []}

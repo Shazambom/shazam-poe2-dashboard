@@ -79,10 +79,16 @@ in the docker group, so compound commands need `sudo bash -c`).
 - The web env is the **test** surface; deploying it is not shipping, but it is shared with whoever else is
   testing there — don't redeploy under a run that is using it.
 - Compound commands on shazam need `sshshazambom sudo bash -c '…'`.
+- **A changed `backend/app/modpool.py` (or anything the seed publisher runs) makes `deploy-web.sh backend` a scheduled
+  seed change**: the next UTC day's first cron publishes with it. Get the owner's go before that deploy
+  ([`db-maintenance.md`](./db-maintenance.md) → "Before you run a publish").
 
 **After:** audit it (deploy rule 4).
 
 **Lessons (web test env and feedback bot)** — condensed, newest first:
+
+- 2026-12-13: a backend deploy with a changed mod-pool builder went out before the owner's go, because that trap was
+  listed only in the seed playbook. A trap belongs in the "Before you run" of every playbook whose command triggers it.
 
 - 2026-12-12: the frontend image builds from everything in `frontend/` (`package.json`, `vite.config.js`, `index.html`), not only `src/`. The script synced `src/` alone, so the box built with a months-old `vite.config.js` and failed. It now syncs the whole directory; a new build input needs no script change.
 
@@ -403,7 +409,14 @@ item's own tags. A section a **socketable** opens ("Can roll X modifiers": soul,
 every item the socketable fits, whatever the base (owner 2026-10-12; poe2db lists it so). Jewels and relics carry their
 own domain's **Corrupted** modifiers, and a jewel the upgrades of them (the ones weighted on no class); a pool with no
 corruption of its own (tablets, waystones, flasks) shows neither. Checked pool by pool against poe2db's `ModsView`
-pages 2026-10-12 (74 pages, ~11,100 tiers).
+pages 2026-10-12 (74 pages, ~11,100 tiers) and again for 1.0 on 2026-12-13 (85 pages, ~14,300 tiers).
+**1.0 (2026-12-13):** a Time-Lost jewel's wording ("Small/Notable Passive Skills in Radius also grant …") is not in the
+export; `radius_scopes_from` reads it off poe2db's Time-Lost Diamond page and the last good list is kept in
+`kv_ops.mods_meta["radius"]`. The Bloodvials' Bloodmarks are the `conquerors` mod domain (`OPENED_DOMAINS`, a section on
+the classes its mods plainly name). A lord key is "unveiled" when any of its mods carries the tag. Gear's Corrupted
+upgrade leaves out the upgrades weighted on no class (the jewel's). Where poe2db and the export disagree the export
+wins: poe2db lists zero-weight tiers (two Destruction mods), a life-flask mod on mana flasks, and the new shield
+classes without their attribute tags; it has no page for waystones, logbooks or three-attribute armour.
 
 **The tables are built on shazam only** (`python -m app.modpool --force`, run by the snapshot
 publisher) and reach installs in the seed. A backend with a seed bundled (every desktop install,

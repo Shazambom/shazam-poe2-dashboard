@@ -13,13 +13,21 @@ export const AFFIXES = ['prefix', 'suffix', 'corrupted', 'enchant']
 
 export const tagLabel = (id) => id.split('_').filter(w => w !== 'mod').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')
 
-// A fetched pool, made ready: every family gets `search` (its text and tag labels), what the filter box searches.
+// A fetched pool, made ready: every family gets `labels` (its tags as the pool's chips name them, what the row
+// prints) and `search` (its text and those labels), what the filter box searches.
 export function prepare(pool) {
   const labels = new Map((pool.tags || []).map(t => [t.id, t.label]))
   const label = (id) => labels.get(id) || tagLabel(id)
-  for (const s of pool.sections) for (const a of AFFIXES) for (const f of s[a] || []) f.search = `${f.text} ${f.tags.map(label).join(' ')}`
+  for (const s of pool.sections) for (const a of AFFIXES) for (const f of s[a] || []) {
+    f.labels = f.tags.map(label)
+    f.search = `${f.text} ${f.labels.join(' ')}`
+  }
   return pool
 }
+
+// What a row's open state is kept under: a family shown in two sections (the base table and a socketable's
+// whole pool) opens one at a time.
+export const openId = (sectionId, familyId) => (sectionId === 'base' ? familyId : `${sectionId}/${familyId}`)
 
 // Whether the family's tiers carry names (a corruption implicit and its upgrade never do).
 export const namedTiers = (family) => family.tiers.some(t => t.name)

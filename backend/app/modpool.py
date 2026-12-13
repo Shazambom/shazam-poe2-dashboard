@@ -20,6 +20,11 @@ Derivations, each one a rule the export supports:
   pool is everything their domain uses.
 - A pool is one class × one spawn-tag set (poe2db's class × attribute unit), named from its
   attribute tags, its bases' shared stem plus a numeric range, or its bases.
+- A Time-Lost jewel's modifier reads "Small/Notable Passive Skills in Radius also grant ...": the
+  export prints it as the plain jewel's, so which passives it applies to comes from poe2db's
+  Time-Lost Diamond page (`radius_scopes_from`); the last good list rides `mods_meta`.
+- The bones' desecrations and the Bloodvials' Bloodmarks are domains of their own (`OPENED_DOMAINS`),
+  keyed on the item's tags. A Bloodmark lands on the classes its mods plainly name.
 - A section (a pool another currency opens) is every spawn tag no released base carries: the
   socketable whose text says "Can roll X modifiers" is its carrier (title and classes); a key whose
   mods carry base tags (the bones, the Genesis Tree) needs none; a key with neither would show on
@@ -52,6 +57,8 @@ REPOE = "https://repoe-fork.github.io/poe2/"
 REPOE_FILES = ("mods.json", "base_items.json", "item_classes.json", "augments.min.json")
 POE2DB = "https://poe2db.tw/us/"
 BENCH_SLUGS = ("Master_Smiths_Bench", "Reforging_Bench")
+# The Time-Lost jewel carrying every attribute's tag: its page lists every radius modifier.
+RADIUS_PAGE = "Time-Lost_Diamond"
 PAGE_HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
@@ -59,11 +66,21 @@ PAGE_HEADERS = {
 AFFIXES = ("prefix", "suffix", "corrupted", "enchant")
 # Tags that group families for the game's bookkeeping, never worth a chip.
 GENERIC_TAGS = frozenset(
-    {"resource", "drop", "default", "unveiled_mod", "upgraded_corruption_mod"}
+    {
+        "resource",
+        "drop",
+        "default",
+        "unveiled_mod",
+        "upgraded_corruption_mod",
+        "blue_herring",
+    }
 )
 # The one class whose bases carry no spawn tag: a logbook rolls its areas' mods. Keyed by the
 # class's display name, since the export lists two logbook classes under one name.
 DOMAIN_OVERRIDES = {"Expedition Logbooks": "expedition_relic"}
+# The domains another currency opens on an item, keyed on the item's own tags: the bones'
+# desecrations and the Bloodvials' Bloodmarks. The export names the domain, the game the pool.
+OPENED_DOMAINS = {"desecrated": "Desecrated", "conquerors": "Bloodmarks"}
 # PoE1 leftovers the export still carries with released bases and a category. A class with no
 # category at all (hidden items) is not an item class and needs no listing.
 LEGACY_CLASSES = frozenset(
@@ -113,8 +130,8 @@ _NUMBER = re.compile(r"\(-?\d+(?:\.\d+)?--?\d+(?:\.\d+)?\)|\d+(?:\.\d+)?")
 
 
 def strip_markup(text: str) -> str:
-    """The game's [keyword|display] markup: the printed side."""
-    return _MARKUP_ONE.sub(r"\1", _MARKUP_PAIR.sub(r"\2", text))
+    """The game's [keyword|display] markup: the printed side, HTML entities as characters."""
+    return html_lib.unescape(_MARKUP_ONE.sub(r"\1", _MARKUP_PAIR.sub(r"\2", text)))
 
 
 def family_text(text: str) -> str:
@@ -133,6 +150,7 @@ def slug(s: str) -> str:
 def label(tag: str) -> str:
     """A tag as a chip or a title: ulaman_mod → Ulaman, genesis_tree_caster → Genesis Tree Caster."""
     words = [w for w in tag.split("_") if w != "mod"]
+    words = [w for w in words if w not in OPENED_DOMAINS] or words
     return " ".join(w.capitalize() for w in words)
 
 
@@ -413,9 +431,10 @@ def pools_from(export: Export, families: list | None = None) -> list:
                     )
                 )
             groups[tags].append(b["name"])
-            desecrates[tags] |= set(b.get("tags") or []) & spawn_tags.get(
-                "desecrated", set()
-            )
+            for opened in OPENED_DOMAINS:
+                desecrates[tags] |= set(b.get("tags") or []) & spawn_tags.get(
+                    opened, set()
+                )
         variants = [(list(t), sorted(set(n))) for t, n in groups.items() if t]
         if any(
             _attrs(t) for t, _ in variants
@@ -501,10 +520,12 @@ def _base_tags(export: Export) -> set:
     }
 
 
-def families_from(export: Export) -> list:
+def families_from(export: Export, scopes: list | None = None) -> list:
     """Every family that can land on some pool: prefix/suffix/corrupted mods of every pool domain,
     the corruption upgrades, and every desecrated prefix and suffix (the bones' lords, the Altered
-    Collarbone, the jewel and waystone bones)."""
+    Collarbone, the jewel and waystone bones). `scopes` (`radius_scopes_from`) words a Time-Lost
+    jewel's modifier as the passives it applies to."""
+    scoped = {(a, g, n, tuple(tags)): scope for a, g, n, tags, scope in scopes or []}
     domains = set(DOMAIN_OVERRIDES.values())
     class_tags = _class_tags(export)
     for _cid, tags in class_tags.items():
@@ -530,12 +551,15 @@ def families_from(export: Export) -> list:
             and "upgraded_corruption_mod" in implicit
         ):
             affix = "enchant"
-        elif m.get("domain") == "desecrated" and affix in ("prefix", "suffix"):
-            pass  # every rollable desecration: the bones' lords, the Altered Collarbone, the jewel/waystone bones
+        elif m.get("domain") in OPENED_DOMAINS and affix in ("prefix", "suffix"):
+            pass  # every rollable desecration (the bones' lords, the Altered Collarbone, the jewel/waystone bones) and Bloodmark
         else:
             continue
         text = strip_markup(m["text"])
         group = (m.get("groups") or [None])[0] or m.get("type") or mid
+        scope = scoped.get((affix, group, m.get("name"), tuple(t for t, _ in weights)))
+        if scope:
+            text = f"{scope} Passive Skills in Radius also grant {text}"
         key = (m["domain"], affix, group, family_text(text))
         fam = by_key.setdefault(
             key,
@@ -604,6 +628,69 @@ def _socketable_carriers(export: Export, plural: dict) -> dict:
     return carriers
 
 
+def _named_classes(export: Export, families: list, domain: str, plural: dict) -> list:
+    """The classes a domain's mods plainly name: one of them rolls on the class and zero-weights
+    nothing but `default`. A class reached only through a mod that zeroes other classes out of a
+    shared tag (a body armour's Bloodmark on `dex_armour`, which a buckler carries too) is not one."""
+    plain = [
+        t["weights"]
+        for f in families
+        if f["domain"] == domain
+        for t in f["tiers"]
+        if all(w > 0 for tag, w in t["weights"] if tag != "default")
+    ]
+    return sorted(
+        {
+            plural.get(c, c)
+            for c, tags in _class_tags(export).items()
+            if any(rolls_on(w, tags) for w in plain)
+        }
+    )
+
+
+def _domain_section(domain: str, title: str, classes: list | None = None) -> dict:
+    """The one section of a domain another currency opens (its keys, if any, are added by the caller)."""
+    return {
+        "id": domain,
+        "title": title,
+        "domain": domain,
+        "affixes": ["prefix", "suffix"],
+        "keys": [],
+        "classes": classes,
+        "floored": False,
+        "unkeyed": True,
+    }
+
+
+def _closing_sections(
+    export: Export, families: list, by_domain: dict, plural: dict
+) -> list:
+    """The sections after the keyed ones: an opened domain no key names (the Bloodmarks: every mod
+    keys on the item's own tags), then the corruptions and their upgrades."""
+    sections = []
+    for domain, title in OPENED_DOMAINS.items():
+        if domain not in by_domain and any(f["domain"] == domain for f in families):
+            sections.append(
+                _domain_section(
+                    domain, title, _named_classes(export, families, domain, plural)
+                )
+            )
+    for affix, title in (("corrupted", "Corrupted"), ("enchant", "Corrupted upgrade")):
+        if any(f["affix"] == affix for f in families):
+            sections.append(
+                {
+                    "id": affix,
+                    "title": title,
+                    "domain": "item",
+                    "affixes": [affix],
+                    "keys": [],
+                    "classes": None,
+                    "floored": False,
+                }
+            )
+    return sections
+
+
 def sections_from(export: Export, families: list, pools: list | None = None) -> list:
     carried = _base_tags(export)
     plural = plural_index(export.classes)
@@ -667,8 +754,11 @@ def sections_from(export: Export, families: list, pools: list | None = None) -> 
             )
         else:
             log.info("modpool: key %s has no carrier and no base tag; skipped", tag)
+            sections[0].setdefault("skipped", []).append(tag)
             continue
-        unveiled = all(
+        # Unveiled at the Well: any of the key's mods says so (1.0's dagger and trap mods of the
+        # lords lack the tag the older ones carry).
+        unveiled = any(
             "unveiled_mod"
             in (export.mods.get(tier["id"], {}).get("implicit_tags") or [])
             for _, tier in pairs
@@ -690,16 +780,9 @@ def sections_from(export: Export, families: list, pools: list | None = None) -> 
             continue
         if domain != "item":
             if domain not in by_domain:
-                by_domain[domain] = {
-                    "id": domain,
-                    "title": label(domain),
-                    "domain": domain,
-                    "affixes": ["prefix", "suffix"],
-                    "keys": [],
-                    "classes": None,
-                    "floored": False,
-                    "unkeyed": True,
-                }
+                by_domain[domain] = _domain_section(
+                    domain, OPENED_DOMAINS.get(domain) or label(domain)
+                )
                 sections.append(by_domain[domain])
             by_domain[domain]["keys"].append(tag)
             continue
@@ -715,19 +798,7 @@ def sections_from(export: Export, families: list, pools: list | None = None) -> 
                 "socketed": socketed,
             }
         )
-    for affix, title in (("corrupted", "Corrupted"), ("enchant", "Corrupted upgrade")):
-        if any(f["affix"] == affix for f in families):
-            sections.append(
-                {
-                    "id": affix,
-                    "title": title,
-                    "domain": "item",
-                    "affixes": [affix],
-                    "keys": [],
-                    "classes": None,
-                    "floored": False,
-                }
-            )
+    sections.extend(_closing_sections(export, families, by_domain, plural))
     return sections
 
 
@@ -771,6 +842,13 @@ def _section_tiers(
             for t in family["tiers"]
             if family["group"] in corrupted_groups and _rolled([t]) == {"default"}
         ]
+    elif section["id"] == "enchant":
+        # On gear, the upgrades weighted on its own classes: the ones on no class are the jewel's.
+        tiers = [
+            t
+            for t in family["tiers"]
+            if rolls_on(t["weights"], tags) and _rolled([t]) != {"default"}
+        ]
     elif section.get("socketed"):
         # A socketable's pool is all of it on any item the socketable fits, whatever the base
         # (owner 2026-10-12; poe2db lists it so): the export's per-base zeros are not applied.
@@ -798,6 +876,8 @@ def build_pool(pool: dict, families: list, sections: list) -> dict:
         Counter(),
     )  # tag → rows carrying it, over every table / the base table
     all_keys = {k for s in sections for k in s["keys"]}
+    # A key nothing opens (a unique's veiled mods) is never a tag: no table shows its tiers.
+    not_tags = all_keys | {k for s in sections for k in s.get("skipped", ())}
     corrupted_groups: set = (
         set()
     )  # the corruption families this pool shows (an upgrade upgrades one of them)
@@ -843,7 +923,7 @@ def build_pool(pool: dict, families: list, sections: list) -> dict:
                 continue
             if s["id"] == "corrupted":
                 corrupted_groups.add(f["group"])
-            row_tags = _row_tags(f, s, _rolled(tiers), all_keys)
+            row_tags = _row_tags(f, s, _rolled(tiers), not_tags)
             sec[f["affix"]].append(
                 {
                     "id": f["id"],
@@ -874,8 +954,8 @@ def build_pool(pool: dict, families: list, sections: list) -> dict:
     return {"sections": out, "tags": chips}
 
 
-def derive(export: Export) -> Derived:
-    families = families_from(export)
+def derive(export: Export, scopes: list | None = None) -> Derived:
+    families = families_from(export, scopes)
     pools = pools_from(export, families)
     return Derived(
         pools=pools, families=families, sections=sections_from(export, families, pools)
@@ -915,6 +995,50 @@ def _text(fragment: str) -> str:
         .replace(" ,", ",")
         .strip()
     )
+
+
+_MODSVIEW = "ModsView("
+_SCOPE = re.compile(r"(Small|Notable) Passive Skills in Radius also grant ")
+_GENERATION = {"1": "prefix", "2": "suffix"}
+
+
+def radius_scopes_from(page: str) -> list:
+    """Which passives each Time-Lost jewel modifier applies to, from the modifier data on poe2db's
+    page: [[affix, group, name, spawn tags, "Small" | "Notable"]]. The export prints these mods as
+    the plain jewel's and carries no such field. A page without the data gives nothing."""
+    at = page.find(_MODSVIEW)
+    if at < 0:
+        return []
+    try:
+        data, _ = json.JSONDecoder().raw_decode(page[at + len(_MODSVIEW) :])
+    except ValueError:
+        return []
+    out = []
+    for rows in data.values() if isinstance(data, dict) else ():
+        for r in rows if isinstance(rows, list) else ():
+            if not isinstance(r, dict):
+                continue
+            m = _SCOPE.match(_text(str(r.get("str") or "")))
+            affix = _GENERATION.get(str(r.get("ModGenerationTypeID")))
+            group = (r.get("ModFamilyList") or [None])[0]
+            row = [
+                affix,
+                group,
+                r.get("Name"),
+                list(r.get("spawn_no") or []),
+                m and m.group(1),
+            ]
+            if m and affix and group and row[2] and row not in out:
+                out.append(row)
+    return out
+
+
+def radius_unmatched(families: list, scopes: list) -> str | None:
+    """The error to report when the page gave wording and none of it landed on a modifier (the
+    page and the export disagree on a name or a tag): the pools would ship the plain wording."""
+    if not scopes or any(_SCOPE.match(f["text"]) for f in families):
+        return None
+    return f"radius wording: none of {len(scopes)} poe2db rows matched a modifier"
 
 
 def currencies_from(page: str) -> list:
@@ -1141,8 +1265,10 @@ def assemble(
     currencies: list | None = None,
     grants: list | None = None,
     source: dict | None = None,
+    radius: list | None = None,
 ) -> dict:
-    """Everything the tables hold: per pool its sections, chips and grants; the currencies; the watermark."""
+    """Everything the tables hold: per pool its sections, chips and grants; the currencies; the
+    watermark (with the radius wording the build used, for the next build to fall back on)."""
     grants = [g for g in grants or [] if g]
     plural = plural_index(export.classes) if export else {}
     grant_classes: dict[str, set[str]] = {}
@@ -1212,6 +1338,7 @@ def assemble(
             "source": source or {},
             "pools": len(pools),
             "families": len(derived.families),
+            "radius": radius or [],
         },
     }
 
@@ -1482,12 +1609,36 @@ async def refresh(force: bool = False) -> dict:
         "; ".join(filter(None, [pages_error, await refresh_tablet_uses(max_age)]))
         or None
     )
-    derived = derive(export)
+    # The radius wording; an unreadable page keeps the last build's.
+    try:
+        scopes = radius_scopes_from(await _page(RADIUS_PAGE, max_age))
+    except Exception as exc:
+        scopes = []
+        log.warning("radius wording: poe2db unreachable (%s)", exc)
+    if not scopes:
+        scopes = (await run_in_threadpool(db.kv_get, "mods_meta", {}) or {}).get(
+            "radius", []
+        )
+        pages_error = "; ".join(
+            filter(None, [pages_error, "radius wording: nothing parsed; kept the last"])
+        )
+    derived = derive(export, scopes)
+    pages_error = (
+        "; ".join(
+            filter(None, [pages_error, radius_unmatched(derived.families, scopes)])
+        )
+        or None
+    )
     import hashlib
 
     source = {f: hashlib.sha256(raw[f]).hexdigest()[:16] for f in REPOE_FILES}
     result = assemble(
-        derived, export=export, currencies=cur, grants=grants, source=source
+        derived,
+        export=export,
+        currencies=cur,
+        grants=grants,
+        source=source,
+        radius=scopes,
     )
     if not result["pools"] or not derived.families:
         err = f"RePoE derived 0 pools / {len(derived.families)} families; kept the last good tables"

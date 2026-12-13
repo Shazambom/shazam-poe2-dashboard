@@ -1303,3 +1303,281 @@ def test_assemble_caches_grant_classes_without_eager_recomputation(export, monke
     assert calls, "expected grant fallback resolution to invoke classes_of"
     assert set(calls).issubset(unique_grant_classes)
     assert all(count == 1 for count in calls.values()), dict(calls)
+
+
+# ------------------------------------------------------------------ PoE2 1.0: the lords' new mods, the radius wording
+def test_a_lord_whose_newer_mods_lack_the_unveiled_tag_stays_in_the_desecrated_section(
+    export,
+):
+    # 1.0 added lord-keyed mods (the dagger's, the trap's) without `unveiled_mod`; the lords then
+    # each became their own section and the Desecrated section vanished from every pool.
+    mods = dict(export.mods)
+    mid = next(
+        k
+        for k, m in mods.items()
+        if m.get("domain") == "desecrated"
+        and any(
+            w["tag"] == "amanamu_mod" and w["weight"] > 0
+            for w in m.get("spawn_weights") or []
+        )
+    )
+    mods[mid] = {
+        **mods[mid],
+        "implicit_tags": [t for t in mods[mid]["implicit_tags"] if t != "unveiled_mod"],
+    }
+    d = modpool.derive(
+        modpool.Export(
+            mods=mods,
+            bases=export.bases,
+            classes=export.classes,
+            augments=export.augments,
+        )
+    )
+    secs = {s["id"]: s for s in d.sections}
+    assert secs["desecrated"]["keys"] == ["amanamu_mod", "kurgal_mod", "ulaman_mod"]
+    assert "amanamu_mod" not in secs
+    assert secs["breach_desecration"]["keys"] == ["breach_desecration"]
+    pools = {p["id"]: p for p in d.pools}
+    lost = modpool.build_pool(pools["jewel_time_lost_ruby"], d.families, d.sections)
+    assert "desecrated" in [s["id"] for s in lost["sections"]]
+
+
+def _modsview(rows: dict) -> str:
+    return f"<script>new ModsView({json.dumps(rows)});</script>"
+
+
+def test_radius_scopes_read_which_passives_a_time_lost_mod_applies_to():
+    page = _modsview(
+        {
+            "baseitem": {"Code": "Time-Lost Diamond"},
+            "gen": {"1": "Prefix", "2": "Suffix"},
+            "normal": [
+                {
+                    "Name": "Armoured",
+                    "ModGenerationTypeID": "1",
+                    "ModFamilyList": ["IncreasedPhysicalDamageReductionRatingPercent"],
+                    "str": '<span class="KeywordPopups">Small Passive</span> Skills in Radius also grant '
+                    "<span class='mod-value'>(2—3)</span>% increased Armour",
+                    "spawn_no": ["str_radius_jewel", "default"],
+                },
+                {
+                    "Name": "of Potency",
+                    "ModGenerationTypeID": "2",
+                    "ModFamilyList": ["JewelRadiusSmallNodeEffect"],
+                    "str": "(16—24)% increased Effect of Small Passive Skills in Radius",
+                    "spawn_no": ["radius_jewel", "default"],
+                },
+            ],
+            "desecrated": [
+                {
+                    "Name": "of the Lightless",
+                    "ModGenerationTypeID": "2",
+                    "ModFamilyList": ["AbyssRadiusJewelMod"],
+                    "str": "Notable Passive Skills in Radius also grant Charms gain 0.1 charges per Second",
+                    "spawn_no": ["int_radius_jewel", "default"],
+                }
+            ],
+        }
+    )
+    assert modpool.radius_scopes_from(page) == [
+        [
+            "prefix",
+            "IncreasedPhysicalDamageReductionRatingPercent",
+            "Armoured",
+            ["str_radius_jewel", "default"],
+            "Small",
+        ],
+        [
+            "suffix",
+            "AbyssRadiusJewelMod",
+            "of the Lightless",
+            ["int_radius_jewel", "default"],
+            "Notable",
+        ],
+    ]
+    assert modpool.radius_scopes_from("<html>no table here</html>") == []
+
+
+def test_a_time_lost_mod_reads_as_the_passives_it_applies_to(export):
+    # The export prints a Time-Lost Ruby's armour mod as the plain jewel's "(2-3)% increased Armour";
+    # in game it is "Small Passive Skills in Radius also grant ..." (owner 2026-12-13, poe2db).
+    m = export.mods["JewelRadiusArmour"]
+    scopes = [
+        [
+            "prefix",
+            m["groups"][0],
+            m["name"],
+            [w["tag"] for w in m["spawn_weights"]],
+            "Small",
+        ]
+    ]
+    d = modpool.derive(export, scopes)
+    pools = {p["id"]: p for p in d.pools}
+    lost = modpool.build_pool(pools["jewel_time_lost_ruby"], d.families, d.sections)
+    rows = lost["sections"][0]["prefix"]
+    armour = [r for r in rows if r["text"].endswith("grant #% increased Armour")]
+    assert [r["text"] for r in armour] == [
+        "Small Passive Skills in Radius also grant #% increased Armour"
+    ]
+    assert "#% increased Armour" not in [r["text"] for r in rows]
+    assert armour[0]["tiers"][0]["text"].startswith(
+        "Small Passive Skills in Radius also grant ("
+    )
+    ruby = modpool.build_pool(pools["jewel_ruby"], d.families, d.sections)
+    assert "#% increased Armour" in [r["text"] for r in ruby["sections"][0]["prefix"]]
+    assert not any(
+        "in Radius also grant" in r["text"] for r in ruby["sections"][0]["prefix"]
+    )
+
+
+def test_gear_shows_no_corruption_upgrade_weighted_on_no_class(derived):
+    # The seven upgrades weighted on `default` alone are the jewel's (poe2db lists them on jewels
+    # only); they showed on every gear pool beside gear's own stronger ones (found 2026-12-13).
+    pools = {p["id"]: p for p in derived.pools}
+    for pid in ("ring", "bow", "body_armour_str"):
+        built = modpool.build_pool(pools[pid], derived.families, derived.sections)
+        up = next(s for s in built["sections"] if s["id"] == "enchant")["enchant"]
+        texts = [t["text"] for f in up for t in f["tiers"]]
+        assert texts, pid
+        assert "+(14–16) to Strength" not in texts, pid
+        assert "+(10–13)% to Chaos Resistance" not in texts, pid
+
+
+def _bloodmark(tag: str, people: str, text: str) -> dict:
+    return {
+        "domain": "conquerors",
+        "generation_type": "suffix",
+        "name": "of Blood",
+        "groups": [f"Bloodmark{tag.capitalize()}"],
+        "implicit_tags": [f"conquerors_{people}_mod"],
+        "required_level": 65,
+        "spawn_weights": [{"tag": tag, "weight": 1}, {"tag": "default", "weight": 0}],
+        "text": text,
+    }
+
+
+def test_the_bloodvials_modifiers_are_a_bloodmarks_section_on_the_items_they_name(
+    export,
+):
+    # 1.0: the Bloodvials add a Bloodmark, a suffix of the `conquerors` domain keyed on the item's
+    # own tags (poe2db "Bloodmarks", on 52 item types; the app had no section, found 2026-12-13).
+    mods = {
+        **export.mods,
+        "ConquerorsRingStorm1": _bloodmark(
+            "ring", "maraketh", "(10-12)% increased [SkillSpeed|Skill Speed] in a Storm"
+        ),
+        "ConquerorsBowPoison1": _bloodmark(
+            "bow", "karui", "Always [Poison] on [Hit] with [Attack|Attacks]"
+        ),
+        "ConquerorsBodyArmourHeartOfIce1": _bloodmark(
+            "body_armour", "ezomyte", "Grants Skill: Heart of Ice"
+        ),
+        # A body armour's mark keyed on the attribute tag, the other armour pieces zeroed out of
+        # it; a buckler carries the tag too and is not what the Bloodvial is used on.
+        "ConquerorsBodyArmourDexAppliesToEle1": {
+            **_bloodmark("dex_armour", "ezomyte", "Evasion also grants a blood test"),
+            "spawn_weights": [
+                {"tag": "helmet", "weight": 0},
+                {"tag": "gloves", "weight": 0},
+                {"tag": "boots", "weight": 0},
+                {"tag": "dex_armour", "weight": 1},
+                {"tag": "default", "weight": 0},
+            ],
+        },
+    }
+    d = modpool.derive(
+        modpool.Export(
+            mods=mods,
+            bases=export.bases,
+            classes=export.classes,
+            augments=export.augments,
+        )
+    )
+    sec = next(s for s in d.sections if s["id"] == "conquerors")
+    assert sec["title"] == "Bloodmarks" and not sec["floored"]
+    ids = [s["id"] for s in d.sections]
+    assert ids.index("conquerors") < ids.index("corrupted")
+    pools = {p["id"]: p for p in d.pools}
+
+    def marks(pid):
+        built = modpool.build_pool(pools[pid], d.families, d.sections)
+        sec = next((s for s in built["sections"] if s["id"] == "conquerors"), None)
+        return built, (sec["prefix"] + sec["suffix"] if sec else [])
+
+    ring, rows = marks("ring")
+    assert [(r["text"], r["tags"]) for r in rows] == [
+        ("#% increased Skill Speed in a Storm", ["conquerors_maraketh_mod"])
+    ]
+    assert rows[0]["tiers"] == [
+        {
+            "tier": 1,
+            "name": "of Blood",
+            "ilvl": 65,
+            "text": "(10–12)% increased Skill Speed in a Storm",
+        }
+    ]
+    assert {"id": "conquerors_maraketh_mod", "label": "Maraketh"} in ring["tags"]
+    des = next(s for s in ring["sections"] if s["id"] == "desecrated")
+    assert "#% increased Skill Speed in a Storm" not in [
+        r["text"] for r in des["prefix"] + des["suffix"]
+    ]
+    assert [r["text"] for r in marks("bow")[1]] == ["Always Poison on Hit with Attacks"]
+    assert marks("jewel_ruby")[1] == [] and marks("belt")[1] == []
+    assert sorted(r["text"] for r in marks("body_armour_dex")[1]) == [
+        "Evasion also grants a blood test",
+        "Grants Skill: Heart of Ice",
+    ]
+    assert marks("buckler_dex")[1] == [] and marks("helmet_dex")[1] == []
+    assert sec["classes"] == ["Body Armours", "Bows", "Rings"]
+
+
+def test_strip_markup_prints_the_exports_html_entities():
+    # The belt's Bloodmark arrives as "Legacy of &lt;Utility Flask&gt;".
+    assert (
+        modpool.strip_markup("Legacy of &lt;Utility Flask&gt;")
+        == "Legacy of <Utility Flask>"
+    )
+
+
+def test_a_tag_that_is_only_a_pool_name_still_has_a_label():
+    assert modpool.label("conquerors_karui_mod") == "Karui"
+    assert modpool.label("conquerors_mod") == "Conquerors"
+    assert modpool.label("desecrated") == "Desecrated"
+
+
+def test_radius_wording_that_matches_no_modifier_is_reported(export):
+    m = export.mods["JewelRadiusArmour"]
+    good = [
+        [
+            "prefix",
+            m["groups"][0],
+            m["name"],
+            [w["tag"] for w in m["spawn_weights"]],
+            "Small",
+        ]
+    ]
+    assert modpool.radius_unmatched(modpool.families_from(export, good), good) is None
+    stale = [["prefix", "NoSuchGroup", "Nobody", ["nothing", "default"], "Small"]]
+    err = modpool.radius_unmatched(modpool.families_from(export, stale), stale)
+    assert err and "radius wording" in err
+    assert modpool.radius_unmatched(modpool.families_from(export), []) is None
+
+
+def test_no_chip_or_row_names_a_key_nothing_opens_or_a_bookkeeping_tag(derived):
+    # A unique's veiled mods key on tags no base or currency carries (watcher_abyss_suffix); a
+    # regular desecration of the same family then showed "Watcher Abyss Suffix" on its row, and
+    # one jewel corruption "Blue Herring" (QA 2026-12-13).
+    hidden = {"watcher_abyss_suffix", "kulemak_abyss_special_prefix", "blue_herring"}
+    for p in derived.pools:
+        built = modpool.build_pool(p, derived.families, derived.sections)
+        assert not hidden & {t["id"] for t in built["tags"]}, p["id"]
+        for s in built["sections"]:
+            for a in modpool.AFFIXES:
+                for r in s.get(a, []):
+                    assert not hidden & set(r["tags"]), (p["id"], r["text"])
+    body = modpool.build_pool(
+        next(p for p in derived.pools if p["id"] == "body_armour_str"),
+        derived.families,
+        derived.sections,
+    )
+    assert {"amanamu_mod", "kurgal_mod", "ulaman_mod"} & {t["id"] for t in body["tags"]}
