@@ -1059,11 +1059,11 @@ var ItemCategory = /* @__PURE__ */ ((ItemCategory3) => {
   ItemCategory3["Talisman"] = "Talisman";
   ItemCategory3["Augment"] = "Augment";
   ItemCategory3["Wombgift"] = "BrequelFruit";
-  ItemCategory3["Trap"] = "Trap";
+  ItemCategory3["Trap"] = "TrapTool";
   ItemCategory3["TowerShield"] = "Tower Shield";
   ItemCategory3["Targe"] = "Targe";
   ItemCategory3["CrestShield"] = "Crest Shield";
-  ItemCategory3["Coin"] = "Coin";
+  ItemCategory3["AssassinCoin"] = "AssassinCoin";
   return ItemCategory3;
 })(ItemCategory || {});
 var WEAPON_ONE_HANDED_MELEE = /* @__PURE__ */ new Set([
@@ -1079,8 +1079,6 @@ var WEAPON_ONE_HANDED_MELEE = /* @__PURE__ */ new Set([
 var WEAPON_ONE_HANDED = /* @__PURE__ */ new Set([
   "Sceptre" /* Sceptre */,
   "Wand" /* Wand */,
-  "Trap" /* Trap */,
-  // check this
   ...WEAPON_ONE_HANDED_MELEE
 ]);
 var WEAPON_TWO_HANDED_MELEE = /* @__PURE__ */ new Set([
@@ -1093,6 +1091,7 @@ var WEAPON_TWO_HANDED_MELEE = /* @__PURE__ */ new Set([
 var MARTIAL_WEAPON = /* @__PURE__ */ new Set([
   "Bow" /* Bow */,
   "Crossbow" /* Crossbow */,
+  "TrapTool" /* Trap */,
   ...WEAPON_ONE_HANDED_MELEE,
   ...WEAPON_TWO_HANDED_MELEE
 ]);
@@ -1123,7 +1122,8 @@ var GRANTS_SKILL = /* @__PURE__ */ new Set([
   ...GRANTS_REAL_SKILL,
   "Spear" /* Spear */,
   "Shield" /* Shield */,
-  "Buckler" /* Buckler */
+  "Buckler" /* Buckler */,
+  "TrapTool" /* Trap */
 ]);
 var GEM = /* @__PURE__ */ new Set([
   "Gem" /* Gem */,
@@ -4243,6 +4243,7 @@ function getMaxSockets(item) {
     case "Warstaff" /* Warstaff */:
     case "Staff" /* Staff */:
     case "Talisman" /* Talisman */:
+    case "TrapTool" /* Trap */:
       return 2;
     case "Helmet" /* Helmet */:
     case "Shield" /* Shield */:
@@ -4259,7 +4260,6 @@ function getMaxSockets(item) {
     case "Wand" /* Wand */:
     case "Buckler" /* Buckler */:
     case "Sceptre" /* Sceptre */:
-    case "Trap" /* Trap */:
     case "Tower Shield" /* TowerShield */:
     case "Targe" /* Targe */:
     case "Crest Shield" /* CrestShield */:
@@ -4766,12 +4766,11 @@ var CATEGORY_TO_TRADE_ID = /* @__PURE__ */ new Map([
   ["Rune Dagger" /* RuneDagger */, "weapon.runedagger"],
   ["Sceptre" /* Sceptre */, "weapon.sceptre"],
   ["Shield" /* Shield */, "armour.shield"],
-  // FIXME: Check later, seems same rn
   ["Tower Shield" /* TowerShield */, "armour.shield"],
   ["Targe" /* Targe */, "armour.shield"],
   ["Crest Shield" /* CrestShield */, "armour.shield"],
   ["Staff" /* Staff */, "weapon.staff"],
-  ["Trap" /* Trap */, "weapon.trap"],
+  ["TrapTool" /* Trap */, "weapon.trap"],
   ["Two Hand Axe" /* TwoHandedAxe */, "weapon.twoaxe"],
   ["Two Hand Mace" /* TwoHandedMace */, "weapon.twomace"],
   ["Two Hand Sword" /* TwoHandedSword */, "weapon.twosword"],
@@ -5555,7 +5554,8 @@ function maxUsefulItemLevel(category) {
     ["Relic" /* Relic */]: 80,
     ["TowerAugment" /* Tablet */]: 1,
     ["Jewel" /* Jewel */]: 1,
-    ["Map" /* Map */]: 1
+    ["Map" /* Map */]: 1,
+    ["AssassinCoin" /* AssassinCoin */]: 1
   };
   const maxUsefulItemLevel2 = category ? itemLevelCaps[category] ?? 82 : 82;
   return maxUsefulItemLevel2;
@@ -6715,7 +6715,7 @@ function isPdpsImportant(item) {
     case "Crossbow" /* Crossbow */:
     case "Spear" /* Spear */:
     case "Flail" /* Flail */:
-    case "Trap" /* Trap */:
+    case "TrapTool" /* Trap */:
       return true;
     default:
       return false;
@@ -8271,7 +8271,7 @@ function createPresets(item, opts) {
       }))
     };
   }
-  if (item.isUnidentified || item.rarity === "Normal" /* Normal */ || !item.info.craftable && item.rarity !== "Unique" /* Unique */ || (item.category === "Flask" /* Flask */ || item.category === "Relic" /* Relic */ || item.category === "Sanctum Relic" /* SanctumRelic */ || item.category === "Tincture" /* Tincture */ || item.category === "Memory Line" /* MemoryLine */ || item.category === "Invitation" /* Invitation */ || item.category === "Heist Contract" /* HeistContract */ || item.category === "Heist Blueprint" /* HeistBlueprint */ || item.category === "Sentinel" /* Sentinel */ || item.category === "TowerAugment" /* Tablet */ || item.category === "BrequelFruit" /* Wombgift */) && item.rarity !== "Unique" /* Unique */ || item.category === "Currency" /* Currency */ && item.trials?.numberOfTrials) {
+  if (item.isUnidentified || item.rarity === "Normal" /* Normal */ || !item.info.craftable && item.rarity !== "Unique" /* Unique */ || (item.category === "Flask" /* Flask */ || item.category === "Relic" /* Relic */ || item.category === "Sanctum Relic" /* SanctumRelic */ || item.category === "Tincture" /* Tincture */ || item.category === "Memory Line" /* MemoryLine */ || item.category === "Invitation" /* Invitation */ || item.category === "Heist Contract" /* HeistContract */ || item.category === "Heist Blueprint" /* HeistBlueprint */ || item.category === "Sentinel" /* Sentinel */ || item.category === "TowerAugment" /* Tablet */ || item.category === "BrequelFruit" /* Wombgift */ || item.category === "AssassinCoin" /* AssassinCoin */) && item.rarity !== "Unique" /* Unique */ || item.category === "Currency" /* Currency */ && item.trials?.numberOfTrials) {
     return {
       active: "filters.preset_exact",
       presets: [
