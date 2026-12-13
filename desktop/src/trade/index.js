@@ -19,6 +19,8 @@ function registerTrade(getWin, getBackendUrl) {
     try { getWin()?.webContents.send(channel, payload) } catch (e) { ignored('trade:send', e) }
   })
 
+  engine.setLog((line) => { try { require('../telemetry.js').installLog('live', line) } catch (e) { ignored('trade:log', e) } })
+
   ipcMain.handle('trade:start-search', (_e, { itemId, league, slug, type }) =>
     engine.startSearch(itemId, league, slug, type))
   ipcMain.handle('trade:stop-search', (_e, { itemId }) => { engine.stopSearch(itemId); return { ok: true } })

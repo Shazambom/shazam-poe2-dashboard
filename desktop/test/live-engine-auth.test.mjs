@@ -53,3 +53,29 @@ test('a live search rejected with 401 reports auth only, leaves the live count a
   assert.notEqual(opened.at(-1), ws)
   engine.stopAll()
 })
+
+// Owner, 2026-12-12: "live search is disconnecting for some reason". The engine reported nothing, so the
+// cause could not be read from a beta client. Each connection event is one telemetry line.
+test('every connection event is logged: start, the handshake rejection with what the server said, open and close', async () => {
+  const lines = []
+  engine.setLog(line => lines.push(line))
+  engine.setSink(() => {})
+  await engine.startSearch('a', 'Standard', 'abc')
+  const rejected = opened.at(-1)
+  const res = new EventEmitter()
+  Object.assign(res, { statusCode: 401, headers: { server: 'cloudflare', 'cf-mitigated': 'challenge', 'content-type': 'application/json' } })
+  rejected.emit('unexpected-response', {}, res)
+  res.emit('data', Buffer.from('{"error":{"code":8,"message":"Unauthorized"}}'))
+  res.emit('end')
+  await engine.startSearch('b', 'Standard', 'abc')
+  const ws = opened.at(-1)
+  ws.emit('open')
+  ws.emit('close', 1006)
+  engine.stopAll()
+  engine.setLog(() => {})
+  assert.match(lines[0], /^start live=1$/)
+  assert.ok(lines.includes('http 401 server=cloudflare cf=challenge type=application/json body={"error":{"code":8,"message":"Unauthorized"}}'), lines.join(' | '))
+  assert.ok(lines.includes('open live=1'), lines.join(' | '))
+  assert.ok(lines.some(l => /^close code=1006 up=\d+s attempt=1$/.test(l)), lines.join(' | '))
+  assert.ok(!lines.some(l => l.includes('abc') || l.includes('POESESSID')), 'no search id or cookie in a line')
+})

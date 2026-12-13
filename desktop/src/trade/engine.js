@@ -23,6 +23,12 @@ let _sink = () => {}            // set by index.js: (channel, payload) => webCon
 const DBG = false
 const dlog = (...a) => { if (DBG) console.log(...a) }
 
+// One line per connection event, for beta telemetry (index.js wires it). Never a search id or a cookie.
+/** @type {(line: string) => void} */
+let _log = () => {}
+function setLog(fn) { _log = fn }
+const say = (line) => { try { _log(line) } catch (e) { ignored('live-search:log', e) } }
+
 function setSink(fn) { _sink = fn }
 function activeCount() { return sockets.size }
 
@@ -37,8 +43,9 @@ async function startSearch(itemId, league, slug, type = 'search') {
     return { ok: false, reason: 'budget' }
   }
   dlog(`[trade] startSearch item=${itemId} league="${league}" type=${type} slug=${String(slug).slice(0, 12)}…`)
-  const rec = { ws: null, slug, league, type, searchId: slug, attempts: 0, stopped: false }
+  const rec = { ws: null, slug, league, type, searchId: slug, attempts: 0, stopped: false, openedAt: 0 }
   sockets.set(itemId, rec)
+  say(`start live=${sockets.size}`)
   await _connect(itemId)
   emitState()
   return { ok: true }
@@ -68,6 +75,8 @@ async function _connect(itemId) {
 
   ws.on('open', () => {
     rec.attempts = 0
+    rec.openedAt = Date.now()
+    say(`open live=${sockets.size}`)
     dlog(`[trade] WS OPEN item=${itemId} (live, ${sockets.size}/${MAX_SOCKETS})`)
     _sink('trade:search-state', { itemId, state: 'live' })
     emitState()
@@ -89,20 +98,47 @@ async function _connect(itemId) {
       _sink('trade:search-state', { itemId, state: 'auth', message: 'Reconnect your PoE session' })
       emitState()
     } else _sink('trade:search-state', { itemId, state: 'error', message: `HTTP ${code}` })
-    try { ws.terminate() } catch (e) { ignored('live-search:terminate', e) }
+    logRejection(res, () => { try { ws.terminate() } catch (e) { ignored('live-search:terminate', e) } })
   })
   ws.on('close', (code) => {
     rec.ws = null
     if (rec.stopped) return
+    say(`close code=${code} up=${rec.openedAt ? Math.round((Date.now() - rec.openedAt) / 1000) : 0}s attempt=${rec.attempts + 1}`)
+    rec.openedAt = 0
     dlog(`[trade] WS close item=${itemId} code=${code}`)
     if (code === 1013) { _sink('trade:search-state', { itemId, state: 'error', message: 'Too many live searches' }); _scheduleReconnect(itemId, '1013', 30000); return }
     _scheduleReconnect(itemId, `closed ${code}`)
   })
   ws.on('error', (e) => {
     console.log(`[trade] WS error item=${itemId}: ${String(e.message || e)}`)
+    say(`error ${String(e.message || e).slice(0, 120)}`)
     if (rec.stopped) return   // after an auth rejection or a stop: that state stands
     _sink('trade:search-state', { itemId, state: 'error', message: String(e.message || e) })
   })
+}
+
+// What the server answered instead of upgrading the socket: status, who answered, and the start of its body.
+// `then` runs once the body is read (or after REJECTION_READ_MS), so closing the socket cannot cut it short.
+const REJECTION_READ_MS = 1500
+function logRejection(res, then) {
+  const h = res.headers || {}
+  const head = `http ${res.statusCode} server=${h.server || '-'} cf=${h['cf-mitigated'] || '-'} type=${h['content-type'] || '-'}`
+  let body = ''
+  let done = false
+  let timer = null
+  const finish = () => {
+    if (done) return
+    done = true
+    clearTimeout(timer)
+    say(`${head} body=${body.slice(0, 200).replace(/\s+/g, ' ')}`)
+    then()
+  }
+  if (typeof res.on !== 'function') { finish(); return }
+  timer = setTimeout(finish, REJECTION_READ_MS)
+  res.on('data', (chunk) => { if (body.length < 200) body += chunk.toString() })
+  res.on('end', finish)
+  res.on('close', finish)
+  res.on('error', finish)
 }
 
 function _scheduleReconnect(itemId, why, minDelay = 0) {
@@ -194,4 +230,4 @@ async function teleport(token) {
   return { success: Boolean(data.success), status: resp.status }
 }
 
-module.exports = { setSink, startSearch, stopSearch, stopAll, teleport, activeCount, emitState }
+module.exports = { setSink, setLog, startSearch, stopSearch, stopAll, teleport, activeCount, emitState }
