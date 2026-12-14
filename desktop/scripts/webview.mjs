@@ -1,6 +1,6 @@
 // Drive the app's embedded trade window like a user, over the debug port (for QA and drive checks).
 // Launch the app with --remote-debugging-port=9222, then from desktop/:
-//   node scripts/webview.mjs nav "https://www.pathofexile.com/trade2/search/poe2/<league>?q=…"   (= pasting a trade link)
+//   node scripts/webview.mjs nav "https://pathofexile2.com/trade/search/poe2/<league>?q=…"   (= pasting a trade link)
 //   node scripts/webview.mjs click <x> <y>        a left click at page coordinates
 //   node scripts/webview.mjs type "<text>"        type into the focused field
 //   node scripts/webview.mjs key <Enter|Tab|Escape|Backspace>
@@ -8,7 +8,7 @@
 //   node scripts/webview.mjs shot <out.png>       screenshot the trade window
 //   node scripts/webview.mjs url                  the trade window's address
 // nav/click/type/key take --row <data-id of YOUR throwaway row>: refused unless it is the active row (or none is).
-// Guarded: only the trade <webview> target; only pathofexile.com trade2 links; only Input.* events,
+// Guarded: only the trade <webview> target; only pathofexile2.com trade links; only Input.* events,
 // Page.navigate and Page.captureScreenshot. Never Runtime.* (scripts in the page) and never Page.reload, which on a
 // webview reloads the whole app. Every search this causes counts against the site's limits: pace it like a person.
 import WebSocket from 'ws'
@@ -30,7 +30,7 @@ const ALLOWED = new Set(['Page.navigate', 'Page.captureScreenshot', 'Input.dispa
 
 async function main() {
   const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json()
-  const t = targets.find(x => x.type === 'webview' && /^https:\/\/www\.pathofexile\.com\//.test(x.url))
+  const t = targets.find(x => x.type === 'webview' && /^https:\/\/(www\.pathofexile|pathofexile2)\.com\//.test(x.url))
   if (!t) fail('no trade window — open Trading → Workspace first')
   if (cmd === 'url') { console.log(t.url); return }
   // Never let a probe's search land in the owner's row (the Workspace saves searches into the active row).
@@ -54,7 +54,7 @@ async function drive(ws) {
     return new Promise(res => { const m = ++id; const h = raw => { const j = JSON.parse(raw); if (j.id === m) { ws.off('message', h); res(j) } }; ws.on('message', h); ws.send(JSON.stringify({ id: m, method, params })) })
   }
   if (cmd === 'nav') {
-    if (!/^https:\/\/www\.pathofexile\.com\/trade2\//.test(String(a))) fail('only https://www.pathofexile.com/trade2/… links')
+    if (!/^https:\/\/pathofexile2\.com\/trade\//.test(String(a))) fail('only https://pathofexile2.com/trade/… links')
     const r = await send('Page.navigate', { url: a })
     console.log(r.error ? `error ${r.error.message}` : 'navigated')
   } else if (cmd === 'click') {

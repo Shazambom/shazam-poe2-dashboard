@@ -36,10 +36,8 @@ let bkBuf = ''   // rolling tail of backend stdout/stderr (crash telemetry posts
 { const orig = console.log; console.log = (...a) => { mainRing.push(a.map(x => (typeof x === 'string' ? x : String(x))).join(' ')); orig(...a) } }
 const feedbackSources = () => ({ main: mainRing.lines(), backend: bkBuf, updater: updRing.lines() })
 
-const POE = 'https://www.pathofexile.com'
-// One trust-boundary check for "is this a pathofexile.com URL", shared by the
-// open-trade handler and the webview navigation guards so they can't diverge.
-const isPoeUrl = (url) => /^https:\/\/([a-z0-9-]+\.)*pathofexile\.com\//i.test(String(url))
+// GGG's two sites (trade/urls.js): the account on pathofexile.com, PoE2 trade on pathofexile2.com.
+const { POE_ORIGIN: POE, TRADE_ORIGIN, isPoeUrl } = require('./trade/urls.js')
 // Keep the whole login redirect chain in-app: pathofexile.com AND the Steam OpenID
 // hosts it bounces through (steamcommunity.com / steampowered.com). Modeled on how
 // ExiledExchange2 lets the Steam redirect complete in-window on the shared session.
@@ -339,12 +337,23 @@ function connectPoeFlow() {
   })
 }
 
+// The PoE sign-in changed: forget whose shop this is, and hand the session over to the trade site again.
+function sessionChanged() {
+  try { require('./trade').resetMerchantAccount() } catch (e) { ignored('trade:reset-merchant-account', e) }
+  try { require('./trade/proxy.js').resetTradeSession() } catch (e) { ignored('trade:reset-session', e) }
+}
+
+// The user just connected: hand the session to the trade site now, where they can see it if it needs them.
+// Not awaited: Connect answers as soon as the sign-in is known, and the requests that follow wait on this handoff.
+function connected() {
+  sessionChanged()
+  try { require('./trade/proxy.js').ensureTradeSession({ interactive: true }).catch((e) => ignored('trade:handoff', e)) } catch (e) { ignored('trade:handoff', e) }
+  reloadTradeWebviews()
+}
+
 async function connectPoeSession() {   // menu entry point: adds dialogs
   const r = await connectPoeFlow()
-  if (r.ok) {
-    try { require('./trade').resetMerchantAccount() } catch (e) { ignored('trade:reset-merchant-account', e) }
-    reloadTradeWebviews()
-  }
+  if (r.ok) connected()
   dialog.showMessageBox(win, { message: r.ok ? `✓ ${r.message}` : `Failed: ${r.message}` })
   if (r.ok) win?.webContents.reload()
 }
@@ -371,10 +380,7 @@ ipcMain.handle('open-login', () => shell.openExternal(`${POE}/login`))
 
 ipcMain.handle('poe-connect', async () => {
   const r = await connectPoeFlow()
-  if (r.ok) {
-    try { require('./trade').resetMerchantAccount() } catch (e) { ignored('trade:reset-merchant-account', e) }
-    reloadTradeWebviews()   // native login lands in defaultSession; refresh an open Trade tab
-  }
+  if (r.ok) connected()   // native login lands in defaultSession; refresh an open Trade tab
   return r
 })
 
@@ -397,8 +403,7 @@ ipcMain.handle('poe-set-cookie', async (_e, cookie) => {
       domain: '.pathofexile.com', path: '/', secure: true, httpOnly: true,
       sameSite: 'lax', expirationDate: Math.floor(Date.now() / 1000) + 30 * 24 * 3600,
     })
-    try { require('./trade').resetMerchantAccount() } catch (e) { ignored('trade:reset-merchant-account', e) }
-    reloadTradeWebviews()
+    connected()
     return { ok: true }
   } catch (e) { return { ok: false, message: String(e.message || e) } }
 })
@@ -569,7 +574,8 @@ function buildMenu() {
     { label: 'Connect PoE trade session…', click: connectPoeSession },
     { label: 'Log out of pathofexile.com', click: async () => {
         await session.defaultSession.clearStorageData({ origin: POE })
-        try { require('./trade').resetMerchantAccount() } catch (e) { ignored('trade:reset-merchant-account', e) }
+        await session.defaultSession.clearStorageData({ origin: TRADE_ORIGIN })
+        sessionChanged()
         dialog.showMessageBox(win, { message: 'Cleared the pathofexile.com login.' })
       } },
     { type: 'separator' },
@@ -720,7 +726,7 @@ app.whenReady().then(async () => {
     autoHideMenuBar: true,   // hide the Dashboard/Edit/View/Window bar by default (Win/Linux); tap Alt to reveal
     webPreferences: {
       contextIsolation: true, sandbox: true, preload: path.join(__dirname, 'preload.js'),
-      webviewTag: true,   // the Trade tab embeds pathofexile.com/trade2 in a <webview>
+      webviewTag: true,   // the Trade tab embeds the PoE2 trade site in a <webview>
       zoomFactor: 1,      // never inherit a persisted per-origin zoom (see menu.js)
     },
   })

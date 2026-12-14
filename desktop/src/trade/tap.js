@@ -11,7 +11,8 @@ const { projectRows } = require('./listings.js')
 
 const CHANNEL = 'trade:tap'
 const ALLOWED = new Set(['Network.enable', 'Network.getResponseBody'])
-const HOST = 'https://www.pathofexile.com/api/trade2/'
+const { TRADE_ORIGIN, TRADE_API } = require('./urls.js')
+const HOST = `${TRADE_ORIGIN}${TRADE_API}/`
 const SEARCH = /^search\/poe2\/([^/?#]+)$/
 const FETCH = /^fetch\/[^?]+\?(.*)$/
 

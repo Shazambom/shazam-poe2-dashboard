@@ -15,7 +15,13 @@ class RateLimitError extends Error {
 }
 
 let _backendUrl = () => 'http://127.0.0.1:8210'
-function configure({ backendUrl }) { if (backendUrl) _backendUrl = backendUrl }
+/** @type {(() => Promise<string>) | null} what the trade site says about this session, asked before a slot is reserved */
+let _ready = null
+/** @param {{ backendUrl?: () => string, ready?: () => Promise<string> }} opts */
+function configure({ backendUrl, ready }) {
+  if (backendUrl) _backendUrl = backendUrl
+  if (ready) _ready = ready
+}
 
 // opts.spare (0–1): a low-priority request — only with that share of every window free (gateway.Policy.headroom).
 async function acquire(policy, opts = {}) {
@@ -63,7 +69,7 @@ function hint(policy) {
 /**
  * @typedef {{ status: number, headers?: Record<string, any>, body?: string }} TradeResponse
  * @typedef {{ acquire: (policy: string, opts?: { spare?: number }) => Promise<unknown>, observe: (policy: string, status: number, headers?: Record<string, any>) => void }} Budget
- * @typedef {{ request: (req: any) => Promise<TradeResponse>, budget: Budget }} BudgetDeps
+ * @typedef {{ request: (req: any) => Promise<TradeResponse>, budget: Budget, ready?: () => Promise<string> }} BudgetDeps
  * @typedef {{ ok: boolean, error?: string, status?: number, retryAfter?: number, data?: any, date?: string }} Budgeted
  */
 /**
@@ -73,11 +79,18 @@ function hint(policy) {
  * @param {{ spare?: number }} [opts]
  * @returns {Promise<Budgeted>}
  */
-async function budgeted({ request, budget }, policy, req, opts) {
+async function budgeted({ request, budget, ready = _ready }, policy, req, opts) {
+  // No session on the trade site (handoff.js): nothing would be sent, so nothing is reserved either.
+  if (ready && await ready() === 'auth') return { ok: false, error: 'auth', status: 401 }
   try { await (opts ? budget.acquire(policy, opts) : budget.acquire(policy)) } catch (e) { return { ok: false, error: 'rate', retryAfter: e.retryAfter } }
   let resp
   try { resp = await request(req) } catch (e) { return { ok: false, error: String(e && e.message || e) } }
   budget.observe(policy, resp.status, resp.headers)
+  return answered(resp)
+}
+
+/** What the site answered, as every caller reads it. @param {TradeResponse} resp @returns {Budgeted} */
+function answered(resp) {
   if (resp.status === 429) return { ok: false, error: 'rate', status: 429, retryAfter: Number(resp.headers?.['retry-after'] || 60) }
   if (resp.status === 401 || resp.status === 403) return { ok: false, error: 'auth', status: resp.status }
   if (resp.status !== 200) return { ok: false, error: `HTTP ${resp.status}`, status: resp.status }

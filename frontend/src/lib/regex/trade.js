@@ -1,4 +1,4 @@
-// The same selection as a pathofexile.com/trade2 query object. A row's `trade` lists every stat
+// The same selection as a PoE2 trade-site query object. A row's `trade` lists every stat
 // id GGG carries for that text (some texts appear under two ids); a mod with none is left out.
 import { normalizePrice } from './number.js'
 

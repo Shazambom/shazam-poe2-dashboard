@@ -23,6 +23,7 @@ export const useStatus = create((set, get) => ({
   status: null,      // /api/status (league, digest/orderbook feed states, session, oauth, …)
   capital: null,     // /api/capital
   settings: null,    // /api/settings (the saved user settings)
+  rateLimits: null,  // /api/ratelimits (the trade site's budgets); null until asked, and after a failed read
 
   capitalSaving: false,   // a holdings write is in flight (the Stash re-reads holdings only after it lands)
   capitalWrites: 0,       // bumped by every holdings write: a poll that started before one never overwrites it
@@ -35,6 +36,10 @@ export const useStatus = create((set, get) => ({
       const [s, c] = await Promise.all([api.status(), api.capital()])
       set(get().capitalWrites === writes ? { status: s, capital: c, capitalStale: false } : { status: s })
     } catch (e) { console.error(e) }
+  },
+  // Asked by the Live page while a live search runs (its limit banner); a failed read is "unknown".
+  loadRateLimits: async () => {
+    try { set({ rateLimits: await api.rateLimits() }) } catch { set({ rateLimits: null }) }
   },
   loadSettings: async () => {
     const s = applySettings(await api.settings())

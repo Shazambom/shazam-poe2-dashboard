@@ -88,7 +88,7 @@ function harness({ searchIds = [ID(1), ID(2)], total = null, searchStatus = 200,
           body: JSON.stringify({ id: 'SEARCH_SHOP_1', result: searchIds, total: total ?? searchIds.length }),
         }
       }
-      const m = req.path.match(/\/api\/trade2\/fetch\/([^?]+)/)
+      const m = req.path.match(/\/api\/trade\/fetch\/([^?]+)/)
       const ids = m ? m[1].split(',') : []
       return {
         status: fetchStatus,
@@ -546,7 +546,7 @@ test('makeMerchantPricer delegates to makeRechecker and samples deeper ranks pas
       if (req.method === 'POST') {
         return { status: 200, headers: {}, body: JSON.stringify({ id: 'DEEP_S', result: allIds, total: 25 }) }
       }
-      const ids = req.path.match(/\/api\/trade2\/fetch\/([^?]+)/)[1].split(',')
+      const ids = req.path.match(/\/api\/trade\/fetch\/([^?]+)/)[1].split(',')
       fetchBatches.push(ids)
       const result = ids.map(id => ({
         id,
@@ -574,8 +574,15 @@ test('IPC handlers merchant:fetch, merchant:price-check, and scoped merchant:can
   const pre = readFileSync(new URL('../src/preload.js', import.meta.url), 'utf8')
   assert.match(pre, /merchant:\s*\{[\s\S]*merchant:fetch[\s\S]*merchant:price-check[\s\S]*cancel:\s*\(opts\)\s*=>\s*ipcRenderer\.invoke\('merchant:cancel',\s*opts\)/)
   const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8')
-  assert.match(main, /async function connectPoeSession\([\s\S]*?resetMerchantAccount\(\)[\s\S]*?win\?\.webContents\.reload\(\)/)
-  assert.match(main, /ipcMain\.handle\('poe-connect'[\s\S]*?resetMerchantAccount\(\)/)
-  assert.match(main, /ipcMain\.handle\('poe-set-cookie'[\s\S]*?resetMerchantAccount\(\)/)
-  assert.match(main, /Log out of pathofexile\.com[\s\S]*?resetMerchantAccount\(\)/)
+  // Every session-change path goes through sessionChanged(): the cached account is forgotten and the trade
+  // site (pathofexile2.com, its own cookies) is handed the session again.
+  assert.match(main, /function sessionChanged\(\) \{[\s\S]*?resetMerchantAccount\(\)[\s\S]*?resetTradeSession\(\)[\s\S]*?\n\}/)
+  // The handoff is started for the user (it may show its page) and NOT awaited: Connect answers as soon as the
+  // sign-in is known, and the requests that follow wait on that same handoff.
+  assert.match(main, /function connected\(\) \{\n\s*sessionChanged\(\)\n[^\n]*ensureTradeSession\(\{ interactive: true \}\)[^\n]*\n\s*reloadTradeWebviews\(\)\n\}/)
+  assert.doesNotMatch(main, /await[^\n]*ensureTradeSession/)
+  assert.match(main, /async function connectPoeSession\([\s\S]*?connected\(\)[\s\S]*?win\?\.webContents\.reload\(\)/)
+  assert.match(main, /ipcMain\.handle\('poe-connect'[^\n]*\n(?:(?!ipcMain\.handle)[\s\S])*?connected\(\)/)
+  assert.match(main, /ipcMain\.handle\('poe-set-cookie'[^\n]*\n(?:(?!ipcMain\.handle)[\s\S])*?connected\(\)/)
+  assert.match(main, /Log out of pathofexile\.com[^\n]*\n(?:(?!\{ type: 'separator' \})[\s\S])*?origin: TRADE_ORIGIN(?:(?!\{ type: 'separator' \})[\s\S])*?sessionChanged\(\)/)
 })

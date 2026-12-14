@@ -8,9 +8,9 @@ const { looksLikeItem } = require('./integrations/exiled-exchange/clipboard-watc
 
 const MAX_CLIP = 8000
 
-// A pathofexile.com link copied out of a wrapped chat or terminal carries line breaks and spaces; a
+// A link to either of GGG's sites copied out of a wrapped chat or terminal carries line breaks and spaces; a
 // URL never holds raw whitespace, so a clipboard that STARTS with one is read with them removed.
-const POE_LINK = /^https?:\/\/(www\.)?pathofexile\.com\//i
+const POE_LINK = /^https?:\/\/(www\.)?pathofexile2?\.com\//i
 
 function classify(raw) {
   let text = String(raw || '').slice(0, MAX_CLIP).trim()

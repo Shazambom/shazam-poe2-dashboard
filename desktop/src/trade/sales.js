@@ -5,6 +5,7 @@
 'use strict'
 const { backendFetch } = require('../local-backend.js')
 const { budgeted } = require('./budget.js')
+const { TRADE_BASE, TRADE_API } = require('./urls.js')
 
 const POLICY = 'trade-history'
 
@@ -39,7 +40,7 @@ function makeSalesFetcher({ request, budget, backendUrl, log = () => {} }) {
   return async function fetchSales(league) {
     const lg = String(league || '').trim()
     if (!lg) return { ok: false, error: 'no league' }
-    const res = await budgeted({ request, budget }, POLICY, { path: `/api/trade2/history/poe2/${encodeURIComponent(lg)}`, referer: `https://www.pathofexile.com/trade2/history` })
+    const res = await budgeted({ request, budget }, POLICY, { path: `${TRADE_API}/history/poe2/${encodeURIComponent(lg)}`, referer: `${TRADE_BASE}/history` })
     if (!res.ok && res.status == null) return unanswered(res, log)   // refused by the budget, or the request never got an answer
     const rows = res.ok && Array.isArray(res.data?.result) ? res.data.result : []
     log(`sales-fetch status=${res.status} n=${rows.length} policy="${POLICY}"`)

@@ -37,6 +37,24 @@ describe('Trading → Live, PingButton, and VaalPingOrb lifecycles', () => {
     vi.useRealTimers()
   })
 
+  // Owner, 2026-12-14: a banner (not a toast) on the Live page, only when the app knows live searches are
+  // pushing 80% of the trade site's listing limit.
+  it('shows the limit banner only while a live search runs and the listing limit is 80% used', async () => {
+    const banner = () => screen.queryByText(/close to the trade site's limit/i)
+    const run = async (near_limit, active) => {
+      installApiMock({ '/api/ratelimits': () => ({ policies: { 'trade-fetch': { near_limit } }, queue: {}, pair_scores: {} }) })
+      usePings.getState().setEngine({ active, activeIds: [], budgetMax: 20 })
+      const view = render(<LiveView league="Test League" />)
+      await act(async () => { await new Promise((r) => { setTimeout(r, 30) }) })
+      const shown = !!banner()
+      view.unmount()
+      return shown
+    }
+    expect(await run(true, 2)).toBe(true)
+    expect(await run(false, 2)).toBe(false)
+    expect(await run(true, 0)).toBe(false)
+  })
+
   it('resets newest PingButton to enabled when a fresh ping arrives after an expired ping (Sol regression)', () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-11-21T18:00:00Z'))

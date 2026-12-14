@@ -11,6 +11,7 @@
     "test:ui": "vitest run"
   },
   "dependencies": {
+    "fflate": "^0.8.4",
     "motion": "^14.14.0",
     "react": "^19.3.1",
     "react-arborist": "^4.0.1",

@@ -10,6 +10,9 @@ import * as relaxQueries from '../../src/lib/relaxQuery.js'
 import * as repriceHook from '../../src/lib/useReprice.js'
 import * as session from '../../src/lib/session.js'
 
+// The search a trade link carries: the new site takes the query as the search id (no ?q=, no sort in the link).
+const bodyOf = (u) => { const p = session.parseTradeUrl(String(u)); const query = p && session.queryOfSlug(p.slug); return query ? { query } : null }
+
 const EE2_RARE_QUERY = {
   query: {
     status: { option: 'securable' },
@@ -128,7 +131,7 @@ describe('WorkspaceView Close-enough fuzzy rare finder lifecycle', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Close enough' }))
       await screen.findByText('Relaxed')
       const url = guest().getAttribute('src')
-      const previous = JSON.parse(new URL(url).searchParams.get('q'))
+      const previous = bodyOf(url)
       expect(previous.query.status.option).toBe('securable')
       act(() => tapHandler({ kind: 'search', wcId: 79, id: 'previous', league: 'Test League', body: previous, ids: [] }))
       if (afterExact) fireEvent.click(screen.getByRole('button', { name: 'Exact' }))
@@ -148,7 +151,7 @@ describe('WorkspaceView Close-enough fuzzy rare finder lifecycle', () => {
       expect(request).toHaveBeenCalledTimes(2)
       const queries = request.mock.calls.map(([payload]) => payload.query)
       expect(queries.map(query => query.status.option)).toEqual(['securable', 'securable'])
-      expect(JSON.parse(new URL(guest().getAttribute('src')).searchParams.get('q')).query.status.option).toBe('securable')
+      expect(bodyOf(guest().getAttribute('src')).query.status.option).toBe('securable')
       expect(apiCalls.every(call => call.url.startsWith('/api/'))).toBe(true)
       unmount()
       return queries[1].stats[0].filters.map(filter => filter.id)
@@ -194,7 +197,7 @@ describe('WorkspaceView Close-enough fuzzy rare finder lifecycle', () => {
       expect.soft(summary.total).toBe(body.query.stats[0].filters.length)
       expect(query.stats[0].filters.map(f => f.id)).toEqual(body.query.stats[0].filters.map(f => f.id))
       expect(query.status.option).toBe('securable')
-      expect(JSON.parse(new URL(guest().getAttribute('src')).searchParams.get('q')).query.status.option).toBe('securable')
+      expect(bodyOf(guest().getAttribute('src')).query.status.option).toBe('securable')
     }
     const { rerender } = render(<WorkspaceView league="Test League" visible />)
     const outgoing = guest()
@@ -232,7 +235,7 @@ describe('WorkspaceView Close-enough fuzzy rare finder lifecycle', () => {
 
   it('previews and broadens an EE2 History query after leaving an unrelaxed TAP page', async () => {
     const address = await switchFromUnrelaxedPage('h1')
-    expect(JSON.parse(address.searchParams.get('q'))).toEqual(EE2_RARE_QUERY)
+    expect(bodyOf(address).query).toEqual(EE2_RARE_QUERY.query)
   })
 
   it('shows Close enough on EE2 History rare, highlights on empty exact, shows Relaxing…, applies real-rate currency selection, relaxes further, snaps back to Exact, and never mutates node.q', async () => {
@@ -298,7 +301,7 @@ describe('WorkspaceView Close-enough fuzzy rare finder lifecycle', () => {
     const relaxedWv = document.querySelector('webview')
     const relaxedSrc = relaxedWv.getAttribute('src')
     expect(relaxedSrc).not.toBe(originalSrc)
-    const decodedRelaxed = JSON.parse(new URL(relaxedSrc).searchParams.get('q'))
+    const decodedRelaxed = bodyOf(relaxedSrc)
     expect(decodedRelaxed.query.stats[0].type).toBe('count')
     expect(decodedRelaxed.query.stats[0].value.min).toBe(4)
     expect(decodedRelaxed.query.filters.trade_filters.filters.price.option).toBe('vaal')
@@ -355,7 +358,7 @@ describe('WorkspaceView Close-enough fuzzy rare finder lifecycle', () => {
     const wvNow = document.querySelector('webview')
     wvNow.getWebContentsId = () => 88
     act(() => {
-      navHandler?.({ wcId: 88, phase: 'nav', url: 'https://www.pathofexile.com/trade2/search/poe2/Test%20League/RELAXED_SLUG' })
+      navHandler?.({ wcId: 88, phase: 'nav', url: 'https://pathofexile2.com/trade/search/poe2/Test%20League/RELAXED_SLUG' })
     })
     expect(useWorkspace.getState().nodeById('slugOnly').slug).toBe(gzipSlug)
 
@@ -520,7 +523,7 @@ describe('WorkspaceView Close-enough fuzzy rare finder lifecycle', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Reload' }))
     const replacement = document.querySelector('webview')
     expect(replacement).not.toBe(original)
-    expect(JSON.parse(new URL(replacement.getAttribute('src')).searchParams.get('q'))).toEqual(UNIQUE_QUERY)
+    expect(bodyOf(replacement.getAttribute('src')).query).toEqual(UNIQUE_QUERY.query)
   })
 
   it('surfaces rate/auth relax errors via toast and stays silent on cancelled', async () => {
@@ -566,15 +569,16 @@ describe('WorkspaceView Close-enough fuzzy rare finder lifecycle', () => {
     const wv = document.querySelector('webview')
     wv.getWebContentsId = () => 101
     const origSrc = wv.getAttribute('src')
-    expect(origSrc).toContain('?q=')
+    expect(bodyOf(origSrc).query.status.option).toBe('securable')   // the row's own query rides in the link
     rerender(<WorkspaceView league="Test League" visible={true} />)
     expect(document.querySelector('webview')).toBe(wv)
 
     // Simulate GGG sign-in redirect stripping ?q= and landing on an empty-search slug.
     act(() => {
-      navHandler?.({ wcId: 101, phase: 'nav', url: 'https://www.pathofexile.com/login' })
-      navHandler?.({ wcId: 101, phase: 'nav', url: 'https://www.pathofexile.com/oauth/authorize?client_id=trade' })
-      navHandler?.({ wcId: 101, phase: 'nav', url: 'https://www.pathofexile.com/trade2/search/poe2/Test%20League/EMPTY_AUTH_SLUG' })
+      navHandler?.({ wcId: 101, phase: 'nav', url: 'https://pathofexile2.com/oauth/authorize?client_id=internal' })
+      navHandler?.({ wcId: 101, phase: 'nav', url: 'https://www.pathofexile.com/oauth/authorize?client_id=internal' })
+      navHandler?.({ wcId: 101, phase: 'nav', url: 'https://pathofexile2.com/trade/search/poe2/Test%20League?code=JWT' })
+      navHandler?.({ wcId: 101, phase: 'nav', url: 'https://pathofexile2.com/trade/search/poe2/Test%20League/EMPTY_AUTH_SLUG' })
     })
 
     await waitFor(() => {
@@ -588,7 +592,7 @@ describe('WorkspaceView Close-enough fuzzy rare finder lifecycle', () => {
     const replayedWv = document.querySelector('webview')
     replayedWv.getWebContentsId = () => 102
     act(() => {
-      navHandler?.({ wcId: 102, phase: 'nav', url: 'https://www.pathofexile.com/trade2/search/poe2/Test%20League/REAL_QUERY_SLUG' })
+      navHandler?.({ wcId: 102, phase: 'nav', url: 'https://pathofexile2.com/trade/search/poe2/Test%20League/REAL_QUERY_SLUG' })
     })
     expect(useWorkspace.getState().nodeById('q_node').slug).toBe('REAL_QUERY_SLUG')
     unmount()
@@ -655,14 +659,14 @@ describe('WorkspaceView Close-enough fuzzy rare finder lifecycle', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Close enough' }))
       await screen.findByText('Relaxed')
       const guest = () => document.querySelector('webview')
-      const previous = JSON.parse(new URL(guest().getAttribute('src')).searchParams.get('q'))
+      const previous = bodyOf(guest().getAttribute('src'))
       expect(previous.query.status.option).toBe('securable')
       act(() => tapHandler({ kind: 'search', wcId: 71, id: 'late', league: 'Test League', body: previous, ids: [] }))
       fireEvent.click(screen.getByRole('button', { name: 'Exact' }))
       act(() => useWorkspace.getState().setActive('s2'))
       const selected = guest()
       const address = selected.getAttribute('src')
-      expect(JSON.parse(new URL(address).searchParams.get('q')).query).toEqual(body.query)
+      expect(bodyOf(address).query).toEqual(body.query)
       rerender(<WorkspaceView league="Test League" visible />)
       act(() => tapHandler({ kind: 'fetch', wcId: 71, searchId: 'late', rows: [] }))
       expect(guest()).toBe(selected)

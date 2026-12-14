@@ -16,7 +16,7 @@ Install it, log in once from the top bar with your Path of Exile or Steam accoun
 
 ## Trading
 
-The real `pathofexile.com/trade2` runs inside Arbiter, logged in, with drag-and-drop folders for sniping, mapping, crafting bases, and gear upgrades. Every search defaults to Instant Buyout so Travel to Hideout works on the first click.
+The real PoE2 trade site (`pathofexile2.com/trade`) runs inside Arbiter, logged in, with drag-and-drop folders for sniping, mapping, crafting bases, and gear upgrades. Every search defaults to Instant Buyout so Travel to Hideout works on the first click.
 
 Copy an item in game with `Ctrl+C` (or price-check it with Exiled Exchange 2) and it lands in your Exiled Exchange 2 history folder with a search ready to run. If a rare item search comes back empty because one roll is slightly too strict, click **Close-enough** to relax the modifiers and pull up the nearest real matches in one click. You can also watch up to 20 live searches at once. When something pings, hit `Ctrl+G` on Windows or `Cmd+G` on Mac to pull up the newest listing and travel straight to the seller's hideout without digging through browser tabs.
 

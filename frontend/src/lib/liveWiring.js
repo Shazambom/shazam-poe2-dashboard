@@ -1,3 +1,4 @@
+import { makeErrorNotice } from './liveErrors.js'
 import { ignoredError } from './ignoredError.js'
 import React, { useEffect } from 'react'
 import { usePings } from './pingStore.js'
@@ -57,7 +58,7 @@ export function useLiveWiring(goLive) {
     // Per-search connection state (live / auth / reconnecting / error) drives the Live button
     // label, so an expired session or a dropped socket is visible instead of a stuck "Live …".
     const offSearch = window.poe2desktop.trade.onSearchState((s) => usePings.getState().setSearchState(s))
-    const offErr = window.poe2desktop.trade.onEngineError((e) => { if (e?.message) toast(e.message, false) })
+    const offErr = window.poe2desktop.trade.onEngineError(makeErrorNotice((m) => toast(m, false)))
     return () => { offPing?.(); offEngine?.(); offSearch?.(); offErr?.(); window.removeEventListener('pointerdown', unlock); window.removeEventListener('keydown', unlock) }
   }, [goLive])
 }

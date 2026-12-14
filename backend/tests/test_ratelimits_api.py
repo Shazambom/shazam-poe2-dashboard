@@ -262,18 +262,30 @@ def test_the_sites_real_fetch_rules_become_a_working_limiter():
     p = _fresh("trade-fetch")
     p.observe_headers(200, FETCH_HEADERS)
     p.penalty_until = 0.0
+    # Owner, 2026-12-14: "we shouldn't block that traffic if we aren't getting 429". Every live-search message
+    # costs one listing fetch (GGG's own page does the same), and at half of the advertised limit five armed
+    # searches were refused at 50 per five minutes while the site allows 100. Fetches run at 80%: the share
+    # the site-state hold (STATE_HOLD) already stops at, leaving the rest for the account's other machine.
     assert _rates(p) == [
-        (3, 4),
-        (8, 12),
-        (50, 300),
-        (500, 10800),
+        (4, 4),
+        (12, 12),
+        (80, 300),
+        (800, 10800),
     ]  # the two 4-second rules: the stricter one
-    assert [p.limiter.try_acquire("trade-fetch", blocking=False) for _ in range(4)] == [
+    assert [p.limiter.try_acquire("trade-fetch", blocking=False) for _ in range(5)] == [
+        True,
         True,
         True,
         True,
         False,
     ]
+
+
+def test_only_listing_fetches_run_above_half_of_the_advertised_limit():
+    assert gateway.POLICIES["trade-fetch"].safety == 0.8
+    others = {n: p.safety for n, p in gateway.POLICIES.items() if n != "trade-fetch"}
+    assert set(others.values()) == {gateway.SAFETY}, others
+    assert gateway.SAFETY == 0.5
 
 
 def test_a_full_limiter_says_retry_after_its_shortest_window_not_thirty_seconds():
@@ -412,3 +424,34 @@ def test_observe_2xx_refreshes_session_last_ok_with_throttle():
             secrets.clear("poesessid")
         else:
             secrets.store("poesessid", prev)
+
+
+# Owner, 2026-12-14: "add a warning on the live search page that only shows up if the app knows its pushing
+# 80% of the rate limit with the live searches". The app knows from the site's own counters on listing fetches.
+def test_pressure_is_the_fullest_long_window_the_site_reported():
+    p = _fresh("trade-fetch")
+    p.last_states = []
+    assert p.pressure() == 0.0, "nothing reported yet"
+    limits = "6:4:10,100:300:300,1000:10800:1800"
+    _observe(p, "5:4:0,40:300:0,850:10800:0", limits=limits)
+    assert abs(p.pressure() - 0.85) < 1e-9, "the three-hour window is the fullest"
+    # A burst inside the 4-second window is not pressure: it is gone before anyone could act on it.
+    _observe(p, "6:4:0,10:300:0,100:10800:0", limits=limits)
+    assert abs(p.pressure() - 0.1) < 1e-9
+    # A window that has rolled over since it was reported no longer counts.
+    _observe(p, "1:4:0,90:300:0,100:10800:0", limits=limits)
+    assert abs(p.pressure() - 0.9) < 1e-9
+    assert abs(p.pressure(now=p.last_states_at + 301) - 0.1) < 1e-9
+    assert p.to_json()["pressure"] == round(p.pressure(), 3)
+    # The page is given the answer, not the arithmetic: near the limit from the share the budget holds at.
+    assert p.to_json()["near_limit"] is True  # 0.9 of the five-minute window
+    _observe(p, "1:4:0,79:300:0,100:10800:0", limits=limits)
+    assert p.to_json()["near_limit"] is False
+    _observe(p, "1:4:0,80:300:0,100:10800:0", limits=limits)
+    assert p.to_json()["near_limit"] is True
+    # ...and in the shape the page reads it: /api/ratelimits -> policies -> trade-fetch.
+    assert (
+        client.get("/api/ratelimits").json()["policies"]["trade-fetch"]["near_limit"]
+        is True
+    )
+    p.penalty_until = 0.0

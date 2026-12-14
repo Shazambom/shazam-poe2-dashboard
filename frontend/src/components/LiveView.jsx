@@ -5,6 +5,9 @@ import { useWorkspace, loadWorkspace } from '../lib/workspaceStore.js'
 import PingButton from './PingButton.jsx'
 import SearchTree from './SearchTree.jsx'
 import { toast } from '../lib/api.js'
+import { useStatus } from '../lib/statusStore.js'
+import { usePoll } from '../lib/hooks.js'
+import { nearFetchLimit } from '../lib/liveErrors.js'
 import { connectSessionWithToast, hasTradeEngine as isDesktop } from '../lib/session.js'
 import { restartLive } from '../lib/liveWiring.js'
 import { flatten } from '../lib/tree.js'
@@ -33,6 +36,13 @@ export default function LiveView({ league }) {
   // liveLabel() times out a silent connect after 15 s; re-evaluate every 5 s so the label moves.
   const [, tick] = useState(0)
   useEffect(() => { const t = setInterval(() => tick(n => n + 1), 5000); return () => clearInterval(t) }, [])
+
+  // Close to the trade site's listing limit (liveErrors.js nearFetchLimit): asked of the local backend while a
+  // live search is running. A failed read shows nothing.
+  const limits = useStatus(s => s.rateLimits)
+  const loadLimits = useStatus(s => s.loadRateLimits)
+  usePoll(() => { if (engine.active > 0) loadLimits() }, 15000, [engine.active])
+  const nearLimit = nearFetchLimit(limits, engine.active)
 
   // Hotkey/orb → focus the newest ping's button.
   useEffect(() => {
@@ -100,6 +110,7 @@ export default function LiveView({ league }) {
       </aside>
 
       <section className="ws-main live-main">
+        {nearLimit && <div className="notice live-limit" role="status"><b>Live searches are close to the trade site's limit</b><span className="muted"> Stop or narrow a broad search to keep new listings coming.</span></div>}
         <div className="live-head">
           <b>Live</b>
           <span className="spacer" />

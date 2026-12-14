@@ -5,7 +5,7 @@
 // shared rate budget (policy trade-fetch). docs/reprice-design.md.
 'use strict'
 const { budgeted } = require('./budget.js')
-const { TRADE_BASE, FETCH_MAX, INSTANT_BUYOUT } = require('./urls.js')
+const { TRADE_BASE, TRADE_API, FETCH_MAX, INSTANT_BUYOUT } = require('./urls.js')
 
 const FETCH_POLICY = 'trade-fetch'
 const LISTING_ID = /^[0-9a-f]{16,128}$/
@@ -71,7 +71,7 @@ function makeListingFetcher({ request, budget, log = () => {}, wait = defaultWai
     }
     const signal = drop.signal
     const home = `${TRADE_BASE}/search/poe2/${encodeURIComponent(lg)}`
-    const req = { method: 'GET', path: `/api/trade2/fetch/${ids.join(',')}?query=${searchId}&realm=poe2`, referer: `${home}/${searchId}` }
+    const req = { method: 'GET', path: `${TRADE_API}/fetch/${ids.join(',')}?query=${searchId}&realm=poe2`, referer: `${home}/${searchId}` }
     const r = await waitedBudgeted(deps, FETCH_POLICY, req, signal, wait, { spare: SPARE })
     if (!r.ok) { log(`listings status=${r.status ?? r.error}`); return r }
     const rows = projectRows(r.data)
@@ -145,7 +145,7 @@ function makeRechecker({ request, budget, log = () => {}, wait = defaultWait, sp
   // One Instant Buyout search, cheapest first: { searchId, ids, total, at } or { failed } (the answer).
   async function search(lg, query, home, signal) {
     const body = { query: { ...query, status: INSTANT_BUYOUT }, sort: { price: 'asc' } }
-    const s = await once(SEARCH_POLICY, { method: 'POST', path: `/api/trade2/search/poe2/${encodeURIComponent(lg)}`, body, referer: home }, signal)
+    const s = await once(SEARCH_POLICY, { method: 'POST', path: `${TRADE_API}/search/poe2/${encodeURIComponent(lg)}`, body, referer: home }, signal)
     if (!s.ok) { log(`${tag} status=${s.status ?? s.error} step=search`); return { failed: s } }
     return {
       searchId: s.data?.id,
@@ -182,7 +182,7 @@ function makeRechecker({ request, budget, log = () => {}, wait = defaultWait, sp
     const rows = []
     for (let i = 0; i < batches.length; i++) {
       const batch = batches[i]
-      const f = await once(FETCH_POLICY, { method: 'GET', path: `/api/trade2/fetch/${batch.join(',')}?query=${searchId}&realm=poe2`, referer: `${home}/${searchId}` }, signal)
+      const f = await once(FETCH_POLICY, { method: 'GET', path: `${TRADE_API}/fetch/${batch.join(',')}?query=${searchId}&realm=poe2`, referer: `${home}/${searchId}` }, signal)
       if (!f.ok) {
         if (keepFirstPage(i, rows, f, signal)) break
         fetchFailed(f, key, { searchId, ids, total, at }, signal)

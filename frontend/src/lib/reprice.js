@@ -6,7 +6,7 @@
 // are never estimated. Fed by the trade tap (desktop/src/trade/tap.js); pure, so the view only renders it.
 import { canon } from './canon.js'
 import { INSTANT_BUYOUT } from './regex/trade.js'
-import { parseTradeUrl } from './session.js'
+import { parseTradeUrl, slugOf } from './session.js'
 
 export const TAU = 0.05                  // a gap under 5% is rate noise
 export const SIBLING_TTL_MS = 5 * 60_000   // owner, 2026-10-03: "5min ttl" — evidence and samples are reused this long
@@ -216,12 +216,7 @@ export const pageIsRows = (page, rowQuery) => !!page.search && !!rowQuery && can
 
 // A run search's slug is its query, gzipped and base64url'd (searchOfLink reads it back; byte-equal to what the page
 // POSTs). Built here so the repriced search is saved at once, never waiting on the site (QA, 2026-10-03).
-export async function encodeSlug(query) {
-  const gz = new Uint8Array(await new Response(new Blob([JSON.stringify(query)]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer())
-  let bin = ''
-  for (const b of gz) bin += String.fromCharCode(b)
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-}
+export async function encodeSlug(query) { return slugOf(query) }
 
 // The rule can judge this page: sorted by price, the site's price options known, and the listing shown first priced —
 // or no results at all. Elsewhere neither "Already cheapest" nor "Find cheapest" may show (review, 2026-10-03).

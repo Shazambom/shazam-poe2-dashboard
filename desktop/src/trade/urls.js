@@ -1,15 +1,22 @@
-// Trade-URL helpers for the MAIN process (clipboard classification). This is the CommonJS twin
-// of frontend/src/lib/session.js — Electron 33's Node cannot require an ES module, so the two
-// copies are pinned identical by desktop/test/clipboard-add.test.mjs. Change both together.
+// Trade-URL helpers for the MAIN process (clipboard classification). tradeUrl, parseTradeUrl,
+// parseTradeQueryUrl and isExchangeUrl are the CommonJS twins of frontend/src/lib/session.js — Electron's
+// main cannot require that ES module, so the copies are pinned by desktop/test/clipboard-add.test.mjs;
+// change both together. Opening a stored query is the renderer's alone (session.js queryUrl).
 'use strict'
-const TRADE_BASE = 'https://www.pathofexile.com/trade2'
-const FETCH_MAX = 10   // /api/trade2/fetch takes at most ten listing ids per call
+// PoE2 trade has its own site since 1.0 (owner, 2026-12-13): the page at pathofexile2.com/trade, its API at
+// /api/trade. The account (sign-in, /my-account) stays on www.pathofexile.com, whose /trade is PoE1's.
+const POE_ORIGIN = 'https://www.pathofexile.com'
+const TRADE_ORIGIN = 'https://pathofexile2.com'
+const TRADE_BASE = `${TRADE_ORIGIN}/trade`
+const TRADE_API = '/api/trade'
+const FETCH_MAX = 10   // the fetch call takes at most ten listing ids
+// The site a request path belongs to: the trade API to the trade site, everything else to the account site.
+const originFor = (path) => (String(path).startsWith(`${TRADE_API}/`) ? TRADE_ORIGIN : POE_ORIGIN)
+// One trust-boundary check for "is this one of GGG's two sites", shared by the open-trade handler and the
+// webview navigation guards so they can't diverge. The trade site signs in by bouncing through the account site.
+const isPoeUrl = (url) => /^https:\/\/([a-z0-9-]+\.)*pathofexile2?\.com\//i.test(String(url))
 
-// A new tab always opens on Instant Buyout: the status rides in the URL's query (frontend twin).
 const INSTANT_BUYOUT = { option: 'securable' }   // a price is what a buyer can pay now
-const INSTANT_BUYOUT_Q = JSON.stringify({ query: { status: INSTANT_BUYOUT } })
-const tradeHome = (league) => `${TRADE_BASE}/search/poe2/${encodeURIComponent(league || 'Standard')}?q=${encodeURIComponent(INSTANT_BUYOUT_Q)}`
-
 function tradeUrl({ type, slug }, league, live) {
   const u = `${TRADE_BASE}/${type || 'search'}/poe2/${encodeURIComponent(league)}/${slug}`
   return live ? `${u}/live` : u
@@ -35,8 +42,11 @@ function parseTradeQueryUrl(url) {
   return { q }
 }
 
-const queryUrl = ({ q }, league) => `${TRADE_BASE}/search/poe2/${encodeURIComponent(league || 'Standard')}?q=${encodeURIComponent(q)}`
+// A stored { q } written out as a ?q= link: the text form a diagnostic line carries (dev-ee2-telemetry.js) and
+// that parseTradeQueryUrl reads back. It is NOT how a search is opened: pathofexile2.com ignores ?q=, so the
+// renderer opens a query as an id link (frontend session.js queryUrl, which gzips the query into the id).
+const queryLinkText = ({ q }, league) => `${TRADE_BASE}/search/poe2/${encodeURIComponent(league || 'Standard')}?q=${encodeURIComponent(q)}`
 
 const isExchangeUrl = (url) => { try { return /\/trade2?\/exchange\//i.test(new URL(String(url), TRADE_BASE).pathname) } catch { return false } }
 
-module.exports = { TRADE_BASE, FETCH_MAX, INSTANT_BUYOUT, tradeHome, tradeUrl, parseTradeUrl, parseTradeQueryUrl, queryUrl, isExchangeUrl }
+module.exports = { POE_ORIGIN, TRADE_ORIGIN, TRADE_BASE, TRADE_API, originFor, isPoeUrl, FETCH_MAX, INSTANT_BUYOUT, tradeUrl, parseTradeUrl, parseTradeQueryUrl, queryLinkText, isExchangeUrl }

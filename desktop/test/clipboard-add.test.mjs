@@ -30,6 +30,7 @@ test('the desktop URL helpers agree with the frontend ones on every fixture', as
   const f = await import('../../frontend/src/lib/session.js')
   const fixtures = [
     'https://www.pathofexile.com/trade2/search/poe2/Standard/abc123', 'https://www.pathofexile.com/trade2/search/poe2/Rise%20of%20the%20Abyssal/xyz/live',
+    'https://pathofexile2.com/trade/search/poe2/Standard/abc123', 'https://pathofexile2.com/trade/search/poe2/Conquerors%20of%20Wraeclast/xyz/live', 'https://pathofexile2.com/trade/exchange/poe2/Standard/q1',
     'https://www.pathofexile.com/trade2/exchange/Standard/q1w2e3', '/trade2/search/Standard/slug?x=1', 'https://example.com/', '',
     `https://www.pathofexile.com/trade2/search/poe2/Forbidden%20Rites?q=${encodeURIComponent(Q)}`, `https://www.pathofexile.com/trade2/search/poe2/Standard?q=${Q}`,
     'https://www.pathofexile.com/trade2/search/poe2/Standard?q={"a":"x/y/z"}', 'https://www.pathofexile.com/trade2/search/poe2/Standard?q=nope',
@@ -38,9 +39,10 @@ test('the desktop URL helpers agree with the frontend ones on every fixture', as
     assert.deepEqual(d.parseTradeUrl(u), f.parseTradeUrl(u), 'parseTradeUrl ' + u)
     assert.deepEqual(d.parseTradeQueryUrl(u), f.parseTradeQueryUrl(u), 'parseTradeQueryUrl ' + u)
   }
-  assert.equal(d.queryUrl({ q: Q }, 'A B'), f.queryUrl({ q: Q }, 'A B'))
+  // A stored query: the renderer opens it as an id link (the new site ignores ?q=); main only writes the ?q=
+  // text form for diagnostics. Both carry the same query.
+  assert.deepEqual(JSON.parse(d.parseTradeQueryUrl(d.queryLinkText({ q: Q }, 'A B')).q).query, f.queryOfSlug(f.parseTradeUrl(f.queryUrl({ q: Q }, 'A B')).slug))
   assert.equal(d.tradeUrl({ type: 'search', slug: 's' }, 'A B', true), f.tradeUrl({ type: 'search', slug: 's' }, 'A B', true))
-  assert.equal(d.tradeHome('A B'), f.tradeHome('A B'), 'a new tab opens the same Instant Buyout page from either side')
 })
 
 // ---- Batch 4-A: the item rung ----
@@ -57,4 +59,7 @@ test('a trade link copied with line breaks or spaces in it (chat, terminal wrap)
   const wrapped = url.match(/.{1,40}/g).join('\n  ')
   assert.equal(classify(wrapped).kind, 'query-url')
   assert.equal(classify(' ' + 'https://www.pathofexile.com/trade2/search/poe2/Standard/ab cd' + '\r\n').kind, 'trade-url')
+  // Review, 2026-12-13: the same repair for a link to the new site.
+  assert.deepEqual(classify('https://pathofexile2.com/trade/search/poe2/Standard/abc\n   DEFgh'), { kind: 'trade-url', parsed: { type: 'search', slug: 'abcDEFgh', live: false } })
+  assert.equal(classify('https://pathofexile2.com.evil.io/trade/search/poe2/Standard/ab cd').kind === 'trade-url' && classify('https://pathofexile2.com.evil.io/trade/search/poe2/Standard/ab cd').parsed.slug, 'ab%20cd', 'another site is left as it is')
 })

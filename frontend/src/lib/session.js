@@ -6,7 +6,7 @@
 //                    login window and reads the HttpOnly cookie natively)
 //   * plain browser → no bridge; caller falls back to paste / tools/connect.py
 import { toast } from './api.js'
-import { INSTANT_BUYOUT } from './regex/trade.js'
+import { gzipSync, gunzipSync, strToU8, strFromU8 } from 'fflate'
 
 // The ONE "are we in the desktop app" predicate (and its trade-engine refinement).
 export const isDesktop = typeof window !== 'undefined' && !!window.poe2desktop
@@ -27,15 +27,55 @@ export function connectSession() {
 }
 
 // --- trade searches -------------------------------------------------------
-const TRADE_BASE = 'https://www.pathofexile.com/trade2'
+// PoE2 trade has its own site since 1.0 (owner, 2026-12-13); www.pathofexile.com/trade is PoE1's.
+const TRADE_BASE = 'https://pathofexile2.com/trade'
 
 export const uid = () => Math.random().toString(36).slice(2, 9)
 
+// A search's id on the trade site IS its query: the JSON gzipped and base64url'd (measured 2026-10-01; the site
+// accepts one built here, 2026-12-14). So a link to any search is built without asking the site.
+export function slugOf(query) {
+  const gz = gzipSync(strToU8(JSON.stringify(query)), { mtime: 0 })   // mtime 0: the same query is always the same link
+  let bin = ''
+  for (const b of gz) bin += String.fromCharCode(b)
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+// The query an id carries, or null (a short id from the old site holds none).
+export function queryOfSlug(slug) {
+  if (!String(slug).startsWith('H4sI')) return null
+  try {
+    const b64 = String(slug).replace(/-/g, '+').replace(/_/g, '/')
+    const bytes = Uint8Array.from(atob(b64 + '='.repeat((4 - b64.length % 4) % 4)), c => c.charCodeAt(0))
+    const j = JSON.parse(strFromU8(gunzipSync(bytes)))
+    return j && typeof j === 'object' && !Array.isArray(j) ? j : null
+  } catch { return null }
+}
+
 // The trade search page for a league (the Trade tab's home). PoE2 URLs carry a `poe2`
-// realm segment: /trade2/search/poe2/{league}[/{slug}]. A new tab always opens on Instant Buyout
-// (owner, 2026-10-01: "no matter what"): the status rides in the URL's query, so it doesn't depend on
-// what the site last remembered or on clicking its dropdown after load.
-export const tradeHome = (league) => queryUrl({ q: JSON.stringify({ query: { status: INSTANT_BUYOUT } }) }, league)
+// realm segment: /trade/search/poe2/{league}[/{slug}]. A new tab always opens on Instant Buyout
+// (owner, 2026-10-01: "no matter what"). On pathofexile2.com the status cannot ride in the link: ?q= is
+// ignored and an empty search's id is refused ("Failed to load search state. The search is no longer valid.",
+// measured 2026-12-14). So the home is the bare page, and the Workspace sets the site's delivery dropdown
+// to Instant Buyout once it has loaded (WorkspaceView ensureInstantBuyout), as it does for a saved search.
+export const tradeHome = (league) => `${TRADE_BASE}/search/poe2/${encodeURIComponent(league || 'Standard')}`
+// Is this id an empty search (a status and nothing else: the home's own, or the blank form the site falls back
+// to)? Empty filter groups are ignored. A home tab never saves one as the user's search.
+const pruned = (v) => {
+  if (Array.isArray(v)) return v.map(pruned).filter(x => x !== undefined)
+  if (!v || typeof v !== 'object') return v
+  const o = {}
+  for (const [k, x] of Object.entries(v)) {
+    const y = pruned(x)
+    if (y !== undefined && !(typeof y === 'object' && y !== null && !Object.keys(y).length)) o[k] = y
+  }
+  // A stat group with no filters left ({ type: 'and', filters: [] }) asks for nothing.
+  if ('filters' in v && !('filters' in o) && Object.keys(o).every(k => k === 'type')) return undefined
+  return o
+}
+export const isHomeSlug = (slug) => {
+  const q = queryOfSlug(slug)
+  return !!q && Object.keys(pruned(q)).every(k => k === 'status')
+}
 
 // Reconstruct a trade-search URL from a stored {type, slug}, injecting the league
 // at open time (never stored). live=true → GGG's native live search.
@@ -46,8 +86,8 @@ export function tradeUrl({ type, slug }, league, live) {
 
 // Parse a trade URL into { type, slug, live } (league is read but dropped). Looks at the
 // PATHNAME only — a `?q=<json>` link has no slug and must never yield one (the JSON can
-// contain '/'). Handles the PoE2 realm segment /trade2/{type}/poe2/{league}/{slug}[/live]
-// and the older realm-less /trade2/{type}/{league}/{slug}. Mirrored byte-for-byte in
+// contain '/'). Handles the PoE2 realm segment /trade/{type}/poe2/{league}/{slug}[/live], the
+// older realm-less /trade/{type}/{league}/{slug}, and links to the old site's /trade2/…. Mirrored byte-for-byte in
 // desktop/src/trade/urls.js (main classifies the clipboard); a desktop test pins parity.
 export function parseTradeUrl(url) {
   let pathname
@@ -59,17 +99,18 @@ export function parseTradeUrl(url) {
   return { type: m[1], slug: m[2], live: !!m[3] }
 }
 
-// Detect pathofexile.com auth redirects (/login, /oauth/...) that drop a `?q=` query string
-// when bouncing back to /trade2/search/..., so Workspace never saves the empty fallback slug.
+// Detect auth redirects on GGG's two sites (/login, /oauth/...) that drop the search
+// when bouncing back to /trade/search/..., so Workspace never saves the empty fallback slug.
 export function isAuthBounceUrl(url) {
   try {
     const u = new URL(String(url), TRADE_BASE)
-    if (!/(^|\.)pathofexile\.com$/i.test(u.hostname)) return false
-    return /^\/(?:login|oauth)(?:\/|$)/i.test(u.pathname)
+    if (!/(^|\.)pathofexile2?\.com$/i.test(u.hostname)) return false
+    // The trade site comes back from /oauth with ?code=…, which it then trades for its session: still the bounce.
+    return /^\/(?:login|oauth)(?:\/|$)/i.test(u.pathname) || u.searchParams.has('code')
   } catch { return false }
 }
 
-// Parse an EE2-style query link — /trade2/search/poe2/{league}?q=<json> — into { q } where q is
+// Parse an EE2-style query link — /trade/search/poe2/{league}?q=<json> — into { q } where q is
 // the exact JSON string (validated, never re-serialised). Exchange links and non-JSON → null.
 export function parseTradeQueryUrl(url) {
   let u
@@ -88,19 +129,23 @@ export async function searchOfLink(url) {
   const q = parseTradeQueryUrl(url)
   if (q) { const j = JSON.parse(q.q); return j.query && typeof j.query === 'object' ? j : { query: j } }
   const p = parseTradeUrl(url)
-  if (!p || p.type !== 'search' || !p.slug.startsWith('H4sI')) return null
-  try {
-    const b64 = p.slug.replace(/-/g, '+').replace(/_/g, '/')
-    const bytes = Uint8Array.from(atob(b64 + '='.repeat((4 - b64.length % 4) % 4)), c => c.charCodeAt(0))
-    const text = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text()
-    const j = JSON.parse(text)
-    return j && typeof j === 'object' && !Array.isArray(j) ? { query: j } : null
-  } catch { return null }
+  if (!p || p.type !== 'search') return null
+  const query = queryOfSlug(p.slug)
+  return query ? { query } : null
 }
 
-// A query link for a stored { q }, league injected at open time (never stored). Both parts are
-// percent-encoded; the site decodes to the same bytes EE2 interpolates raw.
-export const queryUrl = ({ q }, league) => `${TRADE_BASE}/search/poe2/${encodeURIComponent(league || 'Standard')}?q=${encodeURIComponent(q)}`
+// The link for a stored { q } (a search body or a bare query, as JSON), league injected at open time (never
+// stored). The trade site (pathofexile2.com) ignores the old ?q= form, so the query rides as the search id.
+// A q that is not a query opens the league's bare search page.
+export function queryUrl({ q }, league) {
+  let query = null
+  try {
+    const j = JSON.parse(q)
+    if (j && typeof j === 'object' && !Array.isArray(j)) query = j.query && typeof j.query === 'object' ? j.query : j
+  } catch { query = null }
+  const page = tradeHome(league)
+  return query ? `${page}/${slugOf(query)}` : page
+}
 
 // Open a trade search — a real logged-in window in the desktop app, a new tab in a
 // browser. Human then reads results and whispers manually.

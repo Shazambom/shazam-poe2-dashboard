@@ -17,7 +17,11 @@ test('a saved search link: its slug is the search, read without asking the site'
 
 test('an EE2-style ?q= link: the JSON it carries, with or without the outer query', async () => {
   const body = { query: { type: 'Breach Tablet' }, sort: { price: 'asc' } }
-  assert.deepEqual(await S.searchOfLink(S.queryUrl({ q: JSON.stringify(body) }, 'L')), body)
+  const pasted = (q) => `https://www.pathofexile.com/trade2/search/poe2/L?q=${encodeURIComponent(JSON.stringify(q))}`
+  assert.deepEqual(await S.searchOfLink(pasted(body)), body)
+  assert.deepEqual(await S.searchOfLink(pasted({ type: 'Breach Tablet' })), { query: { type: 'Breach Tablet' } })
+  // The link the app builds for a stored query is an id link (pathofexile2.com ignores ?q=): it carries the query.
+  assert.deepEqual(await S.searchOfLink(S.queryUrl({ q: JSON.stringify(body) }, 'L')), { query: body.query })
   assert.deepEqual(await S.searchOfLink(S.queryUrl({ q: JSON.stringify({ type: 'Breach Tablet' }) }, 'L')), { query: { type: 'Breach Tablet' } })
 })
 

@@ -40,14 +40,14 @@ test('no text, no item post; a long text is cut at the cap; the origin names the
 
 test('a built history intent posts the search URL the app would open, under the query marker', async () => {
   const { postQuery, QUERY_MARKER } = require('../src/dev-ee2-telemetry.js')
-  const { queryUrl } = require('../src/trade/urls.js')
+  const { queryLinkText } = require('../src/trade/urls.js')
   const sent = []
   const send = (marker, body, opts) => sent.push([marker, body, opts])
   const intent = { origin: 'ee2', name: 'Havoc Twirl Sapphire Ring', cfgLeague: 'Forbidden Rites', q: '{"query":{"status":{"option":"securable"}}}', degraded: false }
   postQuery(intent, send)
   assert.equal(sent.length, 1)
   assert.equal(sent[0][0], QUERY_MARKER)
-  assert.equal(sent[0][1], `origin=ee2 name="Havoc Twirl Sapphire Ring"\n${queryUrl({ q: intent.q }, 'Forbidden Rites')}`)
+  assert.equal(sent[0][1], `origin=ee2 name="Havoc Twirl Sapphire Ring"\n${queryLinkText({ q: intent.q }, 'Forbidden Rites')}`)
   assert.ok(sent[0][2].max >= 8000)
   postQuery({ ...intent, q: null, degraded: true }, send)
   postQuery(null, send)

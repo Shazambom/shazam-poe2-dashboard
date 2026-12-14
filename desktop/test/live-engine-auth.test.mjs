@@ -15,14 +15,21 @@ const stub = (path, exports) => {
 
 const opened = []
 class FakeSocket extends EventEmitter {
-  constructor(url) { super(); this.url = url; opened.push(this) }
+  constructor(url, opts) { super(); this.url = url; this.opts = opts; opened.push(this) }
   terminate() { this.emit('close', 1006) }
   close() { this.emit('close', 1000) }
 }
 stub('ws', FakeSocket)
+const requests = []
+const ensured = []
+let verdict = 'ok'
+const refusals = []
 stub('../src/trade/proxy.js', {
-  POE: 'https://www.pathofexile.com', poeRequest: async () => ({}), poeJson: () => ({}),
-  cookieHeader: async () => 'POESESSID=x', userAgent: () => 'test',
+  poeRequest: async (r) => { requests.push(r); return { status: 200, headers: {}, body: '' } },
+  poeJson: () => ({ result: [{ id: 'L1', listing: { price: { amount: 1, currency: 'chaos' }, account: { name: 'A' } }, item: { typeLine: 'Heavy Belt' } }] }),
+  cookieHeader: async (url) => `POESESSID=x; site=${url}`, userAgent: () => 'test',
+  ensureTradeSession: async () => { ensured.push(1); return verdict },
+  tradeSessionRefused: () => { refusals.push(1) },
 })
 stub('../src/trade/budget.js', { acquire: async () => {}, observe: () => {}, RateLimitError: Error })
 
@@ -78,4 +85,137 @@ test('every connection event is logged: start, the handshake rejection with what
   assert.ok(lines.includes('open live=1'), lines.join(' | '))
   assert.ok(lines.some(l => /^close code=1006 up=\d+s attempt=1$/.test(l)), lines.join(' | '))
   assert.ok(!lines.some(l => l.includes('abc') || l.includes('POESESSID')), 'no search id or cookie in a line')
+})
+
+// Owner, 2026-12-13: PoE2 trade moved to pathofexile2.com. The old socket answers 401 for everyone; the new
+// site's socket opens with that site's own cookies, and each message is one token standing for `count` listings.
+test('a live search opens on pathofexile2.com with that site\'s cookies, after the sign-in handoff', async () => {
+  engine.setSink(() => {})
+  ensured.length = 0
+  await engine.startSearch('n', 'Conquerors of Wraeclast', 'SID')
+  const ws = opened.at(-1)
+  assert.equal(ws.url, 'wss://pathofexile2.com/api/trade/live/poe2/Conquerors%20of%20Wraeclast/SID')
+  assert.equal(ws.opts.headers.Origin, 'https://pathofexile2.com')
+  assert.equal(ws.opts.headers.Referer, 'https://pathofexile2.com/trade/search/poe2/Conquerors%20of%20Wraeclast/SID')
+  assert.equal(ws.opts.headers.Cookie, 'POESESSID=x; site=https://pathofexile2.com')
+  assert.equal(ensured.length, 1, 'the handoff runs before the socket opens')
+  engine.stopAll()
+})
+
+test('a live message is one token: it is fetched by itself from the new site and its listings become pings', async () => {
+  const sent = []
+  engine.setSink((channel, payload) => sent.push([channel, payload]))
+  await engine.startSearch('t', 'Standard', 'SID')
+  const ws = opened.at(-1)
+  requests.length = 0
+  const A = 'aaa.bbb.ccc', B = 'ddd.eee.fff'
+  ws.emit('message', Buffer.from(JSON.stringify({ auth: true })))
+  ws.emit('message', Buffer.from(JSON.stringify({ result: A, count: 2 })))
+  ws.emit('message', Buffer.from(JSON.stringify({ new: [B, 'plainid1', 'plainid2'] })))
+  await new Promise((r) => { setTimeout(r, 20) })
+  assert.deepEqual(requests.map(r => r.path), [
+    `/api/trade/fetch/${A}?query=SID&realm=poe2`,
+    `/api/trade/fetch/${B}?query=SID&realm=poe2`,
+    '/api/trade/fetch/plainid1,plainid2?query=SID&realm=poe2',
+  ])
+  assert.ok(requests.every(r => r.referer === 'https://pathofexile2.com/trade/search/poe2/Standard/SID'))
+  assert.equal(sent.filter(([c]) => c === 'trade:ping').length, 3)
+  engine.stopAll()
+})
+
+test('teleport posts the token to the new site', async () => {
+  requests.length = 0
+  await engine.teleport('tok')
+  assert.equal(requests[0].path, '/api/trade/whisper')
+  assert.equal(requests[0].method, 'POST')
+  assert.deepEqual(requests[0].body, { token: 'tok' })
+  assert.equal(requests[0].referer, 'https://pathofexile2.com/trade')
+})
+
+// Drive, 2026-12-13: with the trade site refusing this session, five armed searches kept retrying their
+// sockets against it. Without a session on the trade site nothing is sent: the row asks to reconnect.
+test('without a session on the trade site no socket is opened: the search reports auth and is not retried', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const sent = []
+  engine.setSink((channel, payload) => sent.push([channel, payload]))
+  verdict = 'auth'
+  const before = opened.length
+  try {
+    await engine.startSearch('h', 'Standard', 'SID')
+    t.mock.timers.tick(120000)
+    assert.equal(opened.length, before, 'no socket')
+    assert.deepEqual(sent.filter(([c]) => c === 'trade:search-state').map(([, p]) => p.state), ['auth'])
+    assert.equal(engine.activeCount(), 0)
+  } finally { verdict = 'ok'; engine.stopAll() }
+})
+
+// Review, 2026-12-13: offline or rate limited is not signed out. The search waits and comes back by itself.
+test('a trade site nobody can reach keeps the search: no socket, no reconnect prompt, another try a minute later', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const sent = []
+  engine.setSink((channel, payload) => sent.push([channel, payload]))
+  verdict = 'unreachable'
+  const before = opened.length
+  try {
+    await engine.startSearch('u', 'Standard', 'SID')
+    assert.equal(opened.length, before, 'no socket while unreachable')
+    assert.deepEqual(sent.filter(([c]) => c === 'trade:search-state').map(([, p]) => p.state), ['reconnecting'])
+    assert.equal(engine.activeCount(), 1, 'still armed')
+    t.mock.timers.tick(59000)
+    assert.equal(opened.length, before, 'not before a minute')
+    verdict = 'ok'
+    t.mock.timers.tick(2000)
+    await new Promise((r) => { setImmediate(r) })
+    assert.equal(opened.length, before + 1, 'it tries again by itself')
+  } finally { verdict = 'ok'; engine.stopAll() }
+})
+
+test('a handshake the site rate limits (429) is not a sign-out: the search waits five minutes, then tries again', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const sent = []
+  engine.setSink((channel, payload) => sent.push([channel, payload]))
+  await engine.startSearch('r', 'Standard', 'SID')
+  const ws = opened.at(-1)
+  sent.length = 0
+  ws.emit('unexpected-response', {}, { statusCode: 429 })   // the engine closes the socket itself
+  const states = sent.filter(([c]) => c === 'trade:search-state').map(([, p]) => p.state)
+  assert.ok(!states.includes('auth'), 'nobody is told to reconnect')
+  assert.ok(states.includes('reconnecting'))
+  assert.equal(engine.activeCount(), 1)
+  t.mock.timers.tick(4 * 60 * 1000)
+  await new Promise((r) => { setImmediate(r) })
+  assert.equal(opened.at(-1), ws, 'not within five minutes: retrying only feeds a rate limit')
+  t.mock.timers.tick(61 * 1000)
+  await new Promise((r) => { setImmediate(r) })
+  assert.notEqual(opened.at(-1), ws, 'then it tries again')
+  engine.stopAll()
+})
+
+test('a socket the site refuses (401) tells the handoff, so the next search hands the session over again', async () => {
+  engine.setSink(() => {})
+  await engine.startSearch('f', 'Standard', 'SID')
+  refusals.length = 0
+  opened.at(-1).emit('unexpected-response', {}, { statusCode: 401 })
+  assert.equal(refusals.length, 1)
+  engine.stopAll()
+})
+
+// Final review pass, 2026-12-13: nothing is reserved for a request that will not be sent.
+test('without a trade session a live ping reserves no fetch and a teleport reserves no whisper', async () => {
+  const reserved = []
+  const budget = require('../src/trade/budget.js')
+  const acquire = budget.acquire
+  budget.acquire = async (p) => { reserved.push(p) }
+  engine.setSink(() => {})
+  await engine.startSearch('b', 'Standard', 'SID')
+  const ws = opened.at(-1)
+  requests.length = 0
+  verdict = 'auth'
+  try {
+    ws.emit('message', Buffer.from(JSON.stringify({ result: 'a.b.c', count: 1 })))
+    await new Promise((r) => { setTimeout(r, 20) })
+    assert.deepEqual(await engine.teleport('tok'), { success: false, status: 401 })
+    assert.deepEqual(reserved, [])
+    assert.deepEqual(requests, [])
+  } finally { verdict = 'ok'; budget.acquire = acquire; engine.stopAll() }
 })

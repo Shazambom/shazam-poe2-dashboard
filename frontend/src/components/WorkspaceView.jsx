@@ -2,7 +2,7 @@ import { ignoredError } from '../lib/ignoredError.js'
 import { sleep } from '../lib/retry.js'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useWorkspace, loadWorkspace, HISTORY_SYS } from '../lib/workspaceStore.js'
-import { tradeUrl, tradeHome, queryUrl, parseTradeUrl, isAuthBounceUrl, openTrade, isDesktop } from '../lib/session.js'
+import { tradeUrl, tradeHome, queryUrl, parseTradeUrl, isAuthBounceUrl, isHomeSlug, openTrade, isDesktop } from '../lib/session.js'
 import { shouldAcceptNav, homeCapture } from '../lib/webview.js'
 import { SNAP } from '../lib/dests.js'
 import { addFromClipboard } from '../lib/clipboardAdd.js'
@@ -46,23 +46,30 @@ export const EMPTY_HINT_EE2 = ' · Copy an item in game and it appears under Exi
 
 
 // Force the trade site's delivery-mode dropdown to "Instant Buyout" (the mode that enables
-// travel-to-hideout). vue-multiselect selects on `mousedown`, not click. Retries a few times
-// because the search bar renders asynchronously. Runs in the <webview> page context.
+// travel-to-hideout). On pathofexile2.com the dropdown opens on a focus event and an option is chosen
+// with a click (measured 2026-12-14; the old site's took mousedown for both, which does nothing here).
+// One step per pass, because the options only exist once it is open and the page renders asynchronously;
+// it is done when the dropdown itself reads "Instant Buyout". Runs in the <webview> page context.
 async function ensureInstantBuyout(el) {
   const code = `(function(){
     var bars = document.querySelectorAll('.search-bar .multiselect');
     var m = null;
     for (var i=0;i<bars.length;i++){ var s=bars[i].querySelector('.multiselect__single'); if(s && /(In Person|Instant Buyout|Online|^\\s*Any\\s*$)/i.test(s.textContent)){ m=bars[i]; break; } }
     if(!m) return 'no-ms';
-    var cur=m.querySelector('.multiselect__single'); if(cur && /instant buyout\\s*$/i.test(cur.textContent.trim())) return 'already';
-    var tags=m.querySelector('.multiselect__tags')||m; tags.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));
+    var cur=m.querySelector('.multiselect__single'); if(cur && /^\\s*instant buyout\\s*$/i.test(cur.textContent)) return 'already';
     var opts=m.querySelectorAll('.multiselect__element');
-    for (var j=0;j<opts.length;j++){ if(/^\\s*Instant Buyout\\s*$/i.test(opts[j].textContent)){ var t=opts[j].querySelector('.multiselect__option')||opts[j]; t.dispatchEvent(new MouseEvent('mousedown',{bubbles:true})); return 'set'; } }
+    if(!opts.length){ m.dispatchEvent(new FocusEvent('focus')); return 'opened'; }
+    for (var j=0;j<opts.length;j++){ if(/^\\s*Instant Buyout\\s*$/i.test(opts[j].textContent)){ var t=opts[j].querySelector('.multiselect__option')||opts[j]; t.dispatchEvent(new MouseEvent('click',{bubbles:true})); return 'clicked'; } }
     return 'no-option';
   })()`
+  let clicked = false
   for (let i = 0; i < 10; i++) {
-    try { const r = await el.executeJavaScript(code); if (r === 'set' || r === 'already') return r } catch { ignoredError('inspect trade page') }
-    await sleep(900)
+    try {
+      const r = await el.executeJavaScript(code)
+      if (r === 'already') return clicked ? 'set' : 'already'
+      if (r === 'clicked') clicked = true
+    } catch { ignoredError('inspect trade page') }
+    await sleep(clicked ? 300 : 900)
   }
   // Gave up: report what the dropdown actually says so the caller only hints when it is truly
   // NOT Instant Buyout (a slow load that lands there anyway must not raise a false hint).
@@ -332,8 +339,9 @@ export default function WorkspaceView({ league, visible = true }) {
   // restore-on-remount with no imperative navigation.
   const readAddress = () => {
     const n = activeId ? useWorkspace.getState().nodeById(activeId) : null
-    const url = n?.slug ? tradeUrl(n, league, n.live) : (n?.q && !n.degraded) ? queryUrl(n, league) : tradeHome(league)
-    return { windowKey, league, activeId, url }
+    const fromQuery = !n?.slug && !!n?.q && !n.degraded   // the row's stored query, opened as an id link
+    const url = n?.slug ? tradeUrl(n, league, n.live) : fromQuery ? queryUrl(n, league) : tradeHome(league)
+    return { windowKey, league, activeId, url, fromQuery }
   }
   const [address, setAddress] = useState(readAddress)
   if (address.windowKey !== windowKey || address.league !== league || address.activeId !== activeId) {
@@ -357,14 +365,14 @@ export default function WorkspaceView({ league, visible = true }) {
   useEffect(() => {
     const el = wv.current
     if (!isDesktop || !el) return
-    // A ?q= mount (a new tab, an EE2 query) already carries its status — forcing the dropdown would
-    // rewrite the query; only a saved search (slug) opens on whatever status the site stored.
-    if (/[?&]q=/.test(mountUrl)) return
-    if (/[?&]q=/.test(viewUrl)) return
+    // A stored query (an EE2 price check, a Mods search, Close enough) already carries its status: forcing
+    // the dropdown would rewrite it. A saved search opens on whatever status the site stored, and a new tab on
+    // whatever the site last remembered, so those two get the dropdown set.
+    if (address.fromQuery || viewUrl !== mountUrl) return
     const onReady = () => ensureInstantBuyout(el).then(r => { if (r === 'other') setNavState(s => ({ ...s, hint: 'Set delivery to Instant Buyout for travel-to-hideout' })) })
     el.addEventListener('dom-ready', onReady)
     return () => el.removeEventListener('dom-ready', onReady)
-  }, [activeId, league, wvNonce, mountUrl, viewUrl])
+  }, [activeId, league, wvNonce, mountUrl, viewUrl, address.fromQuery])
 
   // Capture a run search into the active entry. The trade SPA doesn't fire <webview> DOM
   // navigation events, but the guest webContents DOES — main forwards them here as
@@ -383,7 +391,7 @@ export default function WorkspaceView({ league, visible = true }) {
       if (phase === 'stop') { setNavState(s => ({ ...s, url, loading: false })); return }
       setNavState(s => ({ ...s, url, hint: '' }))
       const id = activeRef.current
-      if (authBouncedRef.current && id && /\/trade2?\//i.test(String(url))) {
+      if (authBouncedRef.current && id && !isAuthBounceUrl(url) && /\/trade2?\//i.test(String(url))) {
         const cur = useWorkspace.getState().nodeById(id)
         if (cur && cur.q && !cur.slug && !inHistory(id) && !relaxActiveRef.current) {
           authBouncedRef.current = false
@@ -396,7 +404,7 @@ export default function WorkspaceView({ league, visible = true }) {
       }
       const parsed = parseTradeUrl(url)
       if (!parsed || !parsed.slug || !id) return
-      const step = homeCapture.next(homeNav.current, parsed.slug)
+      const step = homeCapture.next(homeNav.current, parsed.slug, isHomeSlug)
       homeNav.current = step.state
       if (!step.capture) return
       // Race guard: the nav IPC is global (one channel for whatever webview is live). If this

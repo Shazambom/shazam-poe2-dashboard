@@ -9,7 +9,7 @@
 'use strict'
 
 const { installLog } = require('./telemetry.js')
-const { queryUrl } = require('./trade/urls.js')
+const { queryLinkText } = require('./trade/urls.js')
 
 const ITEM_MARKER = 'ee2-item'
 const QUERY_MARKER = 'ee2-query'
@@ -25,7 +25,7 @@ function postItemText(origin, raw, send = installLog) {
 
 function postQuery(intent, send = installLog) {
   if (!intent || !intent.q || intent.degraded) return
-  send(QUERY_MARKER, `origin=${intent.origin} name="${String(intent.name || '').slice(0, 60)}"\n${queryUrl({ q: intent.q }, intent.cfgLeague)}`, { max: QUERY_MAX })
+  send(QUERY_MARKER, `origin=${intent.origin} name="${String(intent.name || '').slice(0, 60)}"\n${queryLinkText({ q: intent.q }, intent.cfgLeague)}`, { max: QUERY_MAX })
 }
 
 // Attach to the integration manager's event bus and forward the diagnostics.

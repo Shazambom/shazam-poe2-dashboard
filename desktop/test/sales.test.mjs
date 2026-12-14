@@ -21,7 +21,7 @@ test('happy path: acquire → GET history → observe → POST ingest with only 
   const { f, calls, lines } = harness()
   const r = await f('Forbidden Rites')
   assert.deepEqual(calls.acquire, [POLICY])
-  assert.equal(calls.requests[0].path, '/api/trade2/history/poe2/Forbidden%20Rites')
+  assert.equal(calls.requests[0].path, '/api/trade/history/poe2/Forbidden%20Rites')
   assert.equal(calls.observe[0][0], POLICY); assert.equal(calls.observe[0][1], 200)
   assert.equal(calls.posts[0].url, 'http://127.0.0.1:8210/api/sales/ingest')
   assert.deepEqual(calls.posts[0].body, { league: 'Forbidden Rites', result: [{ item_id: 'abc', time: ROW.time, item: ROW.item, price: ROW.price }], server_time: '2026-10-04T02:00:00.000Z' })

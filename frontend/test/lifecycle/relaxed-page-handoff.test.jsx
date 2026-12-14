@@ -2,6 +2,10 @@ import { it, expect, vi } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
 import { useRelax } from '../../src/lib/useRelax.js'
 import { INSTANT_BUYOUT } from '../../src/lib/regex/trade.js'
+import { parseTradeUrl, queryOfSlug } from '../../src/lib/session.js'
+
+// The search a trade link carries: the new site takes the query as the search id (no ?q=).
+const bodyOf = (u) => { const p = parseTradeUrl(String(u)); const query = p && queryOfSlug(p.slug); return query ? { query } : null }
 
 function rareQuery(mods) {
   return {
@@ -25,7 +29,7 @@ async function switchRow({ reset, fresh }) {
     node: row, page, league: 'Demo', remountKey: row.id, prices: { divine: 1 },
   }), { initialProps: { row: first, page: null } })
   await act(async () => { await result.current.apply() })
-  const built = JSON.parse(new URL(result.current.relaxUrl).searchParams.get('q'))
+  const built = bodyOf(result.current.relaxUrl)
   expect(built.query.status).toEqual(INSTANT_BUYOUT)
   const oldPage = { search: { id: 'same-id', body: built } }
   rerender({ row: first, page: oldPage })
@@ -44,7 +48,7 @@ async function switchRow({ reset, fresh }) {
   expect(relax).toHaveBeenCalledTimes(2)
   const requested = relax.mock.calls.map(([payload]) => payload.query)
   expect(requested.map(q => q.status)).toEqual([INSTANT_BUYOUT, INSTANT_BUYOUT])
-  expect(JSON.parse(new URL(result.current.relaxUrl).searchParams.get('q')).query.status).toEqual(INSTANT_BUYOUT)
+  expect(bodyOf(result.current.relaxUrl).query.status).toEqual(INSTANT_BUYOUT)
   expect(fetch).not.toHaveBeenCalled()
   unmount()
   return requested[1].stats[0].filters.map(f => f.id)

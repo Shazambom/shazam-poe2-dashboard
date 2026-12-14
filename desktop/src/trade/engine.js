@@ -5,13 +5,15 @@
 'use strict'
 const { ignored } = require('../ignored.js')
 const WebSocket = require('ws')
-const { POE, poeRequest, poeJson, cookieHeader, userAgent } = require('./proxy.js')
+const { poeRequest, poeJson, cookieHeader, userAgent, ensureTradeSession, tradeSessionRefused } = require('./proxy.js')
 const budget = require('./budget.js')
 
 const MAX_SOCKETS = 20          // GGG closes excess live searches with code 1013
-const { FETCH_MAX: FETCH_CHUNK } = require('./urls.js')   // /fetch takes at most 10 ids per call
+const { FETCH_MAX: FETCH_CHUNK, TRADE_ORIGIN, TRADE_BASE, TRADE_API, tradeUrl } = require('./urls.js')   // /fetch takes at most 10 ids per call
 const BACKOFF_BASE = 2000
 const BACKOFF_MAX = 60000
+const UNREACHABLE_WAIT = 60000        // the trade site cannot be reached (offline, a server error): try again in a minute
+const RATE_LIMITED_WAIT = 5 * 60000   // it rate limited the handshake: retrying sooner only feeds the limit
 
 const sockets = new Map()       // itemId -> { ws, slug, league, searchId, attempts, stopped }
 /** @type {(channel: string, payload: any) => void} */
@@ -43,7 +45,7 @@ async function startSearch(itemId, league, slug, type = 'search') {
     return { ok: false, reason: 'budget' }
   }
   dlog(`[trade] startSearch item=${itemId} league="${league}" type=${type} slug=${String(slug).slice(0, 12)}…`)
-  const rec = { ws: null, slug, league, type, searchId: slug, attempts: 0, stopped: false, openedAt: 0 }
+  const rec = { ws: null, slug, league, type, searchId: slug, attempts: 0, stopped: false, openedAt: 0, holdMs: 0 }
   sockets.set(itemId, rec)
   say(`start live=${sockets.size}`)
   await _connect(itemId)
@@ -51,18 +53,33 @@ async function startSearch(itemId, league, slug, type = 'search') {
   return { ok: true }
 }
 
+// Rejected: no longer live (it leaves the count) and not retried; the renderer offers the reconnect.
+function rejected(itemId, rec) {
+  rec.stopped = true
+  clearTimeout(rec.timer)
+  if (sockets.get(itemId) === rec) sockets.delete(itemId)
+  _sink('trade:search-state', { itemId, state: 'auth', message: 'Reconnect your PoE session' })
+  emitState()
+}
+
 async function _connect(itemId) {
   const rec = sockets.get(itemId)
   if (!rec || rec.stopped) return
-  const url = `wss://www.pathofexile.com/api/trade2/live/poe2/${encodeURIComponent(rec.league)}/${rec.searchId}`
-  const referer = `${POE}/trade2/search/poe2/${encodeURIComponent(rec.league)}/${rec.searchId}`
+  const url = `${TRADE_ORIGIN.replace(/^https/, 'wss')}${TRADE_API}/live/poe2/${encodeURIComponent(rec.league)}/${rec.searchId}`
+  const referer = searchPage(rec)
   let ws
   try {
+    // The trade site's own cookies (handoff.js). Without a session nothing is sent and the row asks to
+    // reconnect; a site nobody can reach (offline, rate limited) is not a sign-out: the search waits.
+    const session = await ensureTradeSession()
+    if (rec.stopped || sockets.get(itemId) !== rec) return
+    if (session === 'auth') { say('no trade session'); rejected(itemId, rec); return }
+    if (session !== 'ok') { say('trade site unreachable'); _scheduleReconnect(itemId, 'trade site unreachable', UNREACHABLE_WAIT); return }
     ws = new WebSocket(url, {
       headers: {
-        'Cookie': await cookieHeader(),
+        'Cookie': await cookieHeader(TRADE_ORIGIN),
         'User-Agent': userAgent(),
-        'Origin': POE,
+        'Origin': TRADE_ORIGIN,
         'Referer': referer,
       },
       handshakeTimeout: 15000,
@@ -90,14 +107,11 @@ async function _connect(itemId) {
   ws.on('unexpected-response', (_req, res) => {
     const code = res.statusCode
     console.log(`[trade] WS unexpected-response item=${itemId} HTTP ${code}`)
-    if (code === 401 || code === 403) {
-      // Rejected: no longer live (it leaves the count) and not retried; the renderer offers the reconnect.
-      rec.stopped = true
-      clearTimeout(rec.timer)
-      if (sockets.get(itemId) === rec) sockets.delete(itemId)
-      _sink('trade:search-state', { itemId, state: 'auth', message: 'Reconnect your PoE session' })
-      emitState()
-    } else _sink('trade:search-state', { itemId, state: 'error', message: `HTTP ${code}` })
+    if (code === 401 || code === 403) { tradeSessionRefused(); rejected(itemId, rec) }
+    else {
+      if (code === 429) rec.holdMs = RATE_LIMITED_WAIT   // the close that follows waits this long before the next try
+      _sink('trade:search-state', { itemId, state: 'error', message: code === 429 ? 'Rate limited' : `HTTP ${code}` })
+    }
     logRejection(res, () => { try { ws.terminate() } catch (e) { ignored('live-search:terminate', e) } })
   })
   ws.on('close', (code) => {
@@ -107,7 +121,9 @@ async function _connect(itemId) {
     rec.openedAt = 0
     dlog(`[trade] WS close item=${itemId} code=${code}`)
     if (code === 1013) { _sink('trade:search-state', { itemId, state: 'error', message: 'Too many live searches' }); _scheduleReconnect(itemId, '1013', 30000); return }
-    _scheduleReconnect(itemId, `closed ${code}`)
+    const hold = rec.holdMs || 0
+    rec.holdMs = 0
+    _scheduleReconnect(itemId, `closed ${code}`, hold)
   })
   ws.on('error', (e) => {
     console.log(`[trade] WS error item=${itemId}: ${String(e.message || e)}`)
@@ -150,22 +166,45 @@ function _scheduleReconnect(itemId, why, minDelay = 0) {
   rec.timer = setTimeout(() => _connect(itemId), delay)
 }
 
+const searchPage = (rec) => tradeUrl({ type: 'search', slug: rec.searchId }, rec.league, false)
+
+// What one fetch call asks for. The site's live message is one token (a JWT) standing for its new listings,
+// fetched by itself, as the site's own page does; plain listing ids go ten to a call.
+function fetchChunks(ids) {
+  const out = []
+  let plain = []
+  for (const id of ids) {
+    if (String(id).includes('.')) { out.push([id]); continue }
+    if (!plain.length) out.push(plain)
+    plain.push(id)
+    if (plain.length === FETCH_CHUNK) plain = []
+  }
+  return out
+}
+
 async function _onPingIds(itemId, ids) {
   const rec = sockets.get(itemId)
   if (!rec) return
-  for (let i = 0; i < ids.length; i += FETCH_CHUNK) {
-    const chunk = ids.slice(i, i + FETCH_CHUNK)
+  for (const chunk of fetchChunks(ids)) {
+    if (await ensureTradeSession() === 'auth') return   // nothing would be sent: nothing is reserved
     try { await budget.acquire('trade-fetch') } catch (e) { _sink('trade:engine-error', { itemId, reason: 'rate', message: e.message }); return }
-    const path = `/api/trade2/fetch/${chunk.join(',')}?query=${rec.searchId}&realm=poe2`
-    const resp = await poeRequest({ path, referer: `${POE}/trade2/search/poe2/${encodeURIComponent(rec.league)}/${rec.searchId}` })
+    const path = `${TRADE_API}/fetch/${chunk.join(',')}?query=${rec.searchId}&realm=poe2`
+    const resp = await poeRequest({ path, referer: searchPage(rec) })
     budget.observe('trade-fetch', resp.status, resp.headers)
     if (resp.status === 429) { _sink('trade:engine-error', { itemId, reason: 'rate', message: 'fetch 429' }); return }
-    const data = poeJson(resp)
-    let n = 0
-    for (const r of (data?.result || [])) {
-      const ping = _normalize(itemId, rec, r)
-      if (ping) { _sink('trade:ping', ping); n++; if (n === 1) dlog(`[trade] fetched ${data.result.length}; ping="${ping.item?.name || ping.item?.typeLine}" ${ping.price ? ping.price.amount + ' ' + ping.price.currency : ''} ${ping.online} token=${ping.token ? 'yes' : 'NO'}`) }
-    }
+    emitPings(itemId, rec, poeJson(resp))
+  }
+}
+
+// One ping per fetched listing.
+function emitPings(itemId, rec, data) {
+  let n = 0
+  for (const r of (data?.result || [])) {
+    const ping = _normalize(itemId, rec, r)
+    if (!ping) continue
+    _sink('trade:ping', ping)
+    n++
+    if (n === 1) dlog(`[trade] fetched ${data.result.length}; ping="${ping.item?.name || ping.item?.typeLine}" ${ping.price ? ping.price.amount + ' ' + ping.price.currency : ''} ${ping.online} token=${ping.token ? 'yes' : 'NO'}`)
   }
 }
 
@@ -218,10 +257,11 @@ function stopAll() { for (const id of [...sockets.keys()]) stopSearch(id) }
 // The manual teleport (the PingButton's one click). One call per human click; POST the
 // hideout_token to travel to the seller's hideout. Returns { success } or throws.
 async function teleport(token) {
+  if (await ensureTradeSession() === 'auth') return { success: false, status: 401 }   // nothing would be sent: nothing is reserved
   await budget.acquire('trade-whisper')
   const resp = await poeRequest({
-    method: 'POST', path: '/api/trade2/whisper',
-    body: { token }, referer: `${POE}/trade2`,
+    method: 'POST', path: `${TRADE_API}/whisper`,
+    body: { token }, referer: TRADE_BASE,
   })
   budget.observe('trade-whisper', resp.status, resp.headers)
   if (resp.status === 429) throw new budget.RateLimitError(30)

@@ -10,8 +10,8 @@ import { createRequire } from 'node:module'
 const require = createRequire(import.meta.url)
 const T = require('../src/trade/tap.js')
 
-const POE = 'https://www.pathofexile.com'
-const SEARCH_URL = `${POE}/api/trade2/search/poe2/Forbidden%20Rites`
+const POE = 'https://pathofexile2.com'
+const SEARCH_URL = `${POE}/api/trade/search/poe2/Forbidden%20Rites`
 const BODY = { query: { status: { option: 'securable' }, type: 'Revelatory Wombgift' }, sort: { price: 'asc' } }
 const SEARCH_RES = { id: 'Q1', complexity: 3, result: ['a', 'b', 'c'], total: 3, inexact: false }
 const listing = (id, amount, currency) => ({ id, listing: { method: 'psapi', price: { type: '~b/o', amount, currency }, account: { name: 'SECRET#1' }, stash: { name: 'S' }, hideout_token: 'TOKEN', whisper: 'w' }, item: { name: 'Hidden', typeLine: 'T' } })
@@ -63,7 +63,7 @@ test('the page\'s search is passed on: its query, result order and total', async
 
 test('listings carry only id, amount and currency: no account, stash, token, whisper or item', async () => {
   const h = run({ bodies: { f1: JSON.stringify(FETCH_RES) } })
-  req(h.dbg, 'f1', `${POE}/api/trade2/fetch/b,x,a?query=Q1&realm=poe2`)
+  req(h.dbg, 'f1', `${POE}/api/trade/fetch/b,x,a?query=Q1&realm=poe2`)
   done(h.dbg, 'f1'); await tick()
   assert.deepEqual(h.events(), [{ kind: 'fetch', wcId: 7, searchId: 'Q1', rows: [{ id: 'b', amount: 17, currency: 'chaos' }, { id: 'a', amount: 105, currency: 'vaal' }] }])
   assert.doesNotMatch(JSON.stringify(h.sent), /SECRET|TOKEN|stash|whisper|Hidden/)
@@ -71,7 +71,7 @@ test('listings carry only id, amount and currency: no account, stash, token, whi
 
 test('the site\'s price-filter options are passed on, and replayed to the next window that attaches', async () => {
   const h = run({ bodies: { d1: JSON.stringify(FILTERS_RES) } })
-  req(h.dbg, 'd1', `${POE}/api/trade2/data/filters`)
+  req(h.dbg, 'd1', `${POE}/api/trade/data/filters`)
   done(h.dbg, 'd1'); await tick()
   const opts = { kind: 'options', wcId: 7, price: [{ id: 'chaos', text: 'Chaos Orb' }, { id: 'vaal', text: 'Vaal Orb' }] }
   assert.deepEqual(h.events(), [opts])
@@ -90,7 +90,7 @@ test('base64-encoded bodies are decoded', async () => {
 test('it only ever sends Network.enable and Network.getResponseBody', async () => {
   const h = run({ bodies: { r1: JSON.stringify(SEARCH_RES), f1: JSON.stringify(FETCH_RES) } })
   req(h.dbg, 'r1', SEARCH_URL, 'POST', JSON.stringify(BODY)); done(h.dbg, 'r1')
-  req(h.dbg, 'f1', `${POE}/api/trade2/fetch/b?query=Q1&realm=poe2`); done(h.dbg, 'f1')
+  req(h.dbg, 'f1', `${POE}/api/trade/fetch/b?query=Q1&realm=poe2`); done(h.dbg, 'f1')
   h.dbg.emit('detach', {}, 'canceled_by_user'); h.contents.emit('devtools-closed')
   await tick()
   assert.ok(h.commands.length >= 3)
@@ -100,7 +100,7 @@ test('it only ever sends Network.enable and Network.getResponseBody', async () =
 
 test('other pages, other hosts and the bulk exchange are ignored; their bodies are never read', async () => {
   const h = run({ bodies: {} })
-  for (const [id, url] of [['x1', `${POE}/api/trade2/exchange/poe2/Standard`], ['x2', `${POE}/trade2/search/poe2/Standard`], ['x3', 'https://evil.example/api/trade2/search/poe2/X'], ['x4', `${POE}/api/trade2/data/static`]]) {
+  for (const [id, url] of [['x1', `${POE}/api/trade/exchange/poe2/Standard`], ['x2', `${POE}/trade/search/poe2/Standard`], ['x3', 'https://evil.example/api/trade/search/poe2/X'], ['x4', `${POE}/api/trade/data/static`]]) {
     req(h.dbg, id, url, 'POST', '{}'); done(h.dbg, id)
   }
   await tick()
@@ -158,9 +158,9 @@ test('the page\'s own search/fetch rate-limit headers are reported to the budget
   T.attachTap(f.contents, () => {}, () => {}, (policy, status, headers) => seen.push([policy, status, Object.entries(headers).find(([k]) => k.toLowerCase() === 'x-rate-limit-account-state')?.[1]]))
   const res = (requestId, status, extra = {}) => f.dbg.emit('message', {}, 'Network.responseReceived', { requestId, response: { status, headers: { 'X-Rate-Limit-Rules': 'Account', 'X-Rate-Limit-Account-State': '3:4:0', ...extra } } })
   req(f.dbg, 'r1', SEARCH_URL, 'POST', JSON.stringify(BODY)); res('r1', 200)
-  req(f.dbg, 'f1', `${POE}/api/trade2/fetch/b?query=Q1&realm=poe2`); res('f1', 429)
-  req(f.dbg, 'd1', `${POE}/api/trade2/data/filters`); res('d1', 200)
-  req(f.dbg, 'x1', `${POE}/trade2/search/poe2/Standard`); res('x1', 200)
+  req(f.dbg, 'f1', `${POE}/api/trade/fetch/b?query=Q1&realm=poe2`); res('f1', 429)
+  req(f.dbg, 'd1', `${POE}/api/trade/data/filters`); res('d1', 200)
+  req(f.dbg, 'x1', `${POE}/trade/search/poe2/Standard`); res('x1', 200)
   await tick()
   assert.deepEqual(seen, [['trade-search', 200, '3:4:0'], ['trade-fetch', 429, '3:4:0']])
 })
@@ -173,9 +173,9 @@ test('cached responses are not reported to the budget; a malformed league escape
   T._resetForTests()
   T.attachTap(f.contents, () => {}, () => {}, (policy) => seen.push(policy))
   const res = (requestId, extra) => f.dbg.emit('message', {}, 'Network.responseReceived', { requestId, response: { status: 200, headers: { 'X-Rate-Limit-Rules': 'Ip' }, ...extra } })
-  req(f.dbg, 'f1', `${POE}/api/trade2/fetch/b?query=Q1&realm=poe2`); res('f1', { fromDiskCache: true })
-  req(f.dbg, 'f2', `${POE}/api/trade2/fetch/b?query=Q1&realm=poe2`); res('f2', { fromPrefetchCache: true })
-  req(f.dbg, 'f3', `${POE}/api/trade2/fetch/b?query=Q1&realm=poe2`); res('f3', {})
+  req(f.dbg, 'f1', `${POE}/api/trade/fetch/b?query=Q1&realm=poe2`); res('f1', { fromDiskCache: true })
+  req(f.dbg, 'f2', `${POE}/api/trade/fetch/b?query=Q1&realm=poe2`); res('f2', { fromPrefetchCache: true })
+  req(f.dbg, 'f3', `${POE}/api/trade/fetch/b?query=Q1&realm=poe2`); res('f3', {})
   assert.deepEqual(seen, ['trade-fetch'], 'only the network response')
-  assert.doesNotThrow(() => req(f.dbg, 'bad', `${POE}/api/trade2/search/poe2/Std%E0%`, 'POST', '{}'))
+  assert.doesNotThrow(() => req(f.dbg, 'bad', `${POE}/api/trade/search/poe2/Std%E0%`, 'POST', '{}'))
 })

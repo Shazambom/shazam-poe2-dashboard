@@ -5,10 +5,10 @@ export function shouldAcceptNav(payload, myWcId) {
   return payload.wcId === myWcId
 }
 
-// A new tab opens the Instant Buyout home (session.js tradeHome, a ?q= URL): the site runs that empty
-// search and lands on its slug. That first slug is the page's own, not a search the user ran, so it is
-// never saved into the row; every slug after it (the user's searches from the tab) is. Pure.
+// A new tab opens the Instant Buyout home (session.js tradeHome): the page's address is that empty search's
+// own id. It is the page's, not a search the user ran, so a home tab never saves it into the row (isHome:
+// session.js isHomeSlug); every other id (the user's searches from the tab) is saved. Pure.
 export const homeCapture = {
-  start: (onHome) => ({ skip: !!onHome }),
-  next: (state, slug) => (state.skip && slug ? { capture: false, state: { skip: false } } : { capture: !!slug, state }),
+  start: (onHome) => ({ home: !!onHome }),
+  next: (state, slug, isHome = () => false) => ({ capture: !!slug && !(state.home && isHome(slug)), state }),
 }

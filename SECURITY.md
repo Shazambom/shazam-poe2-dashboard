@@ -20,7 +20,8 @@ A stable Arbiter install only talks to these external hosts:
 
 | Host | Why Arbiter contacts it |
 |---|---|
-| `www.pathofexile.com` | Embedded trade2 site, live searches, merchant history, league list, static currency/item catalog, and login. |
+| `pathofexile2.com` | Embedded PoE2 trade site, searches, live searches, merchant history and travel-to-hideout, with the session handed over from the `www.pathofexile.com` login. |
+| `www.pathofexile.com` | Login and account name, league list and static currency/item catalog. |
 | `api.pathofexile.com` | Official Path of Exile OAuth API (only if OAuth is connected). |
 | `web.poecdn.com` | GGG's public hourly Currency Exchange digest and official item/currency icons. |
 | `api.poe2scout.com` | Past-league price history used for cross-league economy charts. |

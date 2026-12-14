@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const SCRIPT = fileURLToPath(new URL('../scripts/webview.mjs', import.meta.url))
-const TRADE = 'https://www.pathofexile.com/trade2/search/poe2/Standard'
+const TRADE = 'https://pathofexile2.com/trade/search/poe2/Standard'
 
 // A fake CDP /json endpoint listing `targets`; resolves to its port and a close().
 function fakeCdp(targets) {

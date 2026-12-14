@@ -9,7 +9,7 @@ const path = require('node:path')
 
 const { budgeted } = require('./budget.js')
 const { lazyAsync } = require('./lazy.js')
-const { TRADE_BASE, FETCH_MAX, INSTANT_BUYOUT } = require('./urls.js')
+const { TRADE_BASE, TRADE_API, FETCH_MAX, INSTANT_BUYOUT } = require('./urls.js')
 
 const SEARCH_POLICY = 'trade-search'
 const FETCH_POLICY = 'trade-fetch'
@@ -78,13 +78,13 @@ function makeQueryPricer({ request, budget, log = () => {}, tag = 'query-price' 
     let s = kept.get(key)
     if (!s || Date.now() - s.at > KEEP_MS) {
       const body = { query: { ...query.query, status: INSTANT_BUYOUT }, sort: { price: 'asc' } }
-      const search = await budgeted(deps, SEARCH_POLICY, { method: 'POST', path: `/api/trade2/search/poe2/${encodeURIComponent(lg)}`, body, referer: home })
+      const search = await budgeted(deps, SEARCH_POLICY, { method: 'POST', path: `${TRADE_API}/search/poe2/${encodeURIComponent(lg)}`, body, referer: home })
       if (!search.ok) { log(`${tag} status=${search.status ?? search.error} step=search`); return search }
       s = searchKept(search.data)
     }
     const { id, ids, total } = s
     if (!ids.length || !id) { kept.delete(key); log(`${tag} status=200 total=0`); return { ok: true, total, listings: [] } }
-    const fetched = await budgeted(deps, FETCH_POLICY, { method: 'GET', path: `/api/trade2/fetch/${ids.join(',')}?query=${id}&realm=poe2`, referer: `${home}/${id}` })
+    const fetched = await budgeted(deps, FETCH_POLICY, { method: 'GET', path: `${TRADE_API}/fetch/${ids.join(',')}?query=${id}&realm=poe2`, referer: `${home}/${id}` })
     if (!fetched.ok) return fetchFailed(fetched, key, s)
     kept.delete(key)
     const listings = listingPrices(fetched.data)

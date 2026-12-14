@@ -89,11 +89,11 @@ test('hard cap: at most 1 trade-search + 1 trade-fetch (top 10) even when 50+ id
   assert.equal(h.calls.requests.length, 2)
   const [searchReq, fetchReq] = h.calls.requests
   assert.equal(searchReq.method, 'POST')
-  assert.equal(searchReq.path, '/api/trade2/search/poe2/Dawn%20of%20the%20Hunt')
+  assert.equal(searchReq.path, '/api/trade/search/poe2/Dawn%20of%20the%20Hunt')
   assert.deepEqual(searchReq.body.query.status, { option: 'securable' })
   assert.deepEqual(searchReq.body.sort, { price: 'asc' })
   assert.equal(fetchReq.method, 'GET')
-  assert.equal(fetchReq.path, `/api/trade2/fetch/${Array.from({ length: 10 }, (_, i) => ID(i + 1)).join(',')}?query=RX1&realm=poe2`)
+  assert.equal(fetchReq.path, `/api/trade/fetch/${Array.from({ length: 10 }, (_, i) => ID(i + 1)).join(',')}?query=RX1&realm=poe2`)
   assert.doesNotMatch(JSON.stringify(r), /SECRET|PrivateTab|whisper|hideout_token/)
 })
 

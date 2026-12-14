@@ -95,3 +95,26 @@ test("budgeted: passes on the site's clock time when it answers with one", async
     { ok: true, status: 200, data: {}, date: 'Sun, 04 Oct 2026 02:00:00 GMT' })
   assert.deepEqual(await budgeted(deps({}), 'p', { path: '/x' }), { ok: true, status: 200, data: {} })
 })
+
+// Review, 2026-12-13: with no session on the trade site the request is never sent, but its slot was already
+// reserved: opening Sales signed out spent the one history request per five minutes, so the fetch after
+// Connect was refused as rate limited although the site had seen nothing.
+test('budgeted: without a trade session nothing is reserved and nothing is sent; an unreachable site is still tried', async () => {
+  const { budgeted } = budget
+  const calls = []
+  const deps = (verdict) => ({
+    ready: async () => verdict,
+    request: async () => { calls.push('request'); return { status: 200, headers: {}, body: '{}' } },
+    budget: { acquire: async () => { calls.push('acquire') }, observe: () => { calls.push('observe') } },
+  })
+  assert.deepEqual(await budgeted(deps('auth'), 'trade-history', { path: '/x' }), { ok: false, error: 'auth', status: 401 })
+  assert.deepEqual(calls, [])
+  assert.equal((await budgeted(deps('unreachable'), 'trade-history', { path: '/x' })).ok, true)
+  assert.deepEqual(calls, ['acquire', 'request', 'observe'])
+  calls.length = 0
+  assert.equal((await budgeted(deps('ok'), 'trade-history', { path: '/x' })).ok, true)
+  assert.deepEqual(calls, ['acquire', 'request', 'observe'])
+  // No ready dep (a test double, an older caller): as before.
+  const full = deps('auth')
+  assert.equal((await budgeted({ request: full.request, budget: full.budget }, 'trade-history', { path: '/x' })).ok, true)
+})

@@ -15,7 +15,7 @@ const {
   FETCH_POLICY,
 } = require('./listings.js')
 const { lookupItemMods, ITEM_MOD_FIELDS } = require('./modsearch.js')
-const { TRADE_BASE, FETCH_MAX, INSTANT_BUYOUT } = require('./urls.js')
+const { POE_ORIGIN, TRADE_BASE, TRADE_API, FETCH_MAX, INSTANT_BUYOUT } = require('./urls.js')
 
 const MAX_SHOP_ITEMS = 50
 const MAX_ACCOUNT_LEN = 80
@@ -191,7 +191,7 @@ function makeMerchantFetcher({ request, budget, log = () => {}, wait = defaultWa
           const r = await request({
             method: 'GET',
             path: '/my-account',
-            referer: 'https://www.pathofexile.com/',
+            referer: `${POE_ORIGIN}/`,
             accept: 'text/html,application/xhtml+xml',
             xhr: false,
           })
@@ -223,7 +223,7 @@ function makeMerchantFetcher({ request, budget, log = () => {}, wait = defaultWa
       const batch = batchIds.slice(i, i + FETCH_MAX)
       const f = await waitedBudgeted(deps, FETCH_POLICY, {
         method: 'GET',
-        path: `/api/trade2/fetch/${batch.join(',')}?query=${searchId}&realm=poe2`,
+        path: `${TRADE_API}/fetch/${batch.join(',')}?query=${searchId}&realm=poe2`,
         referer: `${home}/${searchId}`,
       }, signal, wait, { spare: SPARE })
       if (!f.ok) {
@@ -282,7 +282,7 @@ function makeMerchantFetcher({ request, budget, log = () => {}, wait = defaultWa
     }
     const s = await waitedBudgeted(deps, SEARCH_POLICY, {
       method: 'POST',
-      path: `/api/trade2/search/poe2/${encodeURIComponent(lg)}`,
+      path: `${TRADE_API}/search/poe2/${encodeURIComponent(lg)}`,
       body,
       referer: home,
     }, signal, wait, { spare: SPARE })

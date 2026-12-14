@@ -38,8 +38,8 @@ test('one fetch of the given ids for the given search, under trade-fetch, throug
   assert.equal(h.calls.requests.length, 1)
   const req = h.calls.requests[0]
   assert.equal(req.method, 'GET')
-  assert.equal(req.path, `/api/trade2/fetch/${ID(1)},${ID(2)}?query=Q1&realm=poe2`)
-  assert.equal(req.referer, 'https://www.pathofexile.com/trade2/search/poe2/Forbidden%20Rites/Q1')
+  assert.equal(req.path, `/api/trade/fetch/${ID(1)},${ID(2)}?query=Q1&realm=poe2`)
+  assert.equal(req.referer, 'https://pathofexile2.com/trade/search/poe2/Forbidden%20Rites/Q1')
   assert.deepEqual(h.calls.observe, [['trade-fetch', 200]])
 })
 
@@ -79,7 +79,7 @@ test('a real search id (gzip slug form) is accepted and goes into the fetch unto
   const h = harness()
   const r = await h.fetchListings({ league: 'Forbidden Rites', searchId: REAL_SEARCH_ID, ids: [ID(1)] })
   assert.equal(r.ok, true, JSON.stringify(r))
-  assert.equal(h.calls.requests[0].path, `/api/trade2/fetch/${ID(1)}?query=${REAL_SEARCH_ID}&realm=poe2`)
+  assert.equal(h.calls.requests[0].path, `/api/trade/fetch/${ID(1)}?query=${REAL_SEARCH_ID}&realm=poe2`)
 })
 
 // The budget can refuse for now with a delay. The fetcher waits that delay (capped at 10 s) and tries once more,
@@ -168,7 +168,7 @@ test('recheck: one search (Instant Buyout, cheapest first), then the first ten a
   assert.equal(r.searchId, 'S7'); assert.equal(r.ids.length, 100); assert.equal(r.total, 300)
   assert.deepEqual(calls.acquire.map(([p]) => p), ['trade-search', 'trade-fetch', 'trade-fetch'])
   const [search, first, sample] = calls.requests
-  assert.equal(search.method, 'POST'); assert.equal(search.path, '/api/trade2/search/poe2/Forbidden%20Rites')
+  assert.equal(search.method, 'POST'); assert.equal(search.path, '/api/trade/search/poe2/Forbidden%20Rites')
   assert.deepEqual(search.body.query.status, { option: 'securable' }, 'always Instant Buyout')
   assert.deepEqual(search.body.sort, { price: 'asc' })
   assert.equal(search.body.query.type, 'Revelatory Wombgift')

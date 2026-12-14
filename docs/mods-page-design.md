@@ -325,7 +325,7 @@ frontend/src/lib/mods/
 backend/app/modpool.py   the producer: derive → assemble → store; pools()/pool()/currencies() for the endpoints; refresh() for shazam
   defaults.js       defaults, merge(stored)
   currency.js       the 16 bounded currencies: { id, name, floor, cap, group } (the index above; hand-maintained like data/regex/pools until the game tables are fetchable)
-  trade.js          PURE: familyQuery(pool, family) → trade2 query, Instant Buyout, reusing regex/trade.js
+  trade.js          PURE: familyQuery(pool, family) → trade-site query, Instant Buyout, reusing regex/trade.js
   session.js        module store: expanded Set per pool
 frontend/test/            mods-pool, mods-settings;  backend/tests/test_modpool.py with fixtures/mods (a trimmed export + page cuts)
 ```

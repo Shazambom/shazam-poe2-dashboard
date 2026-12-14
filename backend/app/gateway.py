@@ -28,6 +28,12 @@ from .config import USER_AGENT
 log = logging.getLogger(__name__)
 
 SAFETY = 0.5  # use at most half of any advertised window
+# Listing fetches run closer to the limit (owner, 2026-12-14: don't block traffic the site isn't refusing):
+# every live-search message costs one fetch, as on GGG's own page, and at half five armed searches were
+# refused at 50 per five minutes against 100 allowed. 0.8 is where STATE_HOLD stops on the site's own
+# counter anyway; the rest is left to the account's other machine.
+FETCH_SAFETY = 0.8
+PRESSURE_MIN_WINDOW_S = 60  # Policy.pressure reads windows at least this long
 STATE_HOLD = 0.8  # if a window is >80% spent, hold until it rolls
 DEFAULT_TIMEOUT = 30
 
@@ -54,6 +60,7 @@ class Policy:
     )  # (hits, window_s, limit) as the site last reported
     last_states_at: float = 0.0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    safety: float = SAFETY  # the share of an advertised window this policy uses
 
     def __post_init__(self) -> None:
         self.limiter = Limiter(self.rates)
@@ -88,6 +95,18 @@ class Policy:
             if lim and now - self.last_states_at < win
         ]
         return max(0.0, min(free, default=1.0))
+
+    def pressure(self, now: float | None = None) -> float:
+        """The used share (0–1) of the fullest window of a minute or longer the site last reported: how
+        close this budget is to the site's own limit. Shorter windows are bursts, gone before anyone could
+        act on them. A window that has rolled over since it was reported counts as empty."""
+        now = time.time() if now is None else now
+        used = [
+            hits / lim
+            for hits, win, lim in self.last_states
+            if lim and win >= PRESSURE_MIN_WINDOW_S and now - self.last_states_at < win
+        ]
+        return min(1.0, max(used, default=0.0))
 
     def _spare_wait(self, spare: float, now: float) -> float:
         """Seconds until every window has `spare` of its share free again (0 when it has)."""
@@ -188,7 +207,7 @@ class Policy:
         if advertised and advertised != self.advertised:
             self.advertised = advertised
             rates = _rate_chain(
-                [(max(1, int(lim * SAFETY)), win) for lim, win, _ in advertised]
+                [(max(1, int(lim * self.safety)), win) for lim, win, _ in advertised]
             )
             try:
                 limiter = Limiter(rates)
@@ -222,6 +241,9 @@ class Policy:
             "penalty_remaining_s": max(0.0, self.penalty_until - time.time()),
             "requests": self.requests,
             "throttled": self.throttled,
+            "pressure": round(self.pressure(), 3),
+            # The answer the Live page shows a banner on: at the share this budget holds at, or past it.
+            "near_limit": self.pressure() >= STATE_HOLD,
             "state": self.last_headers.get("x-rate-limit-ip-state")
             or self.last_headers.get("x-rate-limit-account-state"),
         }
@@ -286,6 +308,7 @@ POLICIES: dict[str, Policy] = {
             "trade-fetch",
             [Rate(1, Duration.SECOND), Rate(20, Duration.MINUTE)],
             ("www.pathofexile.com",),
+            safety=FETCH_SAFETY,
         ),
         Policy(
             "trade-whisper",

@@ -470,10 +470,53 @@ run through the real `Graph.build` and route search.
 
 Design and arena record: [`reprice-design.md`](./reprice-design.md).
 
+- **Two GGG sites** (owner, 2026-12-13; `desktop/src/trade/urls.js` holds the constants and `originFor(path)`).
+  PoE2 trade lives on **`pathofexile2.com`**: the page at `/trade/search/poe2/<league>/<id>`, the API at
+  `/api/trade/{search,fetch,live,whisper,history,data}` (same request shapes as the old `/api/trade2`).
+  `www.pathofexile.com` keeps the account (login, `/my-account`) and its `/trade` is **PoE1's**: a PoE2 league
+  there is rewritten to PoE1's current league. The old `www.pathofexile.com/trade2` still answers search and
+  fetch but its live socket returns 401 for everyone, on GGG's own page too. `proxy.js` `poeRequest` sends a
+  path to the site that owns it. The backend's unauthenticated `data/static` and `data/leagues` calls stay on
+  the old host: the new site answers those only to a signed-in session.
+  - **The sign-in handoff** (`trade/handoff.js`, wired in `proxy.js`): pathofexile2.com keeps its own cookies
+    (`POESESSID`, `cf_clearance`), set only when one of its pages loads in the app's browser session and
+    signs itself in through `/oauth` on both sites (about 4.5 s, measured). `ensureTradeSession()` answers one
+    of three verdicts: `ok`; `auth` (nothing is sent, requests answer 401 before a budget slot is reserved, a
+    live row shows "Reconnect"); `unreachable` (offline, a rate limit, Cloudflare's check in the way: **not** a
+    sign-out — requests are still tried so the real error shows, a live row waits a minute and retries).
+    The cookie jar says whether a session exists (no request); a refused request (401) doubts the jar, and
+    the next request loads the trade page once in a hidden window. `pageVerdict` reads what that window
+    shows each second: resting on `/trade/search` with the cookie = `ok`; resting on a login form = `auth`;
+    failed to load, or still on Cloudflare's check when the wait ends = `unreachable`. Connect runs the
+    handoff again, unawaited, and may show the page (a check only a person can pass, or the login form); a
+    sign-in or sign-out outdates any run in flight. Telemetry: one `live` line per handoff
+    (`handoff ok|auth|unreachable shown=… ms=…`).
+  - **The site is never asked whether the session works.** There is no cheap probe: `data/leagues` wants a
+    token only the page holds (401 to a signed-in cookie session), `data/filters` answers everyone. And
+    asking `data/leagues` every 1.5 s during a handoff got the session rate limited by Cloudflare (429, its
+    "Just a moment" page, then a "Verify you are human" box that lasted about 25 minutes). A failed handoff
+    is remembered for 30 s and not repeated for 5 min. A live handshake answered 429 waits 5 min.
+  - **No `?q=` links on the new site** (measured 2026-12-14): the page ignores `?q=` and opens an empty form
+    on "Any". A search's id IS its query (the JSON, gzipped, base64url), and the site accepts one built
+    locally, so `frontend/src/lib/session.js` `queryUrl` opens a stored query as an id link (`slugOf`, fflate;
+    no request). An empty search's id is refused ("Failed to load search state. The search is no longer
+    valid."), so a new tab (`tradeHome`) is the bare search page and `WorkspaceView` `ensureInstantBuyout`
+    sets the dropdown: it opens on a `focus` event and an option is chosen with a `click` (the old site's
+    took `mousedown`). A home tab never saves an empty search (`isHomeSlug`). Main (`trade/urls.js`
+    `queryUrl`) keeps the `?q=` text form for diagnostic lines only.
+  - **Listing fetches and the limit** (measured on GGG's own page, 2026-12-14): every live message costs one
+    `fetch`, sent within ~10 ms, never batched (two tokens joined answer 400); a token stands for up to 5
+    listings. The fetch policy is shared with ordinary result fetches: 6 per 4 s (account), 100 per 5 min
+    and 1,000 per 3 h (IP). `gateway.py` runs `trade-fetch` at `FETCH_SAFETY = 0.8` of that (other policies
+    stay at half). `Policy.pressure()` is the used share of the fullest window of a minute or longer;
+    Trading → Live shows a banner at 0.8 while a live search runs (`liveErrors.js nearFetchLimit`, read
+    through `statusStore.loadRateLimits`). Refused listings raise one notice a minute, not one each.
+  - **A live message is one token** (`{ result: "<JWT>", count: n }`) standing for `n` new listings; it is
+    fetched alone (`fetch/<token>?query=<id>&realm=poe2`), as the site's page does.
 - **The trade tap** (`desktop/src/trade/tap.js`): Electron's debugger on every trade webview, attached from
   `app.on('web-contents-created')`. It may only send `Network.enable` and `Network.getResponseBody` (a test fails on
   anything else: a `Page.reload` sent to a webview reloads the whole app). It reads the page's own
-  `api/trade2/search`, `fetch` and `data/filters` responses and sends `trade:tap` projections (`search` body + result
+  `pathofexile2.com/api/trade/search`, `fetch` and `data/filters` responses and sends `trade:tap` projections (`search` body + result
   ids, `fetch` rows `{id, amount, currency}`, `options` = the price filter's currencies). No account, stash, token,
   whisper or item data leaves main. Re-attaches when DevTools releases the slot; a remount ends it (`target closed`)
   and the new window is attached on creation. Telemetry marker `tap`.

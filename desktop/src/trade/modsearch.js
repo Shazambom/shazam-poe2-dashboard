@@ -137,7 +137,7 @@ function rollValue(nums) {
   return Number.isFinite(val) ? val : null
 }
 
-// Resolve a trade2 item JSON's rolled mod lines to trade2 stat ids + numeric roll values + category,
+// Resolve a trade-site item JSON's rolled mod lines to trade stat ids + numeric roll values + category,
 // reusing the already-loaded EE2 stats.json & items.ndjson catalogue (shared with Stash → Merchant).
 async function lookupItemMods(item) {
   if (!item || typeof item !== 'object') return null
