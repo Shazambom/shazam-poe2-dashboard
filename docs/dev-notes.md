@@ -507,10 +507,40 @@ Design and arena record: [`reprice-design.md`](./reprice-design.md).
   - **Listing fetches and the limit** (measured on GGG's own page, 2026-12-14): every live message costs one
     `fetch`, sent within ~10 ms, never batched (two tokens joined answer 400); a token stands for up to 5
     listings. The fetch policy is shared with ordinary result fetches: 6 per 4 s (account), 100 per 5 min
-    and 1,000 per 3 h (IP). `gateway.py` runs `trade-fetch` at `FETCH_SAFETY = 0.8` of that (other policies
-    stay at half). `Policy.pressure()` is the used share of the fullest window of a minute or longer;
-    Trading → Live shows a banner at 0.8 while a live search runs (`liveErrors.js nearFetchLimit`, read
+    and 1,000 per 3 h (IP). `gateway.py` runs every policy at half of that. `Policy.pressure()` is the used share of the fullest
+    window of a minute or longer; Trading → Live shows a banner once it reaches the budget's share (`near_limit`)
+    while a live search runs (`liveErrors.js nearFetchLimit`, read
     through `statusStore.loadRateLimits`). Refused listings raise one notice a minute, not one each.
+  - **What a page load costs** (measured 2026-12-14): opening any search by its id sends `GET search/<id>` and
+    `POST search`, two requests on the search policy, whose account limit is 3 per 5 s. Two rows opened
+    inside five seconds reach it. The handoff therefore loads a league's bare search page
+    (`handoff.js HANDOFF_PAGE`), which signs in and runs no search; the site's `/trade` restores the last
+    search. Hidden handoffs are at least a minute apart. The embedded page's own 429s are one `tap` line
+    (`tap 429 trade-search retry-after=…`).
+  - **0.3.24-beta.1 lessons:** listing fetches ran at 80% of the limit, exactly where `STATE_HOLD` penalises,
+    and the owner was rate limited at once; back to half. The Instant Buyout dropdown step is for a new tab
+    only and clicks once (a saved id and a stored query carry their status). An empty search is never
+    written into any row (`homeCapture` + `isHomeSlug`): the page lands on one after a sign-in bounce.
+  - **QA after beta.1 (2026-12-14), the Workspace in a rate-limited state:** two saved rows opened a second
+    apart are four search requests against three per five seconds: a 429, a minute's lockout, and every row
+    opened in that minute shows an empty form. So (1) a page that opens a search is held until the one before
+    it is 6 s old and until a lockout ends (`frontend/src/lib/tradePace.js`; the webview is not mounted
+    meanwhile); (2) the tap sends `{ kind: 'limited', policy, load, retryAfterS }` for every 429 the page gets,
+    and now watches the page's own `GET search/<league>/<id>` under the search budget; the Workspace shows a
+    banner with the wait and reopens the row whose load was refused (`limitStore`); (3) a row's id is replaced
+    only by a different search (`session.js sameSearch`: the site re-spells a search as it loads it); (4) one
+    live state, `armed`: the site's own "Activate Live Search" arms the row and the window is remounted off
+    `/live` (the engine runs the search; the page's own socket would fetch every listing twice), `/live` is
+    never stored or mounted, and a search with no filters is never run live. A row let through is let through
+    once: going back to it is a new, paced load.
+  - **Neon's review of that batch (2026-12-14):** the page is taken off `/live` whatever row it is (History,
+    a duplicate, no filters, none selected); the league is part of the pacing key and nothing loads before the
+    league is known; `useLiveSync` matches the engine to each armed row's search, not just its id (an edited
+    or repriced live row is stopped and started on the new search); one rule says what runs live
+    (`session.js runsLive`: armed, has a search, has a filter), used by the engine, the rail badge, the
+    Workspace chip and `armFolder`; the wait shown after a 429 is the backend's answer to `observe`
+    (`penalty_remaining_s`), never headers read in JS; a handoff page the site answered with an HTTP error is
+    not a session.
   - **A live message is one token** (`{ result: "<JWT>", count: n }`) standing for `n` new listings; it is
     fetched alone (`fetch/<token>?query=<id>&realm=poe2`), as the site's page does.
 - **The trade tap** (`desktop/src/trade/tap.js`): Electron's debugger on every trade webview, attached from

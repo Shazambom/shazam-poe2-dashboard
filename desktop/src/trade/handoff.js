@@ -12,8 +12,13 @@
 const { ignored } = require('../ignored.js')
 const { TRADE_BASE, isPoeUrl } = require('./urls.js')
 
+// The page a handoff loads: a league's bare search page. It signs the session in and runs no search; the
+// site's /trade restores the user's last search, which cost two search requests at every launch (measured
+// 2026-12-14: a page that opens a search sends GET search/<id> and POST search).
+const HANDOFF_PAGE = `${TRADE_BASE}/search/poe2/Standard`
 const HANDOFF_COOLDOWN_MS = 5 * 60 * 1000   // a handoff that did not sign in is not repeated on every request
 const HANDOFF_RECHECK_MS = 30 * 1000        // and its answer is remembered this long before the jar is looked at again
+const HANDOFF_MIN_GAP_MS = 60 * 1000        // hidden page loads are at least this far apart, whether the last one worked or not
 
 /**
  * What is known about this session on the trade site: 'ok' it has one; 'auth' it does not (sign in);
@@ -29,6 +34,7 @@ function makeHandoff({ hasSession, openPage, now = Date.now, log = () => {} }) {
   let doubt = false         // a request was refused: the cookies in the jar are not to be believed
   let lastTry = -Infinity   // when the page was last loaded for a handoff that did not sign in
   let lastNo = -Infinity    // when a handoff last did not sign in
+  let lastOpen = -Infinity  // when the page was last loaded at all (a session the site keeps refusing must not load it per request)
   /** @type {Verdict} */
   let lastVerdict = 'auth'
   let gen = 0               // bumped by a sign-in or sign-out: a run started before it no longer speaks for the session
@@ -41,9 +47,10 @@ function makeHandoff({ hasSession, openPage, now = Date.now, log = () => {} }) {
   /** @returns {Promise<Verdict>} */
   async function handOver(interactive, g) {
     const started = now()
+    lastOpen = started
     /** @type {Verdict} */
     let v = 'unreachable'
-    try { v = verdictOf(await openPage(TRADE_BASE, { show: interactive })) } catch (e) { ignored('handoff:open', e) }
+    try { v = verdictOf(await openPage(HANDOFF_PAGE, { show: interactive })) } catch (e) { ignored('handoff:open', e) }
     // One line per handoff, for beta telemetry: never a cookie, an account or a URL.
     try { log(`handoff ${v} shown=${interactive ? 'yes' : 'no'} ms=${now() - started}`) } catch (e) { ignored('handoff:log', e) }
     if (g !== gen) return v
@@ -65,6 +72,7 @@ function makeHandoff({ hasSession, openPage, now = Date.now, log = () => {} }) {
     if (!interactive && now() - lastNo < HANDOFF_RECHECK_MS) return lastVerdict
     if (!doubt && await inJar()) return 'ok'
     if (!interactive && now() - lastTry < HANDOFF_COOLDOWN_MS) return lastVerdict
+    if (!interactive && now() - lastOpen < HANDOFF_MIN_GAP_MS) return 'auth'
     return handOver(interactive, g)
   }
 
@@ -91,24 +99,26 @@ function makeHandoff({ hasSession, openPage, now = Date.now, log = () => {} }) {
   // The trade site refused a request: whatever the jar holds, the session is not what it was.
   const refused = () => { ok = false; doubt = true }
   // The user signed in (or out): hand over again at the next request, whatever was learnt before.
-  const reset = () => { gen++; ok = false; doubt = false; lastTry = -Infinity; lastNo = -Infinity }
+  const reset = () => { gen++; ok = false; doubt = false; lastTry = -Infinity; lastNo = -Infinity; lastOpen = -Infinity }
 
   return { ensure, refused, reset }
 }
 
 // --- how a handoff page ends ---------------------------------------------------------------------------
 // seen: what the window showed at each look, oldest first: { url, loading, title, cookie (the trade site's
-// session cookie is in the jar), failed (the page did not load) }. Returns a Verdict once the page has
+// session cookie is in the jar), failed (the page did not load), error (the site answered the page with an
+// HTTP error) }. Returns a Verdict once the page has
 // settled, null while it is still on its way. over: the wait has ended, so answer with what is known.
 const CHALLENGE = /just a moment/i
 const restsOn = (seen, n, test) => seen.length >= n && seen.slice(-n).every(test)
 const settled = (t) => !t.loading && !CHALLENGE.test(t.title || '')
 // Signed in: the page stays on its search (a signed-out visit is sent to /login a moment after loading).
-const onSearch = (t) => settled(t) && t.cookie && String(t.url).startsWith(`${TRADE_BASE}/search`) && !/[?&]code=/.test(t.url)
+// An error page at the search address (429, 5xx, a block) is not the search: the handoff loads that address directly.
+const onSearch = (t) => settled(t) && !t.error && t.cookie && String(t.url).startsWith(`${TRADE_BASE}/search`) && !/[?&]code=/.test(t.url)
 const onLogin = (t) => settled(t) && isPoeUrl(t.url) && /^\/login(\/|$)/i.test(new URL(t.url).pathname)
 
 /**
- * @param {Array<{ url: string, loading: boolean, title: string, cookie: boolean, failed: boolean }>} seen
+ * @param {Array<{ url: string, loading: boolean, title: string, cookie: boolean, failed: boolean, error?: boolean }>} seen
  * @param {{ over?: boolean }} [opts]
  * @returns {Verdict | null}
  */
@@ -119,7 +129,7 @@ function pageVerdict(seen, { over = false } = {}) {
   if (restsOn(seen, 3, onLogin)) return 'auth'
   if (!over) return null
   // The wait ended on a page that never settled, or on Cloudflare's check: that is not a sign-out.
-  return !last || !settled(last) ? 'unreachable' : 'auth'
+  return !last || !settled(last) || last.error ? 'unreachable' : 'auth'
 }
 
-module.exports = { makeHandoff, pageVerdict, HANDOFF_COOLDOWN_MS, HANDOFF_RECHECK_MS }
+module.exports = { makeHandoff, pageVerdict, HANDOFF_COOLDOWN_MS, HANDOFF_RECHECK_MS, HANDOFF_MIN_GAP_MS }

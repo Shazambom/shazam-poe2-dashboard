@@ -69,7 +69,7 @@ test('no request in the app is still addressed to the old trade API', () => {
 // (data/leagues wants a token only the page holds; data/filters answers everyone), and asking the site while
 // waiting got the session rate limited. So nothing is asked: the cookie jar says whether a session exists,
 // and the page itself says how a handoff ended.
-const { makeHandoff, HANDOFF_COOLDOWN_MS, HANDOFF_RECHECK_MS } = require('../src/trade/handoff.js')
+const { makeHandoff, HANDOFF_COOLDOWN_MS, HANDOFF_RECHECK_MS, HANDOFF_MIN_GAP_MS } = require('../src/trade/handoff.js')
 
 // jar: the trade site's cookies exist. page: how a handoff ends ('ok' also puts the cookies in the jar).
 function fakes({ jar = false, page = 'ok' } = {}) {
@@ -104,7 +104,9 @@ test('without a session on the new site the trade page is loaded once, out of si
   const [a, b] = await Promise.all([h.ensure(), h.ensure()])
   assert.deepEqual([a, b], ['ok', 'ok'])
   assert.equal(s.opened, 1, 'two requests at once share one handoff')
-  assert.equal(s.url, 'https://pathofexile2.com/trade')
+  // The bare search page of a league: it signs the session in and runs no search (the site's /trade restores
+  // the last search, which cost two search requests at every launch: measured 2026-12-14).
+  assert.equal(s.url, 'https://pathofexile2.com/trade/search/poe2/Standard')
   assert.deepEqual(s.opts, { show: false }, 'a handoff nobody asked for never shows a window')
   assert.equal(await h.ensure(), 'ok')
   assert.equal(s.opened, 1)
@@ -156,10 +158,12 @@ test('a refused request doubts the jar: the next one hands over again, cookies o
   h.refused()
   assert.equal(await h.ensure(), 'ok')
   assert.equal(s.opened, 1, 'the page was loaded although the cookies were there')
-  // The handoff worked: nothing is remembered against the session, so a later refusal is handed over too.
+  // The handoff worked: nothing is remembered against the session, so a later refusal is handed over too,
+  // once a minute has passed since the last page.
+  s.t += HANDOFF_MIN_GAP_MS + 1
   h.refused()
   assert.equal(await h.ensure(), 'ok')
-  assert.equal(s.opened, 2, 'the cooldown is for handoffs that failed')
+  assert.equal(s.opened, 2, 'the long cooldown is for handoffs that failed')
 })
 
 test('a handoff the user asked for (Connect) ignores the waits and may show its window, for a check only a person can pass', async () => {
@@ -209,6 +213,23 @@ test('a run outdated by a sign-out cannot mark the session as working', async ()
   assert.equal(await h.ensure(), 'auth', 'the session is looked at again, not assumed')
 })
 
+// Audit, 2026-12-14: after a handoff that worked, a refusal handed over again at once, so a session the site
+// keeps refusing loaded the page on every request.
+test('hidden handoffs are at least a minute apart, whether the last one worked or not', async () => {
+  const { s, h } = fakes()
+  assert.equal(await h.ensure(), 'ok')
+  for (let i = 0; i < 5; i++) { s.jar = false; h.refused(); await h.ensure() }
+  assert.equal(s.opened, 1, 'five refusals in a row: no new page')
+  s.t += HANDOFF_MIN_GAP_MS + 1
+  h.refused()
+  assert.equal(await h.ensure(), 'ok')
+  assert.equal(s.opened, 2)
+  // The user asking (Connect) is never held back.
+  h.refused()
+  await h.ensure({ interactive: true })
+  assert.equal(s.opened, 3)
+})
+
 test('each handoff leaves one telemetry line: how it ended, whether it was shown, how long it took', async () => {
   const good = fakes()
   await good.h.ensure()
@@ -255,4 +276,16 @@ test('when the wait ends: a check in the way or nothing loaded is unreachable; a
   assert.equal(pageVerdict([tick({ url: T, loading: true })], { over: true }), 'unreachable')
   assert.equal(pageVerdict([tick({ url: 'https://www.pathofexile.com/login' })], { over: true }), 'auth')
   assert.equal(pageVerdict([tick({ url: `${T}/search`, cookie: false })], { over: true }), 'auth')
+})
+
+// Neon's review, 2026-12-14: the handoff now loads the search address directly, so a page the site answered
+// with an error (429, 5xx, a block) sat on that address with a stale cookie in the jar and read as signed in.
+test('an error page at the search address is not a session, and is not a sign-out either', () => {
+  const T = 'https://pathofexile2.com/trade'
+  const at = (extra = {}) => ({ url: `${T}/search/poe2/Standard`, loading: false, title: 'Trade', cookie: true, failed: false, ...extra })
+  assert.equal(pageVerdict([at(), at()]), 'ok')
+  assert.equal(pageVerdict([at({ error: true }), at({ error: true })]), null, 'still waiting: never ok')
+  assert.equal(pageVerdict([at({ error: true }), at({ error: true })], { over: true }), 'unreachable')
+  const src = readFileSync(new URL('../src/trade/proxy.js', import.meta.url), 'utf8')
+  assert.match(src, /did-navigate[\s\S]{0,80}>= 400/, 'the window notes the page\'s HTTP status')
 })

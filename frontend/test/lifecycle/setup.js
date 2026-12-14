@@ -353,3 +353,9 @@ export function installApiMock(overrides = {}) {
 
   return { calls, spy }
 }
+
+// The Workspace paces its trade-page loads by the wall clock (lib/tradePace.js); lifecycle tests open rows
+// back to back, so the gap is off here and the pacing test turns it on.
+const { _resetPaceForTests } = await import('../../src/lib/tradePace.js')
+_resetPaceForTests(0)
+afterEach(() => _resetPaceForTests(0))

@@ -89,6 +89,8 @@ async function openTradePage(url, { show = false } = {}) {
   wc.setWindowOpenHandler(() => ({ action: 'deny' }))
   let failed = false
   wc.on('did-fail-load', (_e, code, _desc, _url, isMainFrame) => { if (isMainFrame && code !== -3) failed = true })   // -3: a navigation replaced by the next one
+  let error = false   // the page now showing was answered with an HTTP error (not a sign-in, not the search)
+  wc.on('did-navigate', (_e, _url, code) => { error = Number(code) >= 400 })
   const started = Date.now()
   const seen = []
   try {
@@ -97,7 +99,7 @@ async function openTradePage(url, { show = false } = {}) {
       await sleep(HANDOFF_TICK_MS)
       const waited = Date.now() - started
       const over = handoffOver(w, waited)
-      if (!w.isDestroyed()) seen.push({ url: wc.getURL(), loading: wc.isLoading(), title: wc.getTitle(), cookie: await hasTradeSession().catch(() => false), failed })
+      if (!w.isDestroyed()) seen.push({ url: wc.getURL(), loading: wc.isLoading(), title: wc.getTitle(), cookie: await hasTradeSession().catch(() => false), failed, error })
       // A page the user is looking at may rest on the login form: they can sign in there.
       const verdict = pageVerdict(seen, { over })
       if (over || verdict === 'ok' || (verdict && !w.isVisible())) return verdict

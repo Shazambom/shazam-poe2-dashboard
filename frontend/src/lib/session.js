@@ -7,6 +7,7 @@
 //   * plain browser → no bridge; caller falls back to paste / tools/connect.py
 import { toast } from './api.js'
 import { gzipSync, gunzipSync, strToU8, strFromU8 } from 'fflate'
+import { canon } from './canon.js'
 
 // The ONE "are we in the desktop app" predicate (and its trade-engine refinement).
 export const isDesktop = typeof window !== 'undefined' && !!window.poe2desktop
@@ -62,9 +63,11 @@ export const tradeHome = (league) => `${TRADE_BASE}/search/poe2/${encodeURICompo
 // to)? Empty filter groups are ignored. A home tab never saves one as the user's search.
 const pruned = (v) => {
   if (Array.isArray(v)) return v.map(pruned).filter(x => x !== undefined)
-  if (!v || typeof v !== 'object') return v
+  if (v === null) return undefined
+  if (typeof v !== 'object') return v
   const o = {}
   for (const [k, x] of Object.entries(v)) {
+    if (k === 'disabled' && x === false) continue   // the site's default, written back on every group
     const y = pruned(x)
     if (y !== undefined && !(typeof y === 'object' && y !== null && !Object.keys(y).length)) o[k] = y
   }
@@ -72,9 +75,28 @@ const pruned = (v) => {
   if ('filters' in v && !('filters' in o) && Object.keys(o).every(k => k === 'type')) return undefined
   return o
 }
+// Remembered per id: it is asked for every armed row on each store change and for every row the Live page draws.
+const homeMemo = new Map()
 export const isHomeSlug = (slug) => {
-  const q = queryOfSlug(slug)
-  return !!q && Object.keys(pruned(q)).every(k => k === 'status')
+  let v = homeMemo.get(slug)
+  if (v === undefined) {
+    const q = queryOfSlug(slug)
+    v = !!q && Object.keys(pruned(q) || {}).every(k => k === 'status')   // pruned to nothing at all is empty too
+    if (homeMemo.size > 2000) homeMemo.clear()
+    homeMemo.set(slug, v)
+  }
+  return v
+}
+// Is this row's live search one the engine runs? Armed, with a search, and the search has a filter: one with
+// none matches every new listing in the league, so it is never run and never shown as live.
+export const runsLive = (n) => !!n && n.kind === 'search' && !!n.armed && !!n.slug && !isHomeSlug(n.slug)
+
+// Do two ids ask for the same search? The site re-spells a search as it loads it (null bounds, disabled:false,
+// empty stat groups, its own key order), so a row's id is only replaced by one that asks for something else.
+export const sameSearch = (a, b) => {
+  if (a === b) return true
+  const qa = queryOfSlug(a), qb = queryOfSlug(b)
+  return !!qa && !!qb && canon(pruned(qa) || {}) === canon(pruned(qb) || {})
 }
 
 // Reconstruct a trade-search URL from a stored {type, slug}, injecting the league

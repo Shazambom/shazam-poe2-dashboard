@@ -54,3 +54,53 @@ it('Reconnect session on a rejected watch connects the account, then starts the 
   expect(start).toHaveBeenCalledTimes(2)
   sync.unmount()
 })
+
+// QA, 2026-12-14: the owner's "New search" row held a search with no filters and was armed, so every launch
+// ran a live search that matches every new listing in the league. An empty search is never run live.
+it('an armed row whose search has no filters is not started, and the Live page says what to do', async () => {
+  installApiMock()
+  const { default: LiveView } = await import('../../src/components/LiveView.jsx')
+  const { render, screen } = await import('@testing-library/react')
+  const { slugOf } = await import('../../src/lib/session.js')
+  const empty = slugOf({ status: { option: 'securable' }, stats: [{ type: 'and', filters: [], disabled: false }] })
+  const real = slugOf({ status: { option: 'securable' }, type: 'Heavy Belt' })
+  useWorkspace.setState({ loaded: true, tree: [{ kind: 'search', id: 'blank', name: 'New search', armed: true, slug: empty }, { kind: 'search', id: 'blank2', name: 'Another', armed: false, slug: empty }, { kind: 'search', id: 'belt', name: 'Belt', armed: true, slug: real }] })
+  const start = vi.spyOn(window.poe2desktop.trade, 'startSearch').mockResolvedValue({ ok: true })
+  const sync = renderHook(() => useLiveSync('Test'))
+  await act(async () => {})
+  expect(start.mock.calls.map(c => c[0])).toEqual(['belt'])
+  render(<LiveView league="Test" />)
+  expect(screen.getByText('add a filter first')).toBeTruthy()
+  // One armed before the rule can still be stopped from the Live page.
+  const { fireEvent } = await import('@testing-library/react')
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Stop' })) })
+  expect(useWorkspace.getState().tree[0].armed).toBe(false)
+  expect(screen.getAllByText('add a filter first').length).toBe(2)
+  sync.unmount()
+})
+
+// Review, 2026-12-14: the engine was matched to the armed rows by id alone, so a live row whose search was
+// edited or repriced kept streaming the old search under the new one's name.
+it('a live row whose search changes is stopped and started again on the new search', async () => {
+  installApiMock()
+  const { slugOf } = await import('../../src/lib/session.js')
+  const A = slugOf({ status: { option: 'securable' }, type: 'Heavy Belt' })
+  const B = slugOf({ status: { option: 'securable' }, type: 'Heavy Belt', filters: { trade_filters: { filters: { price: { max: 10 } } } } })
+  useWorkspace.setState({ loaded: true, tree: [{ kind: 'search', id: 'row', name: 'Belt', armed: true, slug: A, type: 'search' }] })
+  const start = vi.spyOn(window.poe2desktop.trade, 'startSearch').mockImplementation(async (id) => {
+    usePings.getState().setEngine({ active: 1, activeIds: [id], budgetMax: 20 }); return { ok: true }
+  })
+  const stop = vi.spyOn(window.poe2desktop.trade, 'stopSearch').mockResolvedValue({ ok: true })
+  usePings.getState().setEngine({ active: 0, activeIds: [], budgetMax: 20 })
+  const sync = renderHook(() => useLiveSync('Test'))
+  await act(async () => {})
+  expect(start.mock.calls.map(c => c[2])).toEqual([A])
+  await act(async () => useWorkspace.setState({ tree: [{ kind: 'search', id: 'row', name: 'Belt', armed: true, slug: B, type: 'search' }] }))
+  await act(async () => {})
+  expect(stop).toHaveBeenCalledWith('row')
+  expect(start.mock.calls.map(c => c[2])).toEqual([A, B])
+  // Nothing changed: nothing restarts.
+  await act(async () => useWorkspace.setState({ loaded: true }))
+  expect(start).toHaveBeenCalledTimes(2)
+  sync.unmount()
+})

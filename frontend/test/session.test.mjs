@@ -43,7 +43,7 @@ test('a new trade tab always opens on Instant Buyout (owner, 2026-10-01: "no mat
   }
   assert.equal(queryOfSlug('abc123'), null)
   const ws = (await import('node:fs')).readFileSync(new URL('../src/components/WorkspaceView.jsx', import.meta.url), 'utf8')
-  assert.match(ws, /if \(address\.fromQuery \|\| viewUrl !== mountUrl\) return\n\s*const onReady = \(\) => ensureInstantBuyout\(el\)/, 'a new tab and a saved search get the dropdown set; a stored query keeps its own status')
+  assert.match(ws, /if \(!address\.home \|\| viewUrl !== mountUrl\) return\n\s*const onReady = \(\) => ensureInstantBuyout\(el\)/, 'only a new tab gets the dropdown set: a saved search and a stored query carry their own status')
   // The site may write the home search back with empty groups: still the home's. Anything the user asked for is not.
   assert.equal(isHomeSlug(slugOf({ status: { option: 'securable' }, stats: [{ type: 'and', filters: [] }], filters: {} })), true)
   assert.equal(isHomeSlug(slugOf({ status: { option: 'securable' }, type: 'Heavy Belt' })), false)
@@ -94,7 +94,8 @@ test('Instant Buyout is defined once; a tab opened from a ?q= URL already has it
   assert.ok(!session.includes("'securable'"), 'no second definition')
   assert.ok(/export const tradeHome = \(league\) => `\$\{TRADE_BASE\}\/search\/poe2\//.test(session), 'the home page is the bare search page')
   const ws = readFileSync(new URL('../src/components/WorkspaceView.jsx', import.meta.url), 'utf8')
-  assert.ok(/if \(address\.fromQuery \|\| viewUrl !== mountUrl\) return/.test(ws), 'the DOM click is skipped only when the link carries the status')
+  assert.ok(/if \(!address\.home \|\| viewUrl !== mountUrl\) return/.test(ws), 'the DOM click runs only on a new tab: every other link carries its status')
+  assert.ok(/if \(r === 'clicked'\) clicked = true/.test(ws) && /if\(CLICKED\) return 'waiting'/.test(ws) && /code\.replace\('CLICKED', String\(clicked\)\)/.test(ws), 'the option is clicked once, never again while the page catches up')
 })
 
 // Owner, 2026-12-13: PoE2 trade moved to pathofexile2.com/trade (www.pathofexile.com/trade is PoE1's, and live
@@ -118,4 +119,29 @@ test('links to either site read the same, and the search reopens on pathofexile2
   assert.equal(isAuthBounceUrl('https://pathofexile2.com/trade/search/poe2/Standard/abc123'), false)
   assert.equal(isAuthBounceUrl('https://pathofexile2.com/trade/search/poe2/Standard?q=%7B%22code%22%3A1%7D'), false, 'a query that mentions code is not a sign-in')
   assert.equal(isAuthBounceUrl('https://pathofexile2.com.evil.io/oauth/authorize'), false)
+})
+
+// QA, 2026-12-14: opening the owner's Headhunter row rewrote its saved id. The site re-spells a search as it
+// loads it (null bounds on the price, disabled:false on every group); that is the same search, so the row keeps
+// the id it has. A search the user changed is a different one.
+test('a search the site only re-spelled is the same search; a changed one is not', async () => {
+  const { sameSearch, slugOf } = await import('../src/lib/session.js')
+  const saved = slugOf({ status: { option: 'securable' }, name: 'Headhunter', type: 'Heavy Belt', filters: { trade_filters: { filters: { price: { option: 'divine' } } } } })
+  const respelt = slugOf({ name: 'Headhunter', type: 'Heavy Belt', status: { option: 'securable' }, stats: [{ type: 'and', filters: [], disabled: false }], filters: { trade_filters: { filters: { price: { min: null, max: null, option: 'divine' } }, disabled: false } } })
+  const changed = slugOf({ status: { option: 'securable' }, name: 'Headhunter', type: 'Heavy Belt', filters: { trade_filters: { filters: { price: { max: 10, option: 'divine' } } } } })
+  assert.equal(sameSearch(saved, respelt), true)
+  assert.equal(sameSearch(saved, saved), true)
+  assert.equal(sameSearch(saved, changed), false, 'a price ceiling is a new search')
+  assert.equal(sameSearch('oldShortId', 'oldShortId'), true)
+  assert.equal(sameSearch('oldShortId', saved), false, 'an id that holds no query is only equal to itself')
+})
+
+// Review, 2026-12-14: an id with no status whose filters prune away to nothing made isHomeSlug throw, and it
+// now runs for every armed row and in the Live page's render.
+test('an id that prunes to nothing at all is an empty search, not a throw', async () => {
+  const { isHomeSlug, sameSearch, slugOf } = await import('../src/lib/session.js')
+  for (const q of [{ filters: {} }, { stats: [{ type: 'and', filters: [] }], filters: {} }, { status: null, filters: { trade_filters: { filters: { price: { min: null } } } } }]) {
+    assert.equal(isHomeSlug(slugOf(q)), true)
+  }
+  assert.equal(sameSearch(slugOf({ filters: {} }), slugOf({ stats: [] })), true)
 })

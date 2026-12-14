@@ -1010,10 +1010,15 @@ def _proves_trade_session(policy: str, headers: dict[str, str]) -> bool:
 @app.post("/api/ratelimits/observe")
 def rate_observe(body: RateObserve):
     """Feed the X-Rate-Limit-* headers (and 429s) the engine saw into the shared budget."""
-    _policy_or_404(body.policy).observe_headers(body.status, body.headers)
+    policy = _policy_or_404(body.policy)
+    policy.observe_headers(body.status, body.headers)
     if 200 <= body.status < 300 and _proves_trade_session(body.policy, body.headers):
         session.mark_ok(min_interval_s=60.0)
-    return {"ok": True}
+    # The wait the budget now holds for (a 429): the one reading of the site's headers, for whoever shows it.
+    return {
+        "ok": True,
+        "penalty_remaining_s": max(0.0, policy.penalty_until - time.time()),
+    }
 
 
 @app.post("/api/ratelimits/hint")

@@ -8,7 +8,7 @@ import { toast } from '../lib/api.js'
 import { useStatus } from '../lib/statusStore.js'
 import { usePoll } from '../lib/hooks.js'
 import { nearFetchLimit } from '../lib/liveErrors.js'
-import { connectSessionWithToast, hasTradeEngine as isDesktop } from '../lib/session.js'
+import { connectSessionWithToast, isHomeSlug, hasTradeEngine as isDesktop } from '../lib/session.js'
 import { restartLive } from '../lib/liveWiring.js'
 import { flatten } from '../lib/tree.js'
 import { nav } from '../lib/nav.js'
@@ -97,6 +97,10 @@ export default function LiveView({ league }) {
                 // A row that has never been run (an EE2 history row, a fresh entry) has no search id to
                 // subscribe to — say so instead of offering a button that can only toast.
                 if (!d.slug) return <span className="ws-hint-run" title="Open this search in the Workspace once so it has a search id, then it can go live">open once first</span>
+                // A search with no filters is never run live; one armed before that rule can still be stopped.
+                const noFilters = isHomeSlug(d.slug)
+                if (noFilters && d.armed) return <button type="button" className="btn small" onClick={e => { e.stopPropagation(); setField(d.id, { armed: false }) }}>Stop</button>
+                if (noFilters) return <span className="ws-hint-run" title="This search has no filters, so it would match every new listing. Add a filter in the Workspace, then it can go live">add a filter first</span>
                 const { text, title } = liveLabel(d, searchStates[d.id])
                 return (
                   <button type="button" className={`btn small ${d.armed ? 'primary' : ''}`} title={title}

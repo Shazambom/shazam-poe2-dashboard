@@ -423,3 +423,16 @@ test('the trade window\'s address is recomputed on a reload (↻), from the save
   assert.match(src, /const remountKey = `\$\{activeId\}:\$\{wvNonce\}:\$\{rerunTick\}`/)
   assert.match(src, /if \(address\.windowKey !== windowKey \|\| address\.league !== league \|\| address\.activeId !== activeId\) \{\s*setAddress\(readAddress\(\)\)/)
 })
+
+// 2026-12-14: a row keeps its saved id when the site only re-spells the search as it loads it, so the page's
+// address and the row's id can differ for the same search. The chip still belongs to that row.
+test('the chip applies when the page shows the site\'s re-spelling of the row\'s own search', async () => {
+  const { applies } = await import('../src/lib/reprice.js')
+  const { slugOf, tradeUrl } = await import('../src/lib/session.js')
+  const saved = slugOf({ status: { option: 'securable' }, type: 'Heavy Belt', filters: { trade_filters: { filters: { price: { option: 'divine' } } } } })
+  const respelt = slugOf({ type: 'Heavy Belt', status: { option: 'securable' }, stats: [{ type: 'and', filters: [], disabled: false }], filters: { trade_filters: { filters: { price: { min: null, max: null, option: 'divine' } }, disabled: false } } })
+  const other = slugOf({ status: { option: 'securable' }, type: 'Sapphire Ring' })
+  const node = { kind: 'search', slug: saved, live: false }
+  assert.equal(applies({ node, inHistory: false, navUrl: tradeUrl({ type: 'search', slug: respelt }, 'Standard', false) }), true)
+  assert.equal(applies({ node, inHistory: false, navUrl: tradeUrl({ type: 'search', slug: other }, 'Standard', false) }), false)
+})

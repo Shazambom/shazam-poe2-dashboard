@@ -1,9 +1,10 @@
 import { ignoredError } from '../lib/ignoredError.js'
 import { sleep } from '../lib/retry.js'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useWorkspace, loadWorkspace, HISTORY_SYS } from '../lib/workspaceStore.js'
-import { tradeUrl, tradeHome, queryUrl, parseTradeUrl, isAuthBounceUrl, isHomeSlug, openTrade, isDesktop } from '../lib/session.js'
-import { shouldAcceptNav, homeCapture } from '../lib/webview.js'
+import { tradeUrl, tradeHome, queryUrl, parseTradeUrl, isAuthBounceUrl, isHomeSlug, sameSearch, runsLive, openTrade, isDesktop } from '../lib/session.js'
+import { openDelay, noteOpen, limitStore, secondsLeft } from '../lib/tradePace.js'
+import { shouldAcceptNav, homeCapture, wcIdOf } from '../lib/webview.js'
 import { SNAP } from '../lib/dests.js'
 import { addFromClipboard } from '../lib/clipboardAdd.js'
 import { findWhere, flatten, locate } from '../lib/tree.js'
@@ -57,15 +58,18 @@ async function ensureInstantBuyout(el) {
     for (var i=0;i<bars.length;i++){ var s=bars[i].querySelector('.multiselect__single'); if(s && /(In Person|Instant Buyout|Online|^\\s*Any\\s*$)/i.test(s.textContent)){ m=bars[i]; break; } }
     if(!m) return 'no-ms';
     var cur=m.querySelector('.multiselect__single'); if(cur && /^\\s*instant buyout\\s*$/i.test(cur.textContent)) return 'already';
+    if(CLICKED) return 'waiting';
     var opts=m.querySelectorAll('.multiselect__element');
     if(!opts.length){ m.dispatchEvent(new FocusEvent('focus')); return 'opened'; }
     for (var j=0;j<opts.length;j++){ if(/^\\s*Instant Buyout\\s*$/i.test(opts[j].textContent)){ var t=opts[j].querySelector('.multiselect__option')||opts[j]; t.dispatchEvent(new MouseEvent('click',{bubbles:true})); return 'clicked'; } }
     return 'no-option';
   })()`
+  // The option is clicked once and never again while the page catches up. Choosing it sends no request
+  // (recorded 2026-12-14: a new tab set to Instant Buyout made 0 search requests).
   let clicked = false
   for (let i = 0; i < 10; i++) {
     try {
-      const r = await el.executeJavaScript(code)
+      const r = await el.executeJavaScript(code.replace('CLICKED', String(clicked)))
       if (r === 'already') return clicked ? 'set' : 'already'
       if (r === 'clicked') clicked = true
     } catch { ignoredError('inspect trade page') }
@@ -281,7 +285,7 @@ export default function WorkspaceView({ league, visible = true }) {
     if (!menu) return []
     const { d, node } = menu
     const isSearch = d.kind === 'search'
-    const url = isSearch && d.slug ? tradeUrl(d, league, d.live) : null
+    const url = isSearch && d.slug ? tradeUrl(d, league, false) : null
     const folders = flatten(useWorkspace.getState().tree, n => n.kind === 'folder' && n.id !== d.id && !flatten(d.children || []).some(c => c.id === n.id))
     return [
       { label: 'Open', key: '↵', disabled: !isSearch, run: () => selectNode(d.id) },
@@ -340,8 +344,8 @@ export default function WorkspaceView({ league, visible = true }) {
   const readAddress = () => {
     const n = activeId ? useWorkspace.getState().nodeById(activeId) : null
     const fromQuery = !n?.slug && !!n?.q && !n.degraded   // the row's stored query, opened as an id link
-    const url = n?.slug ? tradeUrl(n, league, n.live) : fromQuery ? queryUrl(n, league) : tradeHome(league)
-    return { windowKey, league, activeId, url, fromQuery }
+    const url = n?.slug ? tradeUrl(n, league, false) : fromQuery ? queryUrl(n, league) : tradeHome(league)
+    return { windowKey, league, activeId, url, home: !n?.slug && !fromQuery }
   }
   const [address, setAddress] = useState(readAddress)
   if (address.windowKey !== windowKey || address.league !== league || address.activeId !== activeId) {
@@ -349,6 +353,49 @@ export default function WorkspaceView({ league, visible = true }) {
   }
   const mountUrl = address.url
   const viewUrl = relax.relaxUrl || mountUrl
+
+  // The site refused the page (the tap's 'limited' event, kept in limitStore): say so, wait it out, and open
+  // the row again if this window's own load was the one refused.
+  const limit = useSyncExternalStore(limitStore.subscribe, limitStore.get)
+  const [now, setNow] = useState(() => Date.now())
+  const [reopens, setReopens] = useState(null)   // the window that reopens when the wait ends
+  useEffect(() => {
+    if (!limit) return
+    const look = () => {
+      const t = Date.now()
+      if (t < limit.until) { setNow(t); return }
+      limitStore.clear()
+      if (mine()) setWvNonce(n => n + 1)
+    }
+    const mine = () => limit.reload != null && limit.reload === wcIdOf(wv.current)   // this window's own load was refused
+    setReopens(mine() ? windowKey : null)
+    look()
+    const timer = setInterval(look, 1000)
+    return () => clearInterval(timer)
+  }, [limit, windowKey])
+  const waitS = secondsLeft(limit, now)
+
+  // Pacing (tradePace.js): a page that opens a search is mounted only once the one before it is old enough
+  // (cooling) and no lockout is running. A row opened with neither in the way mounts in the same render.
+  const opensSearch = !address.home || !!relax.relaxUrl
+  const [openKey, setOpenKey] = useState(null)                               // the window let through
+  const [cooling, setCooling] = useState(() => openDelay(Date.now()) > 0)   // the last search page is too recent
+  // The league is part of the page's address, so a league change is a new load too; with no league yet (the
+  // status has not arrived) there is no address to load.
+  const paceKey = `${windowKey}|${league}`
+  if (openKey != null && openKey !== paceKey) setOpenKey(null)               // let through once: coming back to a row is a new load
+  const waiting = opensSearch && openKey !== paceKey
+  const held = waiting && (cooling || !!limit || !league)
+  useEffect(() => {
+    if (!waiting || held) return
+    const admit = () => { noteOpen(Date.now()); setOpenKey(paceKey); setCooling(openDelay(Date.now()) > 0) }
+    admit()
+  }, [waiting, held, paceKey])
+  useEffect(() => {
+    if (!cooling) return
+    const timer = setTimeout(() => setCooling(false), openDelay(Date.now()))
+    return () => clearTimeout(timer)
+  }, [cooling, openKey])
 
   // A tab mounted on the Instant Buyout home: the site's own landing slug for it is not the user's search.
   const homeNav = useRef(homeCapture.start(false))
@@ -365,14 +412,16 @@ export default function WorkspaceView({ league, visible = true }) {
   useEffect(() => {
     const el = wv.current
     if (!isDesktop || !el) return
-    // A stored query (an EE2 price check, a Mods search, Close enough) already carries its status: forcing
-    // the dropdown would rewrite it. A saved search opens on whatever status the site stored, and a new tab on
-    // whatever the site last remembered, so those two get the dropdown set.
-    if (address.fromQuery || viewUrl !== mountUrl) return
-    const onReady = () => ensureInstantBuyout(el).then(r => { if (r === 'other') setNavState(s => ({ ...s, hint: 'Set delivery to Instant Buyout for travel-to-hideout' })) })
+    // Only a new tab: it opens on whatever the site last remembered. A saved search and a stored query (an EE2
+    // price check, a Mods search, Close enough) carry their own status in the link, and touching the page's
+    // form while it loads one risks rewriting the search.
+    if (!address.home || viewUrl !== mountUrl) return
+    const onReady = () => ensureInstantBuyout(el).then(r => {
+      if (r === 'other') setNavState(s => ({ ...s, hint: 'Set delivery to Instant Buyout for travel-to-hideout' }))
+    })
     el.addEventListener('dom-ready', onReady)
     return () => el.removeEventListener('dom-ready', onReady)
-  }, [activeId, league, wvNonce, mountUrl, viewUrl, address.fromQuery])
+  }, [activeId, league, wvNonce, mountUrl, viewUrl, address.home])
 
   // Capture a run search into the active entry. The trade SPA doesn't fire <webview> DOM
   // navigation events, but the guest webContents DOES — main forwards them here as
@@ -382,9 +431,7 @@ export default function WorkspaceView({ league, visible = true }) {
     if (!isDesktop || !window.poe2desktop?.trade?.onWebviewNav) return
     return window.poe2desktop.trade.onWebviewNav((p) => {
       // Only the embedded webview drives the workspace — never the open-trade pop-out.
-      let myId
-      try { myId = wv.current?.getWebContentsId() } catch { myId = null }
-      if (!shouldAcceptNav(p, myId)) return
+      if (!shouldAcceptNav(p, wcIdOf(wv.current))) return
       const { url, phase } = p
       if (isAuthBounceUrl(url)) authBouncedRef.current = true
       if (phase === 'start') { setNavState(s => ({ ...s, url, loading: true })); return }
@@ -403,23 +450,33 @@ export default function WorkspaceView({ league, visible = true }) {
         }
       }
       const parsed = parseTradeUrl(url)
+      // The page is never left on the site's /live address, whatever row it is and whether or not the search
+      // is saved: there it runs its own live socket and fetches every listing (a second time, when the app's
+      // engine runs the row). Review, 2026-12-14: the early returns below used to skip this.
+      if (parsed?.live) setWvNonce(v => v + 1)
       if (!parsed || !parsed.slug || !id) return
+      const st = useWorkspace.getState()
+      const n = st.nodeById(id)
+      if (!n) return
+      if (n.live) setField(id, { live: false })   // the old page-address flag: not a state any more
       const step = homeCapture.next(homeNav.current, parsed.slug, isHomeSlug)
       homeNav.current = step.state
       if (!step.capture) return
       // Race guard: the nav IPC is global (one channel for whatever webview is live). If this
       // slug already belongs to a DIFFERENT node, it's a stale event from a search we've since
       // switched away from — never let it overwrite the now-active node. Read fresh store state.
-      const st = useWorkspace.getState()
       const owner = findBySlug(st.tree, parsed.slug)
       if (owner && owner.id !== id) return
-      const n = st.nodeById(id)
-      if (!n) return
       // A history row or an ephemeral relaxed search never writes the site's search id back into the row.
       if (inHistory(id) || relaxActiveRef.current) return
-      if (n.slug !== parsed.slug || n.live !== parsed.live || n.type !== parsed.type) {
-        setField(id, { type: parsed.type, slug: parsed.slug, live: parsed.live })
-      }
+      // The site's own "Activate Live Search" is the same act as Go live: it arms the row (one state, one
+      // indicator, counted with the rest) and the app's engine runs the search.
+      const patch = {}
+      if (n.type !== parsed.type) patch.type = parsed.type
+      if (!(n.slug && sameSearch(n.slug, parsed.slug))) patch.slug = parsed.slug   // the site's re-spelling of the row's search is not a new one
+      if (parsed.live && !n.armed) patch.armed = true
+      if (Object.keys(patch).length) setField(id, patch)
+      if (parsed.live) return
       if (n.auto !== false && wv.current) readSearchName(wv.current).then(name => { if (name) autoName(id, name) }).catch(() => ignoredError('read search name'))
     })
   }, [nodeById, setField, autoName, inHistory])
@@ -440,7 +497,7 @@ export default function WorkspaceView({ league, visible = true }) {
   }
 
   const activeNode = activeId ? nodeById(activeId) : null
-  const activeUrl = relax.relaxUrl || (activeNode?.slug ? tradeUrl(activeNode, league, activeNode.live) : activeNode?.q ? queryUrl(activeNode, league) : null)
+  const activeUrl = relax.relaxUrl || (activeNode?.slug ? tradeUrl(activeNode, league, false) : activeNode?.q ? queryUrl(activeNode, league) : null)
   const width = dragWidth ?? railWidth
   const saveTitle = { idle: 'Saved', dirty: 'Unsaved changes', saving: 'Saving…', error: 'Save failed — retrying on the next change' }[saveState]
 
@@ -502,12 +559,13 @@ export default function WorkspaceView({ league, visible = true }) {
               {activeNode
                 ? <span className="ws-webhint-name" title={navState.url || viewUrl}>{activeNode.name}</span>
                 : <span className="ws-webhint-name ws-webhint-empty">Press <button type="button" className="ws-inline-add" onClick={() => newSearch(null)} aria-label="New search">+</button> to build a search · Paste a trade URL{isDesktop && historyOn ? EMPTY_HINT_EE2 : '.'}</span>}
+              {held && !waitS && <span className="ws-chip" role="status">Opening…</span>}
               {navState.hint && <span className="ws-chip" title="The site's delivery dropdown could not be set automatically">{navState.hint}</span>}
               {!sessionOk && <span className="ws-chip warn" title="No PoE trade session is connected — the site may show a login page and captures can silently fail. Connect it in Settings → Accounts.">no session</span>}
               {activeNode && (activeNode.slug || activeNode.q
                 ? <>
                     <span className="ws-chip ok">{activeNode.q ? 'from item' : 'captured'}</span>
-                    {activeNode.live && <span className="ws-chip live">live</span>}
+                    {runsLive(activeNode) && <span className="ws-chip live">live</span>}
                     {reprice.state === 'reprice' && <button type="button" className="ws-chip act" title={`Re-run this search priced in ${reprice.offer.text} and save it`} onClick={reprice.apply}>
                       <Cur id={reprice.offer.currency} size={14} />Reprice in {reprice.offer.text}</button>}
                     {reprice.state === 'find' && <button type="button" className="ws-chip find" title="Check whether this search is cheaper in another currency" onClick={reprice.find}>Find cheapest</button>}
@@ -558,8 +616,9 @@ export default function WorkspaceView({ league, visible = true }) {
               {activeUrl && <button type="button" className="ws-mini on" title="Open in window" aria-label="Open in window" onClick={() => openTrade(activeUrl)}>↗</button>}
               <button type="button" className="ws-mini on" title="Reload" aria-label="Reload" onClick={() => setWvNonce(n => n + 1)}>↻</button>
             </div>
-            <div className={`ws-progress ${navState.loading ? 'on' : ''}`} aria-hidden="true" />
-            {!SNAP && <webview key={`${activeId || 'home'}:${wvNonce}:${rerunTick}:${relax.relaxTick}`} data-node-id={activeId} ref={wv} src={viewUrl} className="ws-webview" allowpopups="true" />}
+            <div className={`ws-progress ${navState.loading || held ? 'on' : ''}`} aria-hidden="true" />
+            {waitS > 0 && <div className="notice ws-limit" role="status"><b>The trade site is limiting requests</b><span className="muted"> {held || reopens === windowKey ? 'This search opens' : 'Search again'} in {waitS} s.</span></div>}
+            {!SNAP && !held && <webview key={`${activeId || 'home'}:${wvNonce}:${rerunTick}:${relax.relaxTick}`} data-node-id={activeId} ref={wv} src={viewUrl} className="ws-webview" allowpopups="true" />}
           </>
         ) : (
           <div className="ws-overlay">

@@ -262,18 +262,16 @@ def test_the_sites_real_fetch_rules_become_a_working_limiter():
     p = _fresh("trade-fetch")
     p.observe_headers(200, FETCH_HEADERS)
     p.penalty_until = 0.0
-    # Owner, 2026-12-14: "we shouldn't block that traffic if we aren't getting 429". Every live-search message
-    # costs one listing fetch (GGG's own page does the same), and at half of the advertised limit five armed
-    # searches were refused at 50 per five minutes while the site allows 100. Fetches run at 80%: the share
-    # the site-state hold (STATE_HOLD) already stops at, leaving the rest for the account's other machine.
+    # 2026-12-14: 0.3.24-beta.1 ran listing fetches at 80% of the advertised limit; the owner was rate limited
+    # "almost instantly" and an audit found 80% is exactly where the site-state hold (STATE_HOLD) penalises.
+    # Back to half, as every other policy and every release before it.
     assert _rates(p) == [
-        (4, 4),
-        (12, 12),
-        (80, 300),
-        (800, 10800),
+        (3, 4),
+        (8, 12),
+        (50, 300),
+        (500, 10800),
     ]  # the two 4-second rules: the stricter one
-    assert [p.limiter.try_acquire("trade-fetch", blocking=False) for _ in range(5)] == [
-        True,
+    assert [p.limiter.try_acquire("trade-fetch", blocking=False) for _ in range(4)] == [
         True,
         True,
         True,
@@ -282,10 +280,13 @@ def test_the_sites_real_fetch_rules_become_a_working_limiter():
 
 
 def test_only_listing_fetches_run_above_half_of_the_advertised_limit():
-    assert gateway.POLICIES["trade-fetch"].safety == 0.8
-    others = {n: p.safety for n, p in gateway.POLICIES.items() if n != "trade-fetch"}
-    assert set(others.values()) == {gateway.SAFETY}, others
-    assert gateway.SAFETY == 0.5
+    # The name is beta.1's; the rule it pinned was reverted the same day (see the test above): no policy runs
+    # above half, and a policy's share always stays under the site-state hold.
+    assert {p.safety for p in gateway.POLICIES.values()} == {gateway.SAFETY}
+    assert gateway.SAFETY == 0.5 < gateway.STATE_HOLD
+    # The trade policies answer for the new trade site's host too.
+    for name in ("trade-fetch", "trade-search", "trade-whisper", "trade-history"):
+        assert "pathofexile2.com" in gateway.POLICIES[name].hosts, name
 
 
 def test_a_full_limiter_says_retry_after_its_shortest_window_not_thirty_seconds():
@@ -443,11 +444,12 @@ def test_pressure_is_the_fullest_long_window_the_site_reported():
     assert abs(p.pressure() - 0.9) < 1e-9
     assert abs(p.pressure(now=p.last_states_at + 301) - 0.1) < 1e-9
     assert p.to_json()["pressure"] == round(p.pressure(), 3)
-    # The page is given the answer, not the arithmetic: near the limit from the share the budget holds at.
+    # The page is given the answer, not the arithmetic: near the limit once the site's counter reaches the
+    # share this budget stops at (half): from there the app refuses listings.
     assert p.to_json()["near_limit"] is True  # 0.9 of the five-minute window
-    _observe(p, "1:4:0,79:300:0,100:10800:0", limits=limits)
+    _observe(p, "1:4:0,49:300:0,100:10800:0", limits=limits)
     assert p.to_json()["near_limit"] is False
-    _observe(p, "1:4:0,80:300:0,100:10800:0", limits=limits)
+    _observe(p, "1:4:0,50:300:0,100:10800:0", limits=limits)
     assert p.to_json()["near_limit"] is True
     # ...and in the shape the page reads it: /api/ratelimits -> policies -> trade-fetch.
     assert (
@@ -455,3 +457,50 @@ def test_pressure_is_the_fullest_long_window_the_site_reported():
         is True
     )
     p.penalty_until = 0.0
+
+
+def test_a_429_answers_how_long_it_refuses_for_and_reads_the_sites_own_penalty():
+    """Review, 2026-12-14: the trade tap worked the wait out in JS (CLAUDE.md: the budget is the one reader of
+    the site's headers). The observe answer carries it; with no Retry-After the wait is the longest penalty the
+    site's counters name, not a flat minute."""
+    p = _fresh("trade-search")
+    r = client.post(
+        "/api/ratelimits/observe",
+        json={
+            "policy": "trade-search",
+            "status": 429,
+            "headers": {"Retry-After": "42"},
+        },
+    )
+    assert 42 < r.json()["penalty_remaining_s"] <= 43
+    p.penalty_until = 0.0
+    r = client.post(
+        "/api/ratelimits/observe",
+        json={
+            "policy": "trade-search",
+            "status": 429,
+            "headers": {"X-Rate-Limit-Account-State": "4:5:120,1:60:0"},
+        },
+    )
+    assert 120 < r.json()["penalty_remaining_s"] <= 121
+    p.penalty_until = 0.0
+    r = client.post(
+        "/api/ratelimits/observe",
+        json={"policy": "trade-search", "status": 429, "headers": {}},
+    )
+    assert 60 < r.json()["penalty_remaining_s"] <= 61
+    p.penalty_until = 0.0
+    r = client.post(
+        "/api/ratelimits/observe",
+        json={"policy": "trade-search", "status": 200, "headers": {}},
+    )
+    assert r.json()["penalty_remaining_s"] == 0
+
+
+def test_the_new_trade_host_without_an_override_is_the_strict_exchange_policy():
+    """Review, 2026-12-14: pathofexile2.com was on the fetch/whisper/search policies only, so a host lookup fell
+    through to the looser listing-fetch budget."""
+    assert (
+        gateway.policy_for("https://pathofexile2.com/api/trade/exchange/poe2/X").name
+        == "trade"
+    )

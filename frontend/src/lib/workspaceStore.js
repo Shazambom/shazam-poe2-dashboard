@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { registerFlush } from './quitFlush.js'
 import { api, cleanErr, toast } from './api.js'
-import { searchOfLink, tradeUrl, uid } from './session.js'
+import { searchOfLink, tradeUrl, uid, isHomeSlug } from './session.js'
 import { find as findNode, findWhere, locate, flatten, mapNode, mapAll, removeNode, insertAt } from './tree.js'
 import { diag } from './diag.js'
 import { SNAP } from './dests.js'
@@ -137,7 +137,7 @@ export const searchNode = (parsed, name) => ({
   id: 'n_' + uid(), kind: 'search',
   name: name || `Search ${String(parsed.slug || '').slice(0, 6)}`,
   auto: true,   // auto-named; cleared once the user renames so we stop overwriting it
-  type: parsed.type || 'search', slug: parsed.slug, live: !!parsed.live, done: false,
+  type: parsed.type || 'search', slug: parsed.slug, live: false, done: false,   // the page's /live address is not a state (the live state is `armed`)
   armed: false,   // "go live" — PERSISTED in the DB; the engine is reconciled to match it
   notify: { sound: true, orb: true, os: true },
 })
@@ -246,7 +246,7 @@ export const useWorkspace = create((set, get) => ({
     if (get().loadError) return null
     const where = locate(get().tree, id)
     if (!where || where.node.kind !== 'search') return null
-    const copy = { ...where.node, id: 'n_' + uid(), name: `${where.node.name} copy`, auto: false, armed: false, done: false }
+    const copy = { ...where.node, id: 'n_' + uid(), name: `${where.node.name} copy`, auto: false, armed: false, live: false, done: false }
     set(s => ({ tree: insertAt(s.tree, copy, where.parentId, where.index + 1) }))
     persist(get, set); return copy.id
   },
@@ -322,7 +322,7 @@ export const useWorkspace = create((set, get) => ({
       : intent.slug ? findWhere(saved, n => n.kind === 'search' && n.slug === intent.slug) : null
     if (same) { set({ activeId: same.id }); persist(get, set); return { result: 'dup', id: same.id } }
     const node = {
-      ...searchNode({ type: intent.type || 'search', slug: intent.slug || '', live: !!intent.live }, intent.name),
+      ...searchNode({ type: intent.type || 'search', slug: intent.slug || '' }, intent.name),
       auto: intent.q ? false : true,          // rows born from a query keep their parsed name
       q: intent.q || null, origin: intent.origin || intent.source, ts: Date.now(),
       ...(intent.item ? { item: intent.item } : {}), ...(intent.degraded ? { degraded: true } : {}),
@@ -436,7 +436,7 @@ export const useWorkspace = create((set, get) => ({
     const ids = new Set()
     for (const n of flatten(f.children || [], x => x.kind === 'search')) {
       if (n.armed) continue
-      if (!n.slug) { skipped++; continue }
+      if (!n.slug || isHomeSlug(n.slug)) { skipped++; continue }   // never run yet, or no filters (never run live)
       if (left <= 0) { skipped++; continue }
       ids.add(n.id); left--; armed++
     }

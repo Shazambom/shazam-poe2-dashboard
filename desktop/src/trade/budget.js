@@ -43,12 +43,14 @@ function observe(policy, status, headers) {
     const key = k.toLowerCase()
     if (key.startsWith('x-rate-limit') || key === 'retry-after') h[key] = Array.isArray(v) ? v[0] : String(v)
   }
+  // Fire-and-forget for most callers. The answer (never a rejection) is what the budget now holds:
+  // { penalty_remaining_s } after a 429, or null when the backend could not be asked.
   try {
-    backendFetch(`${_backendUrl()}/api/ratelimits/observe`, {
+    return backendFetch(`${_backendUrl()}/api/ratelimits/observe`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ policy, status, headers: h }), signal: AbortSignal.timeout(3000),
-    }).catch((e) => ignored('budget:observe', e))
-  } catch (e) { ignored('budget:observe', e) }
+    }).then((r) => r.json()).catch((e) => { ignored('budget:observe', e); return null })
+  } catch (e) { ignored('budget:observe', e); return Promise.resolve(null) }
 }
 
 // Tell the backend a request it didn't make just spent a slot (an EE2 price check on the same

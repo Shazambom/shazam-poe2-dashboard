@@ -6,7 +6,7 @@
 // are never estimated. Fed by the trade tap (desktop/src/trade/tap.js); pure, so the view only renders it.
 import { canon } from './canon.js'
 import { INSTANT_BUYOUT } from './regex/trade.js'
-import { parseTradeUrl, slugOf } from './session.js'
+import { parseTradeUrl, slugOf, sameSearch } from './session.js'
 
 export const TAU = 0.05                  // a gap under 5% is rate noise
 export const SIBLING_TTL_MS = 5 * 60_000   // owner, 2026-10-03: "5min ttl" — evidence and samples are reused this long
@@ -110,7 +110,7 @@ export function gapPlan(page, latest) {
 export function applies({ node, inHistory, navUrl }) {
   if (!node || node.kind !== 'search' || node.live || inHistory || !node.slug) return false
   const p = parseTradeUrl(navUrl || '')
-  return !!p && p.type === 'search' && !p.live && p.slug === node.slug
+  return !!p && p.type === 'search' && !p.live && sameSearch(p.slug, node.slug)   // the page may show the site's re-spelling of the row's id
 }
 
 // Sibling evidence: the same search under any price filter (the price filter and key order ignored), so a page

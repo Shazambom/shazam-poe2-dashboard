@@ -179,3 +179,41 @@ test('cached responses are not reported to the budget; a malformed league escape
   assert.deepEqual(seen, ['trade-fetch'], 'only the network response')
   assert.doesNotThrow(() => req(f.dbg, 'bad', `${POE}/api/trade/search/poe2/Std%E0%`, 'POST', '{}'))
 })
+
+// Owner, 2026-12-14: "I got almost instantly rate limited", and the beta's telemetry had no line for it: the
+// embedded page's own 429s were invisible. One line each, naming the budget and never the search.
+test('a 429 the embedded page gets is one telemetry line', async () => {
+  const h = run()
+  req(h.dbg, 's1', SEARCH_URL, 'POST', JSON.stringify(BODY))
+  h.dbg.emit('message', {}, 'Network.responseReceived', { requestId: 's1', response: { status: 429, headers: { 'Retry-After': '60' } } })
+  req(h.dbg, 'f1', `${POE}/api/trade/fetch/a,b?query=Q1&realm=poe2`)
+  h.dbg.emit('message', {}, 'Network.responseReceived', { requestId: 'f1', response: { status: 200, headers: {} } })
+  assert.deepEqual(h.lines.filter(l => l.includes('429')), ['tap 429 trade-search retry-after=60'])
+})
+
+// QA, 2026-12-14: two saved rows opened a second apart got the page a 429 and a minute's lockout, and the app
+// said nothing. The window is told: which budget, for how long, and whether it was the page's own load of a
+// saved search (GET search/<league>/<id>, which the tap did not see at all) so the row can be reopened.
+test('a 429 reaches the window with the budget\'s wait; a saved search\'s load is watched under the search budget', async () => {
+  const f = fakeContents({ bodies: {} })
+  const sent = [], seen = []
+  T._resetForTests()
+  // The budget (the backend) is the one reader of the site's headers: the tap passes on what it answers.
+  const answers = [Promise.resolve({ ok: true, penalty_remaining_s: 41.2 }), Promise.resolve(null), undefined, Promise.resolve({ ok: true, penalty_remaining_s: 0 })]
+  T.attachTap(f.contents, (_ch, p) => sent.push(p), () => {}, (policy, status) => { seen.push([policy, status]); return answers.shift() })
+  const res = (requestId, status, headers) => f.dbg.emit('message', {}, 'Network.responseReceived', { requestId, response: { status, headers } })
+  req(f.dbg, 'g1', `${SEARCH_URL}/H4sIAAAA`); res('g1', 429, { 'Retry-After': '42' })
+  req(f.dbg, 's1', SEARCH_URL, 'POST', JSON.stringify(BODY)); res('s1', 429, { 'X-Rate-Limit-Account-State': '4:5:60' })
+  req(f.dbg, 'f1', `${POE}/api/trade/fetch/b?query=Q1&realm=poe2`); res('f1', 429, {})
+  req(f.dbg, 'g2', `${SEARCH_URL}/H4sIAAAA`); res('g2', 200, {})
+  f.dbg.emit('message', {}, 'Network.loadingFinished', { requestId: 'g2' })
+  await tick()
+  assert.deepEqual(seen, [['trade-search', 429], ['trade-search', 429], ['trade-fetch', 429], ['trade-search', 200]])
+  assert.deepEqual(sent, [
+    { kind: 'limited', wcId: 7, policy: 'trade-search', load: true, retryAfterS: 42 },
+    { kind: 'limited', wcId: 7, policy: 'trade-search', load: false, retryAfterS: 60 },
+    { kind: 'limited', wcId: 7, policy: 'trade-fetch', load: false, retryAfterS: 60 },
+  ], 'the budget\'s wait, rounded up; a minute when the budget could not say; a load that worked sends nothing')
+  const src = (await import('node:fs')).readFileSync(new URL('../src/trade/tap.js', import.meta.url), 'utf8')
+  assert.doesNotMatch(src, /x-rate-limit/i, 'the tap never reads the site\'s rate-limit headers itself')
+})

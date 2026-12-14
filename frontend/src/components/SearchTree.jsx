@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Tree } from 'react-arborist'
 import { useWorkspace, HISTORY_SYS, initialOpenState } from '../lib/workspaceStore.js'
 import { filterHits } from '../lib/tree.js'
+import { runsLive } from '../lib/session.js'
 
 const relative = (ts) => {
   const s = Math.max(0, (Date.now() - ts) / 1000)
@@ -61,7 +62,7 @@ function Node({ node, style, dragHandle }) {
       ) : (
         <span className="ws-name" title={rowTitle(d)}>{d.name}</span>
       )}
-      {!isFolder && d.live && <span className="live-badge">live</span>}
+      {!compact && runsLive(d) && <span className="live-badge">live</span>}
       {!isFolder && d.origin === 'ee2' && <span className="ws-chip ee2" title="Captured from an ExiledExchange2 price check">EE2</span>}
       {!isFolder && d.ts && d.q != null && !compact && <span className="ws-age" title={rowTitle(d)}>{relative(d.ts).replace(' ago', '')}</span>}
       {isFolder && d.sys === HISTORY_SYS && <span className="ws-count" title="Entries for the current league">{(d.children || []).length}</span>}

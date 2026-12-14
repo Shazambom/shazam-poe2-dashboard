@@ -28,11 +28,6 @@ from .config import USER_AGENT
 log = logging.getLogger(__name__)
 
 SAFETY = 0.5  # use at most half of any advertised window
-# Listing fetches run closer to the limit (owner, 2026-12-14: don't block traffic the site isn't refusing):
-# every live-search message costs one fetch, as on GGG's own page, and at half five armed searches were
-# refused at 50 per five minutes against 100 allowed. 0.8 is where STATE_HOLD stops on the site's own
-# counter anyway; the rest is left to the account's other machine.
-FETCH_SAFETY = 0.8
 PRESSURE_MIN_WINDOW_S = 60  # Policy.pressure reads windows at least this long
 STATE_HOLD = 0.8  # if a window is >80% spent, hold until it rolls
 DEFAULT_TIMEOUT = 30
@@ -164,6 +159,27 @@ class Policy:
     def observe(self, resp: httpx.Response) -> None:
         self.observe_headers(resp.status_code, dict(resp.headers.items()))
 
+    @staticmethod
+    def _refused_for(h: dict) -> float:
+        """Seconds a 429 refuses for: its Retry-After, else the longest penalty in the site's own counters
+        ("hits:window:penalty", one per rule), else a minute."""
+        try:
+            ra = float(h.get("retry-after", 0))
+        except ValueError:
+            ra = 0.0
+        if ra > 0:
+            return ra
+        worst = max(
+            (
+                p
+                for k, v in h.items()
+                if k.endswith("-state")
+                for _, _, p in _triples(str(v))
+            ),
+            default=0,
+        )
+        return float(worst) or 60.0
+
     def observe_headers(self, status_code: int, headers: dict) -> None:
         """Reconcile to the server's X-Rate-Limit-* view. Also the entry point for headers
         observed by another process against the same budget (Electron → /api/ratelimits/observe)."""
@@ -175,7 +191,7 @@ class Policy:
         if h:
             self.last_headers = h
         if status_code == 429:
-            self.penalize(float(h.get("retry-after", 60)) + 1, "429")
+            self.penalize(self._refused_for(h) + 1, "429")
             return
         rules = [
             r.strip().lower()
@@ -242,8 +258,9 @@ class Policy:
             "requests": self.requests,
             "throttled": self.throttled,
             "pressure": round(self.pressure(), 3),
-            # The answer the Live page shows a banner on: at the share this budget holds at, or past it.
-            "near_limit": self.pressure() >= STATE_HOLD,
+            # The answer the Live page shows a banner on: the site's counter has reached the share this
+            # budget stops at, so from here listings are refused.
+            "near_limit": self.pressure() >= min(self.safety, STATE_HOLD),
             "state": self.last_headers.get("x-rate-limit-ip-state")
             or self.last_headers.get("x-rate-limit-account-state"),
         }
@@ -299,7 +316,7 @@ POLICIES: dict[str, Policy] = {
         Policy(
             "trade",
             [Rate(1, Duration.SECOND * 6), Rate(8, Duration.MINUTE)],
-            ("www.pathofexile.com",),
+            ("www.pathofexile.com", "pathofexile2.com"),
         ),
         # Trade-site listing fetch + whisper, driven by the Electron live-search engine through
         # /api/ratelimits (same host, separate GGG rules; reached by override only — host lookup
@@ -307,13 +324,12 @@ POLICIES: dict[str, Policy] = {
         Policy(
             "trade-fetch",
             [Rate(1, Duration.SECOND), Rate(20, Duration.MINUTE)],
-            ("www.pathofexile.com",),
-            safety=FETCH_SAFETY,
+            ("www.pathofexile.com", "pathofexile2.com"),
         ),
         Policy(
             "trade-whisper",
             [Rate(1, Duration.SECOND * 2), Rate(10, Duration.MINUTE)],
-            ("www.pathofexile.com",),
+            ("www.pathofexile.com", "pathofexile2.com"),
         ),
         # Trade-site item search (POST /api/trade2/search) on the account: the unique price floor
         # (desktop/src/trade/uniqueprice.js) spends it, and an ExiledExchange2 price check reports its search
@@ -322,7 +338,7 @@ POLICIES: dict[str, Policy] = {
         Policy(
             "trade-search",
             [Rate(1, Duration.SECOND * 10), Rate(4, Duration.MINUTE)],
-            ("www.pathofexile.com",),
+            ("www.pathofexile.com", "pathofexile2.com"),
         ),
         # Merchant History (/api/trade2/history) for the Sales tab. Observed 2026-09-17: a handful of GETs
         # across two machines on one account → 429 with retry-after ≈ 1 h. The budget is per ACCOUNT, so start
@@ -331,7 +347,7 @@ POLICIES: dict[str, Policy] = {
         Policy(
             "trade-history",
             [Rate(1, Duration.MINUTE * 5), Rate(6, Duration.HOUR)],
-            ("www.pathofexile.com",),
+            ("www.pathofexile.com", "pathofexile2.com"),
         ),
         # OAuth'd account API and token endpoint.
         Policy(

@@ -65,3 +65,15 @@ test('autoName only touches search rows still auto-named; rename never changes t
   st().rename('h', 'Something else')
   assert.equal(st().nodeById('h').name, 'ExiledExchange2 History', 'the system folder keeps its name')
 })
+
+// Review, 2026-12-14: "Go live: all searches" armed a search with no filters (never run live), which spent a
+// slot of the cap and showed the row as live. And a copy of a row never carries the old page-address flag.
+test('armFolder skips a search with no filters and does not spend the cap on it; a copy is never live', async () => {
+  const { slugOf } = await import('../src/lib/session.js')
+  const empty = slugOf({ status: { option: 'securable' }, stats: [{ type: 'and', filters: [], disabled: false }] })
+  const real = slugOf({ status: { option: 'securable' }, type: 'Heavy Belt' })
+  await fresh([{ id: 'f', kind: 'folder', name: 'F', children: [S('a', 'A', { slug: empty }), S('b', 'B', { slug: real })] }, S('z', 'Z', { live: true })])
+  assert.deepEqual(st().armFolder('f', 1), { armed: 1, skipped: 1 })
+  assert.deepEqual(['a', 'b'].map(id => !!st().nodeById(id).armed), [false, true])
+  assert.equal(st().nodeById(st().duplicate('z')).live, false)
+})

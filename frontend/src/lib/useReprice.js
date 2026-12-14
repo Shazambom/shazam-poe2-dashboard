@@ -2,6 +2,7 @@
 // page (desktop/src/trade/tap.js) → at most one offer; apply() replaces the saved search with the repriced one,
 // with a 10 s undo. The rules are in reprice.js; this only wires events, prices, the store and telemetry.
 import { createStore, useStore } from 'zustand'
+import { limitStore } from './tradePace.js'
 import { ignoredError } from './ignoredError.js'
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { api, undoToast } from './api.js'
@@ -45,6 +46,7 @@ function listen() {
   tapOn = true
   onTap((e) => {
     if (e?.wcId == null) return
+    if (e.kind === 'limited') { limitStore.report(e); return }   // the site refused the page: the Workspace waits it out
     if (e.kind === 'search') loadPrices()
     TAP.ingest(e, prices.P)
     publishEvidence(e.kind === 'fetch' ? siblings => remember(siblings, TAP.pageOf(e.wcId), TAP.seenAtOf(e.wcId) ?? Date.now(), prices.P) : null)

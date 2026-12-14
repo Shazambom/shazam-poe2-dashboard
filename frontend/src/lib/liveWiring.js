@@ -7,7 +7,7 @@ import { toast, bus } from './api.js'
 import { unlockSound } from './ping-sound.js'
 import { notify } from './notifications.js'
 import './nav.js'
-import { hasTradeEngine as isDesktop } from './session.js'
+import { hasTradeEngine as isDesktop, runsLive } from './session.js'
 import { flatten } from './tree.js'
 import { withRetry } from './retry.js'
 
@@ -78,26 +78,41 @@ export function useLiveSync(league) {
     if (!useWorkspace.getState().loaded) loadWorkspace()
     let lastKey = ''
     const starting = new Map()
-    const armedNodes = () => flatten(useWorkspace.getState().tree, n => n.kind === 'search' && n.armed && n.slug)
+    const ran = new Map()   // row id → the search id its live search was started on
+    // The tree is replaced, never changed in place: the armed rows are worked out once per tree.
+    let seenTree = null, seenArmed = []
+    const armedNodes = () => {
+      const tree = useWorkspace.getState().tree
+      if (tree !== seenTree) { seenTree = tree; seenArmed = flatten(tree, runsLive) }
+      return seenArmed
+    }
     const reconcile = () => {
       const st = useWorkspace.getState()
       if (!st.loaded || !league) return
       const armed = armedNodes()
       const desired = armed.map(n => n.id).sort()
-      const key = league + '|' + desired.join(',')
+      // The search is part of the answer: an armed row whose search changed (edited, repriced) must not keep
+      // streaming the old one under the new one's name (review, 2026-12-14).
+      const key = league + '|' + armed.map(n => `${n.id}:${n.slug}`).sort().join(',')
       if (key === lastKey) return
       lastKey = key
       for (const id of starting.keys()) if (!desired.includes(id)) starting.delete(id)
+      for (const id of ran.keys()) if (!desired.includes(id)) ran.delete(id)
       const current = new Set(usePings.getState().engine.activeIds || [])
       armed.forEach(n => {
-        if (current.has(n.id) || starting.has(n.id)) return
+        const moved = current.has(n.id) && ran.has(n.id) && ran.get(n.id) !== n.slug
+        if ((current.has(n.id) && !moved) || starting.has(n.id)) return
         const token = Symbol(), owns = () => starting.get(n.id) === token
         starting.set(n.id, token)
-        withRetry(() => {
-          if (!owns() || usePings.getState().engine.activeIds?.includes(n.id)) return
+        let restart = moved
+        const stopped = moved ? window.poe2desktop.trade.stopSearch(n.id).catch(() => ignoredError('stop live search')) : Promise.resolve()
+        stopped.then(() => withRetry(() => {
+          if (!owns() || (!restart && usePings.getState().engine.activeIds?.includes(n.id))) return
+          restart = false
           usePings.getState().setSearchState({ itemId: n.id, state: 'connecting' })
+          ran.set(n.id, n.slug)
           return window.poe2desktop.trade.startSearch(n.id, league, n.slug, n.type)
-        }, { onFail: () => { if (owns()) usePings.getState().clearSearchState(n.id) } })
+        }, { onFail: () => { if (owns()) usePings.getState().clearSearchState(n.id) } }))
           .then(r => { if (owns() && r && !r.ok && r.reason === 'budget') { useWorkspace.getState().setField(n.id, { armed: false }); toast('Live-search cap reached — stop one first', false) } })
           .catch(() => {
             if (owns()) {
@@ -106,7 +121,7 @@ export function useLiveSync(league) {
             }
             ignoredError('start live search')
           })
-          .finally(() => { if (owns()) starting.delete(n.id) })
+          .finally(() => { if (owns()) { starting.delete(n.id); if (useWorkspace.getState().nodeById?.(n.id)?.slug !== n.slug) { lastKey = ''; reconcile() } } })
       })
       current.forEach(id => { if (!desired.includes(id)) window.poe2desktop.trade.stopSearch(id).catch(() => ignoredError('stop live search')) })
     }
