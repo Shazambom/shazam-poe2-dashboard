@@ -101,6 +101,11 @@ export default function TradingSettings() {
     if (e.shiftKey) mods.push('Shift')
     const key = e.key.length === 1 ? e.key.toUpperCase() : e.key
     if (['Control', 'Meta', 'Alt', 'Shift'].includes(e.key)) return
+    // Bare keys (e.g. 'a') and Shift-only combos (e.g. 'Shift+A') hijack normal typing OS-wide.
+    if (!(e.ctrlKey || e.metaKey || e.altKey) && !/^F([1-9]|1[0-9]|2[0-4])$/.test(key)) {
+      toast('Add Ctrl or Alt (or press an F-key)', false)
+      return
+    }
     const combo = [...mods, key].join('+')
     setCapturing(false)
     window.poe2desktop.hotkey.set(combo).then(r => {
@@ -118,7 +123,7 @@ export default function TradingSettings() {
       {isDesktop ? (
         <div className="set-row">
           <span style={{ width: 120 }}>Focus hotkey</span>
-          <button type="button" className="btn small" tabIndex={0} aria-label="Focus hotkey" onKeyDown={onKey} onClick={() => setCapturing(true)}>
+          <button type="button" className="btn small" tabIndex={0} aria-label="Focus hotkey" onKeyDown={onKey} onBlur={() => setCapturing(false)} onClick={() => setCapturing(true)}>
             {capturing ? 'Press a combo…' : hotkey.replace('CommandOrControl', '⌘/Ctrl')}
           </button>
           <span className="muted" style={{ fontSize: 12 }}>raises Arbiter to Trading → Live</span>

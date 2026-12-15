@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ignoredError } from '../lib/ignoredError.js'
 import { usePings, liveLabel } from '../lib/pingStore.js'
 import { useWorkspace, loadWorkspace } from '../lib/workspaceStore.js'
@@ -29,7 +29,6 @@ export default function LiveView({ league }) {
   const setField = useWorkspace(s => s.setField)
   // Go-live state is the DB-persisted `armed` flag on each node (single source of truth).
   // useLiveSync reconciles the engine to it; `searchStates` is the engine's per-search verdict.
-  const headRef = useRef(null)
 
   useEffect(() => { if (!loaded) loadWorkspace() }, [loaded])
   useEffect(() => { markSeen() }, [markSeen])   // entering Live clears the unseen badge
@@ -43,14 +42,6 @@ export default function LiveView({ league }) {
   const loadLimits = useStatus(s => s.loadRateLimits)
   usePoll(() => { if (engine.active > 0) loadLimits() }, 15000, [engine.active])
   const nearLimit = nearFetchLimit(limits, engine.active)
-
-  // Hotkey/orb → focus the newest ping's button.
-  useEffect(() => {
-    if (!isDesktop) return
-    return window.poe2desktop.trade.onFocusLive(() => {
-      setTimeout(() => headRef.current?.querySelector('button.teleport')?.focus(), 50)
-    })
-  }, [])
 
   const searches = useMemo(() => flattenSearches(tree), [tree])
   const newest = pings[0] || null
@@ -120,7 +111,7 @@ export default function LiveView({ league }) {
           <span className="spacer" />
           {pings.length > 0 && <button type="button" className="btn small" onClick={() => usePings.getState().clear()}>Clear</button>}
         </div>
-        <div className="live-newest" ref={headRef} data-cmd="live-ping">
+        <div className="live-newest" data-cmd="live-ping">
           {newest
             ? <PingButton key={newest.pingId} ping={newest} />
             : <div className="empty small live-placeholder">Press Go live on a search.</div>}

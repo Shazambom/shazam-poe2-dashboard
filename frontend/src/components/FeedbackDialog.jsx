@@ -23,17 +23,25 @@ export default function FeedbackDialog({ onClose }) {
     const h = (e) => { if (e.key === 'Escape') onClose() }
     window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h)
   }, [onClose])
-  // Focus moves into the dialog on open and back to whatever opened it on close.
+  // Focus moves into the dialog on open and back to whatever opened it on close, unless focus has
+  // already moved intentionally outside the dialog (e.g. Ctrl+G focusing Live's teleport button).
+  const dialogRef = useRef(null)
   const closeRef = useRef(null)
   useEffect(() => {
     const opener = document.activeElement
+    const dialog = dialogRef.current
     closeRef.current?.focus()
-    return () => { try { opener?.focus?.() } catch { ignoredError('restore dialog focus') } }
+    return () => {
+      try {
+        const cur = document.activeElement
+        if (!cur || cur === document.body || dialog?.contains(cur)) opener?.focus?.()
+      } catch { ignoredError('restore dialog focus') }
+    }
   }, [])
   const name = st.shortId ? `arbiter-report-${st.shortId}` : null
   return (
     <motion.div className="detail-backdrop" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose}>
-      <motion.div className="card-detail fb-dialog" role="dialog" aria-modal="true" aria-label="Report a problem"
+      <motion.div ref={dialogRef} className="card-detail fb-dialog" role="dialog" aria-modal="true" aria-label="Report a problem"
         initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.98 }}
         transition={{ duration: 0.18, ease: [0.22, 0.61, 0.36, 1] }} onClick={e => e.stopPropagation()}>
         <button type="button" ref={closeRef} className="cd-close" onClick={onClose} title="Close (Esc)">×</button>

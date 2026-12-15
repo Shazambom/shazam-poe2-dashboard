@@ -13,10 +13,25 @@ import ModsView from './ModsView.jsx'
 const SUBS = subsOf('Trading')
 
 export default function TradingView({ league, initialSub = null }) {
-  const [sub, setSub] = useState(() => nav.consumePendingTrading() || initialSub || 'workspace')
-  useEffect(() => nav.on(e => {
-    if (e.type === 'openTrading' && e.sub) setSub(e.sub === 'browse' || e.sub === 'watches' ? 'workspace' : e.sub)
-  }), [])
+  // Pure read during render so a discarded Suspense/concurrent retry never clears pendingTrading
+  // before commit; subscribe first in useEffect, then consume pendingTrading only once committed.
+  const [sub, setSub] = useState(() => nav.peekPendingTrading() || initialSub || 'workspace')
+  useEffect(() => {
+    let live = true
+    const off = nav.on(e => {
+      if (e.type === 'openTrading' && e.sub) {
+        live = false
+        nav.consumePendingTrading()
+        setSub(e.sub)
+      }
+    })
+    queueMicrotask(() => {
+      if (!live) return
+      const pending = nav.consumePendingTrading()
+      if (pending) setSub(pending)
+    })
+    return () => { live = false; off() }
+  }, [])
   useEffect(() => nav.reportSub('Trading', sub), [sub])
 
   return (

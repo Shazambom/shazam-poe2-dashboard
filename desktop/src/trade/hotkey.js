@@ -19,12 +19,26 @@ function fire(getWin) {
 
 const register = (getWin, combo) => { try { return globalShortcut.register(combo, () => fire(getWin)) } catch { return false } }
 
-// Returns { ok, combo }. ok=false means the OS refused the combo (already in use); the previous combo,
-// which Settings keeps showing and main keeps saved, is registered again so the hotkey keeps working.
+const SAFE_MOD = /^(CommandOrControl|Control|Ctrl|Command|Cmd|Alt|Option|AltGr|Super|Meta)$/i
+const SAFE_FKEY = /^F([1-9]|1[0-9]|2[0-4])$/i
+
+// Bare keys (e.g. 'A', 'Escape') and Shift-only combos (e.g. 'Shift+A') hijack normal typing OS-wide.
+// Require a non-Shift modifier (Ctrl/Cmd/Alt/Meta) or a function key (F1-F24).
+function isSafeHotkey(combo) {
+  if (typeof combo !== 'string') return false
+  const parts = combo.split('+').map((p) => p.trim()).filter(Boolean)
+  if (!parts.length) return false
+  const key = parts[parts.length - 1]
+  const mods = parts.slice(0, -1)
+  return SAFE_FKEY.test(key) || mods.some((m) => SAFE_MOD.test(m))
+}
+
+// Returns { ok, combo }. ok=false means the combo was rejected or the OS refused it (already in use);
+// the previous combo, which Settings keeps showing and main keeps saved, stays registered.
 function registerHotkey(getWin, combo) {
+  if (!isSafeHotkey(combo)) return { ok: false, combo }
   const previous = current
   if (current) { try { globalShortcut.unregister(current) } catch (e) { ignored('hotkey:unregister', e) } current = null }
-  if (!combo) return { ok: false, combo }
   const ok = register(getWin, combo)
   if (ok) current = combo
   else if (previous && register(getWin, previous)) current = previous
@@ -39,9 +53,9 @@ const registeredHotkey = () => current
 // State reported by hotkey:get: the registered combo (or null), the saved/default combo, and whether it is active.
 const hotkeyState = (saved) => ({
   combo: current,
-  saved: saved || DEFAULT_HOTKEY,
+  saved: isSafeHotkey(saved) ? saved : DEFAULT_HOTKEY,
   registered: current !== null,
 })
 
 function unregisterAll() { try { globalShortcut.unregisterAll() } catch (e) { ignored('hotkey:unregister-all', e) } current = null }
-module.exports = { DEFAULT_HOTKEY, registerHotkey, registeredHotkey, hotkeyState, unregisterAll }
+module.exports = { DEFAULT_HOTKEY, isSafeHotkey, registerHotkey, registeredHotkey, hotkeyState, unregisterAll }

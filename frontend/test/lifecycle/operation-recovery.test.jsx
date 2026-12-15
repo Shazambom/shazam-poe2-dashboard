@@ -667,3 +667,40 @@ it('quit: the retries are bounded, so a write that keeps failing never holds the
   expect(strat).toHaveLength(3)
   expect(Date.now() - t0).toBeLessThan(1000)
 })
+
+// QA 2026-12-15: bare non-function keys (e.g. 'a') must not hijack typing OS-wide, and blurring the
+// capture button must cancel capture instead of staying stuck on "Press a combo…".
+it('focus hotkey: rejects bare letter keys, allows F-keys, and cancels capture on blur', async () => {
+  const previous = window.poe2desktop.hotkey
+  const set = vi.fn(async combo => ({ ok: true, combo }))
+  window.poe2desktop.hotkey = { get: vi.fn(async () => ({ combo: 'CommandOrControl+G' })), set }
+  try {
+    installApiMock()
+    render(<TradingSettings />)
+    await settle()
+    const button = screen.getByRole('button', { name: 'Focus hotkey' })
+    fireEvent.click(button)
+    expect(button.textContent).toBe('Press a combo…')
+
+    // Bare letter and Shift-only combos must be rejected without calling hotkey.set, keeping capture active.
+    fireEvent.keyDown(button, { key: 'a' })
+    fireEvent.keyDown(button, { key: 'A', shiftKey: true })
+    await settle()
+    expect(set).not.toHaveBeenCalled()
+    expect(button.textContent).toBe('Press a combo…')
+
+    // Blur cancels capture cleanly back to the current combo label.
+    fireEvent.blur(button)
+    await settle()
+    expect(button.textContent).toBe('⌘/Ctrl+G')
+
+    // Function keys (F1-F24) remain valid single-key global hotkeys.
+    fireEvent.click(button)
+    fireEvent.keyDown(button, { key: 'F5' })
+    await settle()
+    expect(set).toHaveBeenCalledWith('F5')
+    expect(button.textContent).toBe('F5')
+  } finally {
+    window.poe2desktop.hotkey = previous
+  }
+})

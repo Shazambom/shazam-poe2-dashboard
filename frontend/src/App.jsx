@@ -138,8 +138,29 @@ export default function App() {
     return () => { live = false; clearInterval(t) }
   }, [status?.league])
 
+  // The screen ⌘K opens on: the tab, and the sub-view its section reports (nav.reportSub).
+  const [subs, setSubs] = useState({})
+  useEffect(() => nav.on(e => {
+    if (e.type === 'sub') setSubs(m => (m[e.section] === e.sub ? m : { ...m, [e.section]: e.sub }))
+  }), [])
+  const goSub = React.useCallback((section, sub) => {
+    if (sub) {
+      setSubs(m => (m[section] === sub ? m : { ...m, [section]: sub }))
+      if (section === 'Trading') nav.openTrading(sub)
+      else nav.openSub(section, sub)
+    }
+    setTab(section)
+  }, [setTab])
+
   // Jump to Trading → Live (used by the ping banner, the VaalPingOrb, and the hotkey).
-  const goLive = React.useCallback(() => { nav.openTrading('live'); setTab('Trading') }, [setTab])
+  // Dismiss any open overlay (⌘K, Report a problem, CardDetail) so Live is immediately actionable.
+  const closeAssetModal = assetModal.close
+  const goLive = React.useCallback(() => {
+    setCmdOpen(false)
+    setFeedbackOpen(false)
+    closeAssetModal()
+    goSub('Trading', 'live')
+  }, [goSub, closeAssetModal])
   // (The hidden feedback window, `?snap=1`, gets a preload without `trade`, so the three desktop
   // hooks below no-op there by construction; it photographs, nothing else.)
   useLiveWiring(goLive)
@@ -163,24 +184,21 @@ export default function App() {
     })
     return () => { document.removeEventListener('visibilitychange', flush); window.removeEventListener('pagehide', hide); offQuit?.() }
   }, [])
-  // The global focus hotkey (desktop) raises the window here; jump to Live + focus newest.
+  // The global focus hotkey (desktop) raises the window here; jump to Live + focus newest ping's button.
+  // Reuses runTarget (rAF across lazy mount, self-expiring if aborted) plus one 50 ms retry for OS window focus.
   useEffect(() => {
     if (!window.poe2desktop?.trade?.onFocusLive) return
-    return window.poe2desktop.trade.onFocusLive(() => goLive())
+    let retryTimer = null
+    const off = window.poe2desktop.trade.onFocusLive(() => {
+      goLive()
+      void runTarget('live-ping', 'focus')
+      clearTimeout(retryTimer)
+      retryTimer = setTimeout(() => { void runTarget('live-ping', 'focus') }, 50)
+    })
+    return () => { clearTimeout(retryTimer); off?.() }
   }, [goLive])
 
-  // The screen ⌘K opens on: the tab, and the sub-view its section reports (nav.reportSub).
-  const [subs, setSubs] = useState({})
-  useEffect(() => nav.on(e => { if (e.type === 'sub') setSubs(m => ({ ...m, [e.section]: e.sub })) }), [])
   const screen = (DESTS.find(d => d.section === tab && (!d.sub || d.sub === subs[tab])) || DESTS[0]).id
-  const goSub = React.useCallback((section, sub) => {
-    if (sub) {
-      setSubs(m => ({ ...m, [section]: sub }))
-      if (section === 'Trading') nav.openTrading(sub)
-      else nav.openSub(section, sub)
-    }
-    setTab(section)
-  }, [setTab])
   const goScreen = React.useCallback((id) => { const d = DESTS.find(x => x.id === id); if (d) goSub(d.section, d.sub) }, [goSub])
   // ⌘K workspace commands: each lands on Trading → Workspace and mutates the store directly.
   const goWorkspace = React.useCallback(() => {

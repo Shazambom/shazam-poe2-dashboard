@@ -9,6 +9,7 @@ export const nav = {
   // Ask the Trading tab to switch to a sub-view ('workspace' | 'live'). Records a pending
   // target so a freshly-mounting TradingView lands there even if it missed the event.
   openTrading(sub) { pendingTrading = sub; subs.forEach(f => { try { f({ type: 'openTrading', sub }) } catch { ignoredError('notify trading listener') } }) },
+  peekPendingTrading() { return pendingTrading },
   consumePendingTrading() { const s = pendingTrading; pendingTrading = null; return s },
   // Ask the app to show the Trading tab at a sub-view (default Workspace: the Strat Calculator's "Open in Trading").
   goTrading(sub = 'workspace') { subs.forEach(f => { try { f({ type: 'goTrading', sub }) } catch { ignoredError('notify workspace listener') } }) },

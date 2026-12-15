@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { AnimatePresence } from 'motion/react'
 import { api, toast } from '../lib/api.js'
 import { useCurrencies } from '../lib/icons.js'
@@ -17,22 +17,27 @@ export function useAssetModal() {
   const { nameOf } = useCurrencies()
   // `inNum`: the numeraire the caller's list measured in (Hold's score, Movers' % in the league
   // base), so the modal's % is the number the user just clicked.
+  const reqRef = useRef(0)
   const open = async (name, inNum = null) => {
+    const id = ++reqRef.current
     const w = useHorizon.getState().hours   // the app-wide horizon at open time
-    try { setWinH(w); setDetail(await api.asset(name, w, inNum)); setNum(inNum) }
-    catch { toast('No price history for that item yet', false) }
+    try {
+      const next = await api.asset(name, w, inNum)
+      if (id !== reqRef.current) return       // closed or superseded while the fetch was in flight
+      setWinH(w); setDetail(next); setNum(inNum)
+    } catch { if (id === reqRef.current) toast('No price history for that item yet', false) }
   }
   // A different numeraire is a different series (the line re-expressed in THAT currency),
   // so the modal refetches rather than rescaling the line by today's rate.
-  const reqRef = useRef(0)
   const repriceTo = async (nn) => {
     const id = ++reqRef.current, was = num
     setNum(nn)
     try {
       const next = await api.asset(detail.row.name, winH, nn)
-      if (id === reqRef.current) setDetail(next)       // a later pick already landed: drop this one
+      if (id === reqRef.current) setDetail(next)       // a later pick or close already landed: drop this one
     } catch { if (id === reqRef.current) setNum(was) }  // the number stays with the series it has
   }
+  const close = useCallback(() => { reqRef.current += 1; setDetail(null); setNum(null) }, [])
   const node = (
     <AnimatePresence>
       {detail && (() => {
@@ -40,10 +45,9 @@ export function useAssetModal() {
         const ap = detail.prices || {}
         const n = (num && ap[num] != null) ? num : (r.pref_num && ap[r.pref_num] != null ? r.pref_num : (detail.reference || 'exalted'))
         const numOpts = Object.keys(ap).filter(id => id !== r.id).sort((a, b) => (ap[b] || 0) - (ap[a] || 0)).map(id => ({ id, name: nameOf(id) }))
-        const close = () => { setDetail(null); setNum(null) }
         return <CardDetail key="asset" r={r} num={n} factor={factorFor(r, n, ap)} range={rangeLabel(winH)} numOptions={numOpts} onNum={(id, nn) => repriceTo(nn)} prices={ap} onClose={close} />
       })()}
     </AnimatePresence>
   )
-  return { open, node }
+  return { open, close, node }
 }

@@ -9,7 +9,7 @@
 //     the HttpOnly POESESSID is read from our session and handed to the backend.
 'use strict'
 const { ignored } = require('./ignored.js')
-const { backendFetch, allowDevBackend, localBackendTarget } = require('./local-backend.js')
+const { backendFetch, allowDevBackend } = require('./local-backend.js')
 const { loadSettings, updateSettings } = require('./settings-store.js')
 const { windowBackdrop, applyWindowTheme } = require('./window-theme.js')
 const { app, BrowserWindow, Menu, Notification, clipboard, dialog, ipcMain, session, shell, nativeTheme } = require('electron')
@@ -26,6 +26,7 @@ const { runGracefulUpdateInstall } = require('./update-install.js')
 const { createRespawner, onceGone } = require('./respawn.js')
 const { boot } = require('./startup.js')
 const { serveStatic } = require('./ui-files.js')
+const { proxyToBackend } = require('./ui-proxy.js')
 const { makeExporter } = require('./export-file.js')
 
 // Log rings for "Report a problem" (local only — a report is a file the user drags into Discord):
@@ -219,24 +220,8 @@ function startUiServer(dist) {
   const server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x')
     if (u.pathname.startsWith('/api/') || u.pathname === '/callback') {
-      // Only ever the local backend (or the dev one an unpackaged run registered): local-backend.js decides.
-      const target = localBackendTarget(backendUrl)
-      if (!target) {
-        res.writeHead(502, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({ detail: 'not the local backend' }))
-        return
-      }
-      const opts = {
-        hostname: target.hostname, port: target.port || 80,
-        path: u.pathname + u.search, method: req.method,
-        headers: { ...req.headers, host: target.host },
-      }
-      const p = http.request(opts, r => {
-        res.writeHead(r.statusCode, r.headers)
-        r.pipe(res)                       // streams SSE chunk-by-chunk
-      })
-      p.on('error', e => { res.writeHead(502, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ detail: `backend unreachable: ${e.message}` })) })
-      req.pipe(p)
+      // Only ever the local backend (or the dev one an unpackaged run registered): ui-proxy.js enforces localBackendTarget.
+      proxyToBackend(http, backendUrl, req, res, u.pathname + u.search)
       return
     }
     // A file of the bundle: looked up without blocking main; the /api proxy above never waits on it.
@@ -766,8 +751,8 @@ app.whenReady().then(async () => {
     })
   } catch (e) { console.log('[feedback] register failed:', String(e)) }
   try {
-    const { DEFAULT_HOTKEY, registerHotkey, registeredHotkey, hotkeyState } = require('./trade/hotkey.js')
-    const combo = settings.focusHotkey || DEFAULT_HOTKEY
+    const { DEFAULT_HOTKEY, isSafeHotkey, registerHotkey, registeredHotkey, hotkeyState } = require('./trade/hotkey.js')
+    const combo = isSafeHotkey(settings.focusHotkey) ? settings.focusHotkey : DEFAULT_HOTKEY
     const r = registerHotkey(() => win, combo)
     if (!r.ok) console.log('[hotkey] combo unavailable:', combo)
     ipcMain.handle('hotkey:get', () => hotkeyState(settings.focusHotkey))
