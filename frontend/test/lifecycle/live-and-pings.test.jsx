@@ -6,6 +6,7 @@ import PingButton from '../../src/components/PingButton.jsx'
 import VaalPingOrb from '../../src/components/VaalPingOrb.jsx'
 import { usePings } from '../../src/lib/pingStore.js'
 import { useWorkspace } from '../../src/lib/workspaceStore.js'
+import { bus } from '../../src/lib/api.js'
 
 function makePing(overrides = {}) {
   const now = Date.now()
@@ -155,6 +156,97 @@ describe('Trading → Live, PingButton, and VaalPingOrb lifecycles', () => {
     act(() => { vi.advanceTimersByTime(45_000) })
     expect(btn().textContent).toBe('Travel (stale)')
     expect(btn().disabled).toBe(false)
+  })
+
+  it('allows a second click on in-demand / contested responses, forwards continue token, and surfaces GGG error messages', async () => {
+    const toasts = []
+    const offToast = bus.on((t) => toasts.push(t))
+    try {
+      // 1. In-demand with continue token -> enabled "Teleport anyway?" -> second click sends continue token -> Sent ✓
+      window.poe2desktop.trade.teleport
+        .mockResolvedValueOnce({ success: false, status: 200, continue: 'cont-123' })
+        .mockResolvedValueOnce({ success: true, status: 200 })
+
+      const { rerender } = render(<PingButton ping={makePing({ pingId: 'd1', listingId: 'ld1', token: 'tok-1' })} />)
+      const btn = () => screen.getByRole('button')
+      await act(async () => { fireEvent.click(btn()) })
+      expect(btn().textContent).toBe('Teleport anyway?')
+      expect(btn().disabled).toBe(false)
+      expect(window.poe2desktop.trade.teleport).toHaveBeenNthCalledWith(1, 'tok-1', undefined)
+
+      await act(async () => { fireEvent.click(btn()) })
+      expect(window.poe2desktop.trade.teleport).toHaveBeenNthCalledWith(2, 'tok-1', 'cont-123')
+      expect(btn().textContent).toBe('Sent ✓')
+      expect(btn().disabled).toBe(true)
+
+      // 2. First {success:false} without continue still allows a second click; a second {success:false} without continue marks Sold / gone
+      window.poe2desktop.trade.teleport.mockReset()
+      window.poe2desktop.trade.teleport
+        .mockResolvedValueOnce({ success: false, status: 200 })
+        .mockResolvedValueOnce({ success: false, status: 200 })
+      rerender(<PingButton ping={makePing({ pingId: 'd2', listingId: 'ld2', token: 'tok-2' })} />)
+      await act(async () => { fireEvent.click(btn()) })
+      expect(btn().textContent).toBe('Teleport anyway?')
+      expect(btn().disabled).toBe(false)
+      // Must NOT leak d1's continue token into d2
+      expect(window.poe2desktop.trade.teleport).toHaveBeenNthCalledWith(1, 'tok-2', undefined)
+      await act(async () => { fireEvent.click(btn()) })
+      expect(btn().textContent).toBe('Sold / gone')
+      expect(btn().disabled).toBe(true)
+
+      // 3. HTTP 503 with GGG error message displays the message and stays clickable (stale)
+      toasts.length = 0
+      window.poe2desktop.trade.teleport.mockResolvedValueOnce({ success: false, status: 503, message: 'Failed to connect to game server' })
+      rerender(<PingButton ping={makePing({ pingId: 'd3', listingId: 'ld3', token: 'tok-3' })} />)
+      await act(async () => { fireEvent.click(btn()) })
+      expect(btn().textContent).toBe('Travel (stale)')
+      expect(btn().disabled).toBe(false)
+      expect(toasts.some(t => String(t?.text || '').includes('Failed to connect to game server'))).toBe(true)
+
+      // 4. HTTP 404 with errorCode 1 (item gone) shows GGG message and marks Sold / gone
+      toasts.length = 0
+      window.poe2desktop.trade.teleport.mockResolvedValueOnce({ success: false, status: 404, errorCode: 1, message: 'Item no longer available' })
+      rerender(<PingButton ping={makePing({ pingId: 'd4', listingId: 'ld4', token: 'tok-4' })} />)
+      await act(async () => { fireEvent.click(btn()) })
+      expect(btn().textContent).toBe('Sold / gone')
+      expect(btn().disabled).toBe(true)
+      expect(toasts.some(t => String(t?.text || '').includes('Item no longer available'))).toBe(true)
+
+      // 5. IPC network error (no status) & HTTP 200 errorCode!=1 both stay retryable (stale) with real message and clear stale continue token
+      toasts.length = 0
+      window.poe2desktop.trade.teleport.mockReset()
+      window.poe2desktop.trade.teleport
+        .mockResolvedValueOnce({ success: false, status: 200, continue: 'stale-cont' })
+        .mockResolvedValueOnce({ success: false, error: 'error', message: 'net::ERR_CONNECTION_RESET' })
+        .mockResolvedValueOnce({ success: false, status: 200, errorCode: 6, message: 'Game server busy' })
+      rerender(<PingButton ping={makePing({ pingId: 'd5', listingId: 'ld5', token: 'tok-5' })} />)
+      await act(async () => { fireEvent.click(btn()) })
+      expect(btn().textContent).toBe('Teleport anyway?')
+      await act(async () => { fireEvent.click(btn()) })
+      expect(btn().textContent).toBe('Travel (stale)')
+      expect(btn().disabled).toBe(false)
+      expect(toasts.some(t => String(t?.text || '').includes('ERR_CONNECTION_RESET'))).toBe(true)
+      await act(async () => { fireEvent.click(btn()) })
+      expect(window.poe2desktop.trade.teleport).toHaveBeenNthCalledWith(3, 'tok-5', undefined)
+      expect(btn().textContent).toBe('Travel (stale)')
+      expect(toasts.some(t => String(t?.text || '').includes('Game server busy'))).toBe(true)
+
+      // 6. Rate-limit uses dynamic retryAfter (45s), not hardcoded 30s
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-11-21T18:00:00Z'))
+      window.poe2desktop.trade.teleport.mockResolvedValueOnce({ success: false, error: 'RATE_LIMITED', retryAfter: 45 })
+      rerender(<PingButton ping={makePing({ pingId: 'd6', listingId: 'ld6', token: 'tok-6' })} />)
+      await act(async () => { fireEvent.click(btn()) })
+      expect(btn().textContent).toBe('Rate-limited')
+      expect(btn().disabled).toBe(true)
+      act(() => { vi.advanceTimersByTime(30_000) })
+      expect(btn().disabled).toBe(true)
+      act(() => { vi.advanceTimersByTime(15_000) })
+      expect(btn().textContent).toBe('Travel to hideout')
+      expect(btn().disabled).toBe(false)
+    } finally {
+      offToast()
+    }
   })
 
   it('stops VaalPingOrb 1s interval once the newest ping becomes cold and bounds seen cache', () => {

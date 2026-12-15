@@ -1,13 +1,14 @@
 // Lifecycle of a single live-ping's teleport button. The component drives the async
 // teleport and reports the outcome as events; the transition table enforces the legal transitions
 // so the button/orb always reflect a real state:
-//   fresh → sending → pending (teleport landed) | gone (sold/contested) | rateLimited
+//   fresh → sending → pending (teleport landed) | inDemand (second click allowed) | gone (sold) | rateLimited
 //   fresh → stale (auto after 45 s) → sending …
-//   fresh/stale → expired (token past its ~5-min life)
+//   fresh/stale/inDemand → expired (token past its ~5-min life)
 const TRANSITIONS = {
   fresh:       { SEND: 'sending', EXPIRE: 'expired', GONE: 'gone', STALE: 'stale' },
   stale:       { SEND: 'sending', EXPIRE: 'expired', GONE: 'gone' },
-  sending:     { OK: 'pending', FALSE: 'gone', RATE: 'rateLimited', ERR: 'stale' },
+  sending:     { OK: 'pending', IN_DEMAND: 'inDemand', FALSE: 'gone', RATE: 'rateLimited', ERR: 'stale', EXPIRE: 'expired', GONE: 'gone' },
+  inDemand:    { SEND: 'sending', EXPIRE: 'expired', GONE: 'gone' },
   pending:     { GONE: 'gone', RESET: 'fresh' },
   rateLimited: { RESET: 'fresh' },
   gone:        {},
@@ -31,6 +32,7 @@ export function buttonView(state) {
     case 'fresh': return { label: 'Travel to hideout', enabled: true, cls: 'hot' }
     case 'stale': return { label: 'Travel (stale)', enabled: true, cls: 'stale' }
     case 'sending': return { label: 'Travelling…', enabled: false, cls: 'sending' }
+    case 'inDemand': return { label: 'Teleport anyway?', enabled: true, cls: 'demand' }
     case 'pending': return { label: 'Sent ✓', enabled: false, cls: 'pending' }
     case 'rateLimited': return { label: 'Rate-limited', enabled: false, cls: 'rate' }
     case 'gone': return { label: 'Sold / gone', enabled: false, cls: 'gone' }

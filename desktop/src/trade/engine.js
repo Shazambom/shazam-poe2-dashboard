@@ -133,12 +133,21 @@ async function _connect(itemId) {
   })
 }
 
+// Case-insensitive single-header reader (net.request headers can vary in casing or be arrays).
+function hdr(headers, name) {
+  if (!headers) return null
+  const key = Object.keys(headers).find(k => k.toLowerCase() === name)
+  const val = key ? headers[key] : null
+  return (Array.isArray(val) ? val[0] : val) || null
+}
+
+const httpMeta = (headers) => `server=${hdr(headers, 'server') || '-'} cf=${hdr(headers, 'cf-mitigated') || '-'} type=${hdr(headers, 'content-type') || '-'}`
+
 // What the server answered instead of upgrading the socket: status, who answered, and the start of its body.
 // `then` runs once the body is read (or after REJECTION_READ_MS), so closing the socket cannot cut it short.
 const REJECTION_READ_MS = 1500
 function logRejection(res, then) {
-  const h = res.headers || {}
-  const head = `http ${res.statusCode} server=${h.server || '-'} cf=${h['cf-mitigated'] || '-'} type=${h['content-type'] || '-'}`
+  const head = `http ${res.statusCode} ${httpMeta(res.headers)}`
   let body = ''
   let done = false
   let timer = null
@@ -254,20 +263,56 @@ function stopSearch(itemId) {
 
 function stopAll() { for (const id of [...sockets.keys()]) stopSearch(id) }
 
+function teleportResult(resp, parsed) {
+  if (!parsed) {
+    return { success: false, status: resp.status, error: 'bad-response', message: `Unexpected response (HTTP ${resp.status})` }
+  }
+  const out = { success: Boolean(parsed.success), status: resp.status }
+  if (typeof parsed.continue === 'string' && parsed.continue) out.continue = parsed.continue
+  if (typeof parsed.error?.message === 'string' && parsed.error.message) out.message = parsed.error.message
+  if (typeof parsed.error?.code === 'number') out.errorCode = parsed.error.code
+  return out
+}
+
+function logTeleportFailure(resp, parsed) {
+  if (resp.status >= 200 && resp.status < 300 && parsed && !parsed.error) return
+  // For JSON responses log only structured error code/message so response tokens (e.g. `continue`) never enter telemetry.
+  const detail = parsed
+    ? `code=${parsed.error?.code ?? '-'} msg=${String(parsed.error?.message || '').slice(0, 160).replace(/\s+/g, ' ')}`
+    : `body=${String(resp.body || '').slice(0, 160).replace(/\s+/g, ' ')}`
+  say(`teleport http ${resp.status} ${httpMeta(resp.headers)} ${detail}`)
+}
+
 // The manual teleport (the PingButton's one click). One call per human click; POST the
-// hideout_token to travel to the seller's hideout. Returns { success } or throws.
-async function teleport(token) {
-  if (await ensureTradeSession() === 'auth') return { success: false, status: 401 }   // nothing would be sent: nothing is reserved
-  await budget.acquire('trade-whisper')
-  const resp = await poeRequest({
-    method: 'POST', path: `${TRADE_API}/whisper`,
-    body: { token }, referer: TRADE_BASE,
-  })
+// hideout_token (and optional in-demand `continue` token on a second click) to travel to the
+// seller's hideout. Logs failures to beta telemetry (never tokens or cookies).
+async function teleport(token, cont) {
+  if (await ensureTradeSession() === 'auth') {
+    say('teleport auth status=401')
+    return { success: false, status: 401 }   // nothing would be sent: nothing is reserved
+  }
+  try { await budget.acquire('trade-whisper') } catch (e) { say(`teleport budget retry=${e?.retryAfter || 30}s`); throw e }
+  let resp
+  try {
+    resp = await poeRequest({
+      method: 'POST', path: `${TRADE_API}/whisper`,
+      body: cont ? { token, continue: cont } : { token }, referer: TRADE_BASE,
+    })
+  } catch (e) {
+    say(`teleport error ${String(e?.message || e).slice(0, 120)}`)
+    throw e
+  }
+  if (resp.status === 429) {
+    const obs = await budget.observe('trade-whisper', resp.status, resp.headers)
+    const retryAfter = Math.max(1, Math.ceil(obs?.penalty_remaining_s || 30))
+    say(`teleport http 429 ${httpMeta(resp.headers)} retry=${retryAfter}`)
+    throw new budget.RateLimitError(retryAfter)
+  }
   budget.observe('trade-whisper', resp.status, resp.headers)
-  if (resp.status === 429) throw new budget.RateLimitError(30)
-  const data = poeJson(resp) || {}
-  dlog(`[trade] teleport -> HTTP ${resp.status} success=${Boolean(data.success)}`)
-  return { success: Boolean(data.success), status: resp.status }
+  const parsed = poeJson(resp)
+  logTeleportFailure(resp, parsed)
+  dlog(`[trade] teleport -> HTTP ${resp.status} success=${Boolean(parsed?.success)}`)
+  return teleportResult(resp, parsed)
 }
 
 module.exports = { setSink, setLog, startSearch, stopSearch, stopAll, teleport, activeCount, emitState }

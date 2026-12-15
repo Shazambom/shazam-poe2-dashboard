@@ -543,6 +543,7 @@ a { color: var(--live); }
 .btn.teleport.sending { opacity: .7; }
 .btn.teleport.pending { background: var(--gain); color: var(--ink-on-teleport-pending); border-color: var(--gain); }
 .btn.teleport.rate { background: var(--teleport-rate); color: var(--ink-on-alert); }
+.btn.teleport.demand { background: linear-gradient(180deg, var(--gold), var(--gold-3)); color: var(--ink-on-gold); border-color: var(--gold); }
 .btn.teleport.gone, .btn.teleport.expired { background: var(--line); color: var(--muted); }
 
 /* most-recent-ping banner (rendered inside the toast stack) */

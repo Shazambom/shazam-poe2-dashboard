@@ -14,20 +14,30 @@ import Cur from './Cur.jsx'
 export default function PingButton({ ping, compact = false }) {
   const [state, send] = useReducer(pingTransition, 'fresh')
   const pingIdRef = useRef(ping.pingId)
+  const continueRef = useRef(null)
+  const retriedRef = useRef(false)
+  const retryMsRef = useRef(TIMED_TRANSITIONS.rateLimited.ms)
+
+  // Clear pingIdRef on unmount so an in-flight teleport never fires toasts after a ping moves/unmounts.
+  useEffect(() => () => { pingIdRef.current = null }, [])
 
   // Defensive reset if a caller ever swaps `ping` in place without re-keying by pingId.
   useEffect(() => {
     if (pingIdRef.current !== ping.pingId) {
       pingIdRef.current = ping.pingId
+      continueRef.current = null
+      retriedRef.current = false
+      retryMsRef.current = TIMED_TRANSITIONS.rateLimited.ms
       send({ type: 'NEW_PING' })
     }
   }, [ping.pingId])
 
-  // Timed state transitions (fresh → stale after 45 s; rateLimited → fresh after 30 s).
+  // Timed state transitions (fresh → stale after 45 s; rateLimited → fresh after retryAfter or 30 s).
   useEffect(() => {
     const timed = TIMED_TRANSITIONS[state]
     if (!timed) return
-    const t = setTimeout(() => send(timed.event), timed.ms)
+    const ms = state === 'rateLimited' ? retryMsRef.current : timed.ms
+    const t = setTimeout(() => send(timed.event), ms)
     return () => clearTimeout(t)
   }, [state, ping.pingId])
 
@@ -49,16 +59,44 @@ export default function PingButton({ ping, compact = false }) {
     if (!window.poe2desktop?.trade) { toast('Teleport runs in the desktop app', false); return }
     if (!ping.token) { toast('This listing has no travel token', false); return }
     const clickPingId = ping.pingId
+    const cont = continueRef.current || undefined
     send({ type: 'SEND' })
     try {
-      const r = await window.poe2desktop.trade.teleport(ping.token)
+      const r = await window.poe2desktop.trade.teleport(ping.token, cont)
       if (pingIdRef.current !== clickPingId) return
-      if (r?.success) send({ type: 'OK' })
-      else if (r?.error === 'RATE_LIMITED') { send({ type: 'RATE' }); toast(`Rate-limited — retry in ${r.retryAfter || 30}s`, false) }
-      else if (r?.status && r.status >= 400) { send({ type: 'ERR' }); toast(`Trade error ${r.status}`, false) }
-      else send({ type: 'FALSE' })   // {success:false} = contested / already sold
+      if (ping.flags?.gone) { send({ type: 'GONE' }); return }
+      if (ping.tokenExp && Date.now() >= ping.tokenExp) { send({ type: 'EXPIRE' }); return }
+      if (r?.success) {
+        send({ type: 'OK' })
+      } else if (r?.error === 'RATE_LIMITED') {
+        const secs = Math.max(1, Number(r.retryAfter) || 30)
+        retryMsRef.current = secs * 1000
+        continueRef.current = null
+        retriedRef.current = false
+        send({ type: 'RATE' })
+        toast(`Rate-limited, retry in ${secs}s`, false)
+      } else if (r?.errorCode === 1) {
+        send({ type: 'FALSE' })
+        toast(r.message || 'Item no longer available', false)
+      } else if (r?.continue) {
+        continueRef.current = r.continue
+        retriedRef.current = true
+        send({ type: 'IN_DEMAND' })
+      } else if (r?.error || r?.errorCode != null || (r?.status && r.status >= 400)) {
+        continueRef.current = null
+        retriedRef.current = false
+        send({ type: 'ERR' })
+        toast(r.message || (r.status ? `Trade error ${r.status}` : 'Teleport failed'), false)
+      } else if (!retriedRef.current) {
+        retriedRef.current = true
+        send({ type: 'IN_DEMAND' })
+      } else {
+        send({ type: 'FALSE' })
+      }
     } catch (e) {
       if (pingIdRef.current !== clickPingId) return
+      continueRef.current = null
+      retriedRef.current = false
       send({ type: 'ERR' }); toast(cleanErr(e), false)
     }
   }

@@ -30,11 +30,21 @@ test('liveLabel reflects armed + engine state', () => {
 
 test('pingTransition resets to fresh on NEW_PING from any state', async () => {
   const { pingTransition, buttonView } = await import('../src/lib/pingMachine.js')
-  for (const s of ['fresh', 'stale', 'sending', 'pending', 'rateLimited', 'gone', 'expired']) {
+  for (const s of ['fresh', 'stale', 'sending', 'inDemand', 'pending', 'rateLimited', 'gone', 'expired']) {
     const next = pingTransition(s, { type: 'NEW_PING' })
     assert.equal(next, 'fresh', `from ${s}`)
     assert.equal(buttonView(next).enabled, true)
   }
+})
+
+test('pingTransition supports inDemand second click before marking gone', async () => {
+  const { pingTransition, buttonView } = await import('../src/lib/pingMachine.js')
+  assert.equal(pingTransition('sending', { type: 'IN_DEMAND' }), 'inDemand')
+  assert.equal(buttonView('inDemand').enabled, true)
+  assert.equal(buttonView('inDemand').label, 'Teleport anyway?')
+  assert.equal(pingTransition('inDemand', { type: 'SEND' }), 'sending')
+  assert.equal(pingTransition('inDemand', { type: 'EXPIRE' }), 'expired')
+  assert.equal(pingTransition('inDemand', { type: 'GONE' }), 'gone')
 })
 
 test('LiveView keys the newest PingButton by pingId so fresh pings never inherit expired state', async () => {

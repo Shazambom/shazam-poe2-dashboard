@@ -87,8 +87,8 @@ function registerTrade(getWin, getBackendUrl) {
   ipcMain.handle('trade:relax-cancel', () => { relax.cancel(); return { ok: true } })
   ipcMain.handle('trade:listings-cancel', () => { fetchListings.cancel(); recheck.cancel(); return { ok: true } })
   ipcMain.handle('trade:query-price', (_e, p) => priceQuery(p || {}).catch(e => ({ ok: false, error: String(e && e.message || e) })))
-  ipcMain.handle('trade:teleport', async (_e, { token }) => {
-    try { return await engine.teleport(token) }
+  ipcMain.handle('trade:teleport', async (_e, { token, continue: cont } = {}) => {
+    try { return await engine.teleport(token, cont) }
     catch (e) { return { success: false, error: e.code || 'error', message: String(e.message || e), retryAfter: e.retryAfter } }
   })
 }

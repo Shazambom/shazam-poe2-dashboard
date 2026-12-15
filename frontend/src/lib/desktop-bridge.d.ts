@@ -28,7 +28,7 @@ interface Window {
       stopSearch: DesktopCall<[string]>
       modLookup: DesktopCall<[unknown]>
       modItem: DesktopCall
-      teleport: DesktopCall<[string]>
+      teleport: DesktopCall<[string, string?]>
       uniques: DesktopCall
       priceQuery: DesktopCall<[unknown]>
       onPing: DesktopSubscription

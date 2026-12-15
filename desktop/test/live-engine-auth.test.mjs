@@ -24,14 +24,28 @@ const requests = []
 const ensured = []
 let verdict = 'ok'
 const refusals = []
+let nextResp = null
 stub('../src/trade/proxy.js', {
-  poeRequest: async (r) => { requests.push(r); return { status: 200, headers: {}, body: '' } },
-  poeJson: () => ({ result: [{ id: 'L1', listing: { price: { amount: 1, currency: 'chaos' }, account: { name: 'A' } }, item: { typeLine: 'Heavy Belt' } }] }),
+  poeRequest: async (r) => {
+    requests.push(r)
+    if (nextResp) { const out = nextResp; nextResp = null; return typeof out === 'function' ? out(r) : out }
+    return { status: 200, headers: {}, body: '' }
+  },
+  poeJson: (resp) => {
+    if (resp && typeof resp.body === 'string' && resp.body) { try { return JSON.parse(resp.body) } catch { return null } }
+    return { result: [{ id: 'L1', listing: { price: { amount: 1, currency: 'chaos' }, account: { name: 'A' } }, item: { typeLine: 'Heavy Belt' } }] }
+  },
   cookieHeader: async (url) => `POESESSID=x; site=${url}`, userAgent: () => 'test',
   ensureTradeSession: async () => { ensured.push(1); return verdict },
   tradeSessionRefused: () => { refusals.push(1) },
 })
-stub('../src/trade/budget.js', { acquire: async () => {}, observe: () => {}, RateLimitError: Error })
+const { RateLimitError } = require('../src/trade/budget.js')
+let nextObserve = null
+stub('../src/trade/budget.js', {
+  acquire: async () => {},
+  observe: () => { const out = nextObserve; nextObserve = null; return Promise.resolve(out) },
+  RateLimitError,
+})
 
 const engine = require('../src/trade/engine.js')
 
@@ -130,6 +144,72 @@ test('teleport posts the token to the new site', async () => {
   assert.equal(requests[0].method, 'POST')
   assert.deepEqual(requests[0].body, { token: 'tok' })
   assert.equal(requests[0].referer, 'https://pathofexile2.com/trade')
+})
+
+test('teleport returns continue token on in-demand response and forwards it on the second click', async () => {
+  const lines = []
+  engine.setLog(line => lines.push(line))
+  requests.length = 0
+  try {
+    nextResp = { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ success: false, continue: 'cont-xyz' }) }
+    const first = await engine.teleport('secret-tok-1')
+    assert.deepEqual(first, { success: false, status: 200, continue: 'cont-xyz' })
+    assert.deepEqual(requests[0].body, { token: 'secret-tok-1' })
+
+    nextResp = { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ success: true }) }
+    const second = await engine.teleport('secret-tok-1', 'cont-xyz')
+    assert.deepEqual(second, { success: true, status: 200 })
+    assert.deepEqual(requests[1].body, { token: 'secret-tok-1', continue: 'cont-xyz' })
+    assert.deepEqual(lines, [], 'normal 200 responses do not spam failure telemetry')
+  } finally { nextResp = null; engine.setLog(() => {}) }
+})
+
+test('failed teleports log status, server, cf-mitigated and structured error without leaking tokens', async () => {
+  const lines = []
+  engine.setLog(line => lines.push(line))
+  try {
+    nextResp = {
+      status: 503,
+      headers: { Server: 'cloudflare', 'CF-Mitigated': 'challenge', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ error: { code: 6, message: 'Failed to connect to game server' }, continue: 'secret-resp-cont' }),
+    }
+    const r503 = await engine.teleport('secret-hideout-token')
+    assert.deepEqual(r503, { success: false, status: 503, continue: 'secret-resp-cont', message: 'Failed to connect to game server', errorCode: 6 })
+    assert.equal(lines.length, 1)
+    assert.equal(lines[0], 'teleport http 503 server=cloudflare cf=challenge type=application/json code=6 msg=Failed to connect to game server')
+    assert.ok(!lines[0].includes('secret-hideout-token') && !lines[0].includes('secret-resp-cont'), 'never log request or response tokens')
+
+    lines.length = 0
+    nextResp = { status: 404, headers: { server: 'nginx', 'content-type': 'application/json' }, body: JSON.stringify({ error: { code: 1, message: 'Resource not found; Item no longer available' } }) }
+    const r404 = await engine.teleport('secret-hideout-token', 'secret-cont-token')
+    assert.deepEqual(r404, { success: false, status: 404, message: 'Resource not found; Item no longer available', errorCode: 1 })
+    assert.match(lines[0], /^teleport http 404 server=nginx cf=- type=application\/json code=1 msg=Resource not found/)
+    assert.ok(!lines[0].includes('secret-hideout-token') && !lines[0].includes('secret-cont-token'))
+
+    lines.length = 0
+    nextResp = { status: 200, headers: { server: 'cloudflare', 'content-type': 'text/html' }, body: '<html>Just a moment...</html>' }
+    const rHtml = await engine.teleport('secret-hideout-token')
+    assert.deepEqual(rHtml, { success: false, status: 200, error: 'bad-response', message: 'Unexpected response (HTTP 200)' })
+    assert.equal(lines.length, 1)
+    assert.equal(lines[0], 'teleport http 200 server=cloudflare cf=- type=text/html body=<html>Just a moment...</html>')
+
+    lines.length = 0
+    nextResp = { status: 429, headers: { server: 'cloudflare', 'content-type': 'application/json' }, body: '{"error":{"code":3,"message":"Rate limit exceeded"}}' }
+    nextObserve = { penalty_remaining_s: 45 }
+    await assert.rejects(() => engine.teleport('secret-hideout-token'), (err) => {
+      assert.ok(err instanceof RateLimitError)
+      assert.equal(err.retryAfter, 45)
+      return true
+    })
+    assert.equal(lines.length, 1)
+    assert.equal(lines[0], 'teleport http 429 server=cloudflare cf=- type=application/json retry=45')
+
+    lines.length = 0
+    nextResp = () => { throw new Error('net::ERR_CONNECTION_RESET') }
+    await assert.rejects(() => engine.teleport('secret-hideout-token'), /ERR_CONNECTION_RESET/)
+    assert.equal(lines.length, 1)
+    assert.match(lines[0], /^teleport error net::ERR_CONNECTION_RESET$/)
+  } finally { nextResp = null; nextObserve = null; engine.setLog(() => {}) }
 })
 
 // Drive, 2026-12-13: with the trade site refusing this session, five armed searches kept retrying their
