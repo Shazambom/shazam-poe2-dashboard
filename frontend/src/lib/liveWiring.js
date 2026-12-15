@@ -72,6 +72,11 @@ let rearmLive = null
 // the trade site rejected start again).
 export const restartLive = () => rearmLive?.()
 
+// A running row whose search changed keeps its connection until the search has stopped changing for this long,
+// then switches once (owner, 2026-12-14: "it should just hold it open"). Every writer of a row's search waits, a reprice too. The trade page changes its address
+// twice per search, and beta.2 reconnected on each change: four reconnects in 31 s on the owner's PC.
+export const LIVE_SETTLE_MS = 5000
+
 export function useLiveSync(league) {
   useEffect(() => {
     if (!isDesktop) return
@@ -79,6 +84,8 @@ export function useLiveSync(league) {
     let lastKey = ''
     const starting = new Map()
     const ran = new Map()   // row id → the search id its live search was started on
+    const settling = new Map()   // row id → { slug, timer }: the search a running row will switch to (timer null: the wait is over)
+    const quiet = (id) => { clearTimeout(settling.get(id)?.timer); settling.delete(id) }
     // The tree is replaced, never changed in place: the armed rows are worked out once per tree.
     let seenTree = null, seenArmed = []
     const armedNodes = () => {
@@ -98,10 +105,21 @@ export function useLiveSync(league) {
       lastKey = key
       for (const id of starting.keys()) if (!desired.includes(id)) starting.delete(id)
       for (const id of ran.keys()) if (!desired.includes(id)) ran.delete(id)
+      for (const id of settling.keys()) if (!desired.includes(id)) quiet(id)
       const current = new Set(usePings.getState().engine.activeIds || [])
       armed.forEach(n => {
         const moved = current.has(n.id) && ran.has(n.id) && ran.get(n.id) !== n.slug
+        const wait = settling.get(n.id)
+        if (!moved) quiet(n.id)
+        else if (wait?.timer !== null) {
+          if (wait?.slug === n.slug) return
+          clearTimeout(wait?.timer)
+          const next = { slug: n.slug, timer: setTimeout(() => { next.timer = null; lastKey = ''; reconcile() }, LIVE_SETTLE_MS) }
+          settling.set(n.id, next)
+          return
+        }
         if ((current.has(n.id) && !moved) || starting.has(n.id)) return
+        settling.delete(n.id)
         const token = Symbol(), owns = () => starting.get(n.id) === token
         starting.set(n.id, token)
         let restart = moved
@@ -130,7 +148,7 @@ export function useLiveSync(league) {
     reconcile()
     const rearm = () => { lastKey = ''; reconcile() }
     rearmLive = rearm
-    return () => { starting.clear(); unsubWs(); unsubEng(); if (rearmLive === rearm) rearmLive = null }
+    return () => { starting.clear(); settling.forEach(w => clearTimeout(w.timer)); unsubWs(); unsubEng(); if (rearmLive === rearm) rearmLive = null }
   }, [league])
 }
 

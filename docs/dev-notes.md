@@ -541,6 +541,10 @@ Design and arena record: [`reprice-design.md`](./reprice-design.md).
     Workspace chip and `armFolder`; the wait shown after a 429 is the backend's answer to `observe`
     (`penalty_remaining_s`), never headers read in JS; a handoff page the site answered with an HTTP error is
     not a session.
+  - **A live row holds its connection while its search changes (0.3.24-beta.3, owner 2026-12-14).** The trade
+    page changes its address twice per search, each change is saved into the row, and beta.2 reconnected on
+    each: four reconnects in 31 s in the owner's Windows log. `useLiveSync` now waits `LIVE_SETTLE_MS` (5 s)
+    after the last change, then switches once; a change back, or a stop, cancels the switch.
   - **A live message is one token** (`{ result: "<JWT>", count: n }`) standing for `n` new listings; it is
     fetched alone (`fetch/<token>?query=<id>&realm=poe2`), as the site's page does.
 - **The trade tap** (`desktop/src/trade/tap.js`): Electron's debugger on every trade webview, attached from

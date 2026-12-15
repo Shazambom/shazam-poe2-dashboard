@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
-import { useLiveSync } from '../../src/lib/liveWiring.js'
+import { useLiveSync, LIVE_SETTLE_MS } from '../../src/lib/liveWiring.js'
 import { useWorkspace } from '../../src/lib/workspaceStore.js'
 import { liveLabel, usePings } from '../../src/lib/pingStore.js'
 import { installApiMock } from './setup.js'
@@ -81,26 +81,46 @@ it('an armed row whose search has no filters is not started, and the Live page s
 
 // Review, 2026-12-14: the engine was matched to the armed rows by id alone, so a live row whose search was
 // edited or repriced kept streaming the old search under the new one's name.
+// It waits until the search has stopped changing, then switches once (owner, 2026-12-14).
 it('a live row whose search changes is stopped and started again on the new search', async () => {
+  vi.useFakeTimers()
   installApiMock()
   const { slugOf } = await import('../../src/lib/session.js')
-  const A = slugOf({ status: { option: 'securable' }, type: 'Heavy Belt' })
-  const B = slugOf({ status: { option: 'securable' }, type: 'Heavy Belt', filters: { trade_filters: { filters: { price: { max: 10 } } } } })
-  useWorkspace.setState({ loaded: true, tree: [{ kind: 'search', id: 'row', name: 'Belt', armed: true, slug: A, type: 'search' }] })
+  const belt = (max) => slugOf({ status: { option: 'securable' }, type: 'Heavy Belt', ...(max ? { filters: { trade_filters: { filters: { price: { max } } } } } : {}) })
+  const A = belt(), B = belt(10), C = belt(20)
+  const row = (slug, armed = true) => ({ tree: [{ kind: 'search', id: 'row', name: 'Belt', armed, slug, type: 'search' }] })
+  useWorkspace.setState({ loaded: true, ...row(A) })
   const start = vi.spyOn(window.poe2desktop.trade, 'startSearch').mockImplementation(async (id) => {
     usePings.getState().setEngine({ active: 1, activeIds: [id], budgetMax: 20 }); return { ok: true }
   })
-  const stop = vi.spyOn(window.poe2desktop.trade, 'stopSearch').mockResolvedValue({ ok: true })
+  const stop = vi.spyOn(window.poe2desktop.trade, 'stopSearch').mockImplementation(async () => {
+    usePings.getState().setEngine({ active: 0, activeIds: [], budgetMax: 20 }); return { ok: true }
+  })
   usePings.getState().setEngine({ active: 0, activeIds: [], budgetMax: 20 })
   const sync = renderHook(() => useLiveSync('Test'))
   await act(async () => {})
   expect(start.mock.calls.map(c => c[2])).toEqual([A])
-  await act(async () => useWorkspace.setState({ tree: [{ kind: 'search', id: 'row', name: 'Belt', armed: true, slug: B, type: 'search' }] }))
-  await act(async () => {})
-  expect(stop).toHaveBeenCalledWith('row')
-  expect(start.mock.calls.map(c => c[2])).toEqual([A, B])
-  // Nothing changed: nothing restarts.
-  await act(async () => useWorkspace.setState({ loaded: true }))
+  // The trade page changes its address twice per search (measured 2026-12-14): neither change drops the connection.
+  await act(async () => useWorkspace.setState(row(B)))
+  await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_SETTLE_MS - 1000) })
+  await act(async () => useWorkspace.setState(row(C)))
+  await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_SETTLE_MS - 1000) })
+  expect(stop).not.toHaveBeenCalled()
+  expect(start).toHaveBeenCalledTimes(1)
+  // Quiet for the whole wait: one switch, to the search the row holds now.
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+  expect(stop).toHaveBeenCalledTimes(1)
+  expect(start.mock.calls.map(c => c[2])).toEqual([A, C])
+  // Changed and changed back before the wait is over: nothing restarts.
+  await act(async () => useWorkspace.setState(row(B)))
+  await act(async () => useWorkspace.setState(row(C)))
+  await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_SETTLE_MS * 2) })
+  expect(start).toHaveBeenCalledTimes(2)
+  // Stopped while a switch is waiting: it stops, and the switch never happens.
+  await act(async () => useWorkspace.setState(row(B)))
+  await act(async () => useWorkspace.setState(row(B, false)))
+  await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_SETTLE_MS * 2) })
+  expect(stop).toHaveBeenCalledTimes(2)
   expect(start).toHaveBeenCalledTimes(2)
   sync.unmount()
 })
