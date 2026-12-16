@@ -12,7 +12,7 @@ import ModsView from './ModsView.jsx'
 // The Stash is its own tab (owner, 2026-10-08). The trade site lives INSIDE the workspace — no separate Browse tab.
 const SUBS = subsOf('Trading')
 
-export default function TradingView({ league, initialSub = null }) {
+export default function TradingView({ league, initialSub = null, visible = true }) {
   // Pure read during render so a discarded Suspense/concurrent retry never clears pendingTrading
   // before commit; subscribe first in useEffect, then consume pendingTrading only once committed.
   const [sub, setSub] = useState(() => nav.peekPendingTrading() || initialSub || 'workspace')
@@ -32,18 +32,18 @@ export default function TradingView({ league, initialSub = null }) {
     })
     return () => { live = false; off() }
   }, [])
-  useEffect(() => nav.reportSub('Trading', sub), [sub])
+  useEffect(() => { if (visible) return nav.reportSub('Trading', sub) }, [visible, sub])
 
   return (
-    <div className="trading">
-      <SubTabs subs={SUBS} value={sub} onChange={setSub} layoutId="subtab-underline-trading" />
-      {/* Keep Workspace mounted (its <webview> is costly to recreate); just hide it. */}
-      <div style={{ display: sub === 'workspace' ? 'flex' : 'none', flex: 1, minHeight: 0 }}>
-        <WorkspaceView league={league} visible={sub === 'workspace'} />
+    <div className="trading" style={visible ? undefined : { display: 'none' }}>
+      {visible && <SubTabs subs={SUBS} value={sub} onChange={setSub} layoutId="subtab-underline-trading" />}
+      {/* Keep Workspace mounted (its <webview> pool is costly to recreate); just hide it. */}
+      <div style={{ display: visible && sub === 'workspace' ? 'flex' : 'none', flex: 1, minHeight: 0 }}>
+        <WorkspaceView league={league} visible={visible && sub === 'workspace'} />
       </div>
-      {sub === 'regex' && <RegexView />}
-      {sub === 'mods' && <ModsView />}
-      {sub === 'live' && <LiveView league={league} />}
+      {visible && sub === 'regex' && <RegexView />}
+      {visible && sub === 'mods' && <ModsView />}
+      {visible && sub === 'live' && <LiveView league={league} />}
     </div>
   )
 }

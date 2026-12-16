@@ -123,7 +123,7 @@ describe('WorkspaceView Close-enough fuzzy rare finder lifecycle', () => {
     const first = { id: 'first', kind: 'search', name: 'Saved life search', slug: await encodeSlug(EE2_RARE_QUERY.query) }
     seedTree(afterExact ? first.id : 's1', [first, next])
     const request = window.poe2desktop.trade.relax
-    const guest = () => document.querySelector('webview')
+    const guest = () => document.querySelector('webview:not([hidden])')
     const contents = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'getWebContentsId')
     Object.defineProperty(HTMLElement.prototype, 'getWebContentsId', { configurable: true, value: () => 79 })
     try {
@@ -183,7 +183,7 @@ describe('WorkspaceView Close-enough fuzzy rare finder lifecycle', () => {
     const request = window.poe2desktop.trade.relax
     const preview = vi.spyOn(relaxQueries, 'relaxPreview')
     const reprice = vi.spyOn(repriceHook, 'useReprice')
-    const guest = () => document.querySelector('webview')
+    const guest = () => document.querySelector('webview:not([hidden])')
     const observe = (wcId, body) => {
       guest().getWebContentsId = () => wcId
       act(() => tapHandler({ kind: 'search', wcId, id: 'reused', league: 'Test League', body, ids: [] }))
@@ -245,7 +245,7 @@ describe('WorkspaceView Close-enough fuzzy rare finder lifecycle', () => {
 
     render(<WorkspaceView league="Test League" visible={true} />)
 
-    const wv = document.querySelector('webview')
+    const wv = document.querySelector('webview:not([hidden])')
     expect(wv).toBeTruthy()
     wv.getWebContentsId = () => 77
     const originalSrc = wv.getAttribute('src')
@@ -298,7 +298,7 @@ describe('WorkspaceView Close-enough fuzzy rare finder lifecycle', () => {
     expect(call1.query.stats[0].value.min).toBe(4)
 
     // Webview URL switched to ephemeral relaxed ?q= URL, priced in real-rate cheapest currency (vaal).
-    const relaxedWv = document.querySelector('webview')
+    const relaxedWv = document.querySelector('webview:not([hidden])')
     const relaxedSrc = relaxedWv.getAttribute('src')
     expect(relaxedSrc).not.toBe(originalSrc)
     const decodedRelaxed = bodyOf(relaxedSrc)
@@ -329,7 +329,7 @@ describe('WorkspaceView Close-enough fuzzy rare finder lifecycle', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Exact' }))
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Close enough' })).toBeTruthy()
-      expect(document.querySelector('webview').getAttribute('src')).toBe(originalSrc)
+      expect(document.querySelector('webview:not([hidden])').getAttribute('src')).toBe(originalSrc)
     })
     expect(window.poe2desktop.trade.relaxCancel.mock.calls.length).toBeGreaterThan(relaxCancelsBefore)
     expect(window.poe2desktop.trade.listingsCancel.mock.calls.length).toBe(listingsCancelsBefore)
@@ -348,14 +348,14 @@ describe('WorkspaceView Close-enough fuzzy rare finder lifecycle', () => {
       auto: false,
     }])
     const { rerender } = render(<WorkspaceView league="Test League" visible={true} />)
-    const wv = document.querySelector('webview')
+    const wv = document.querySelector('webview:not([hidden])')
     wv.getWebContentsId = () => 88
 
     fireEvent.click(await screen.findByRole('button', { name: 'Close enough' }))
     await waitFor(() => expect(screen.getByText('Relaxed')).toBeTruthy())
 
     // Simulate trade site redirecting relaxed ?q= to a new slug while relaxed.
-    const wvNow = document.querySelector('webview')
+    const wvNow = document.querySelector('webview:not([hidden])')
     wvNow.getWebContentsId = () => 88
     act(() => {
       navHandler?.({ wcId: 88, phase: 'nav', url: 'https://pathofexile2.com/trade/search/poe2/Test%20League/RELAXED_SLUG' })
@@ -365,7 +365,7 @@ describe('WorkspaceView Close-enough fuzzy rare finder lifecycle', () => {
     // C2: Hiding Workspace while relaxed remounts back to exact slug URL (bumping relaxTick) so no stale redirect lingers.
     rerender(<WorkspaceView league="Test League" visible={false} />)
     await waitFor(() => {
-      expect(document.querySelector('webview').getAttribute('src')).toContain(gzipSlug)
+      expect(document.querySelector('webview:not([hidden])').getAttribute('src')).toContain(gzipSlug)
     })
     rerender(<WorkspaceView league="Test League" visible={true} />)
 
@@ -383,7 +383,7 @@ describe('WorkspaceView Close-enough fuzzy rare finder lifecycle', () => {
     window.poe2desktop.trade.relax = vi.fn(async () => ({ ok: true, searchId: 'RX0', total: 0, rows: [] }))
     seedTree('h1')
     const { rerender, unmount } = render(<WorkspaceView league="Test League" visible={true} />)
-    const wv = document.querySelector('webview')
+    const wv = document.querySelector('webview:not([hidden])')
     wv.getWebContentsId = () => 91
 
     act(() => {
@@ -451,7 +451,7 @@ describe('WorkspaceView Close-enough fuzzy rare finder lifecycle', () => {
       ts: Date.now(),
     }])
     render(<WorkspaceView league="Test League" visible={true} />)
-    const wv = document.querySelector('webview')
+    const wv = document.querySelector('webview:not([hidden])')
     wv.getWebContentsId = () => 99
 
     // Initially all 3 stats are disabled in node.q, so Close enough is hidden.
@@ -494,20 +494,20 @@ describe('WorkspaceView Close-enough fuzzy rare finder lifecycle', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Exact' }))
     await waitFor(() => {
       expect(screen.queryByText('Relaxed')).toBeNull()
-      expect(document.querySelector('webview').getAttribute('src')).toContain('CAPTURED_NEW_SLUG')
+      expect(document.querySelector('webview:not([hidden])').getAttribute('src')).toContain('CAPTURED_NEW_SLUG')
     })
   })
 
   it('the trade window\'s address is recomputed on a reload (↻), from the saved row', () => {
     seedTree('s1')
     const { unmount } = render(<WorkspaceView league="Test League" visible />)
-    const first = document.querySelector('webview')
+    const first = document.querySelector('webview:not([hidden])')
     expect(first.getAttribute('src')).toContain('orig-slug')
     act(() => useWorkspace.getState().setField('s1', { slug: 'replacement' }))
-    expect(document.querySelector('webview')).toBe(first)
+    expect(document.querySelector('webview:not([hidden])')).toBe(first)
     expect(first.getAttribute('src')).toContain('orig-slug')
     fireEvent.click(screen.getByRole('button', { name: 'Reload' }))
-    const second = document.querySelector('webview')
+    const second = document.querySelector('webview:not([hidden])')
     expect(second).not.toBe(first)
     expect(second.getAttribute('src')).toContain('replacement')
     unmount()
@@ -517,11 +517,11 @@ describe('WorkspaceView Close-enough fuzzy rare finder lifecycle', () => {
   it('reloads the saved query when the row no longer has its original slug', () => {
     seedTree('s1')
     render(<WorkspaceView league="Test League" visible />)
-    const original = document.querySelector('webview')
+    const original = document.querySelector('webview:not([hidden])')
     act(() => useWorkspace.getState().setField('s1', { slug: '', q: JSON.stringify(UNIQUE_QUERY) }))
     expect(original.getAttribute('src')).toContain('orig-slug')
     fireEvent.click(screen.getByRole('button', { name: 'Reload' }))
-    const replacement = document.querySelector('webview')
+    const replacement = document.querySelector('webview:not([hidden])')
     expect(replacement).not.toBe(original)
     expect(bodyOf(replacement.getAttribute('src')).query).toEqual(UNIQUE_QUERY.query)
   })
@@ -566,12 +566,12 @@ describe('WorkspaceView Close-enough fuzzy rare finder lifecycle', () => {
       auto: false,
     }])
     const { rerender, unmount } = render(<WorkspaceView league="Test League" visible={true} />)
-    const wv = document.querySelector('webview')
+    const wv = document.querySelector('webview:not([hidden])')
     wv.getWebContentsId = () => 101
     const origSrc = wv.getAttribute('src')
     expect(bodyOf(origSrc).query.status.option).toBe('securable')   // the row's own query rides in the link
     rerender(<WorkspaceView league="Test League" visible={true} />)
-    expect(document.querySelector('webview')).toBe(wv)
+    expect(document.querySelector('webview:not([hidden])')).toBe(wv)
 
     // Simulate GGG sign-in redirect stripping ?q= and landing on an empty-search slug.
     act(() => {
@@ -585,11 +585,11 @@ describe('WorkspaceView Close-enough fuzzy rare finder lifecycle', () => {
       const node = useWorkspace.getState().nodeById('q_node')
       expect(node.slug).toBe('')
       expect(node.q).toBe(rareQ)
-      expect(document.querySelector('webview').getAttribute('src')).toBe(origSrc)
+      expect(document.querySelector('webview:not([hidden])').getAttribute('src')).toBe(origSrc)
     })
 
     // Once the replayed ?q= URL lands cleanly on a real slug (no new auth bounce), it captures normally.
-    const replayedWv = document.querySelector('webview')
+    const replayedWv = document.querySelector('webview:not([hidden])')
     replayedWv.getWebContentsId = () => 102
     act(() => {
       navHandler?.({ wcId: 102, phase: 'nav', url: 'https://pathofexile2.com/trade/search/poe2/Test%20League/REAL_QUERY_SLUG' })
@@ -658,7 +658,7 @@ describe('WorkspaceView Close-enough fuzzy rare finder lifecycle', () => {
       const { rerender, unmount } = render(<WorkspaceView league="Test League" visible />)
       fireEvent.click(await screen.findByRole('button', { name: 'Close enough' }))
       await screen.findByText('Relaxed')
-      const guest = () => document.querySelector('webview')
+      const guest = () => document.querySelector('webview:not([hidden])')
       const previous = bodyOf(guest().getAttribute('src'))
       expect(previous.query.status.option).toBe('securable')
       act(() => tapHandler({ kind: 'search', wcId: 71, id: 'late', league: 'Test League', body: previous, ids: [] }))

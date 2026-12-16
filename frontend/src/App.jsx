@@ -51,6 +51,9 @@ export default function App() {
   const [navigation] = useState(() => createStore(() => 'Board'))
   const tab = useStore(navigation)
   const setTab = navigation.setState
+  // Keep Trading mounted once visited so its cached Workspace <webview> pool survives switching to Board/Stash/Economy/Settings.
+  const [tradingMounted, setTradingMounted] = useState(() => tab === 'Trading')
+  if (tab === 'Trading' && !tradingMounted) setTradingMounted(true)
   const status = useStatus(s => s.status)
   const capital = useStatus(s => s.capital)
   const settings = useStatus(s => s.settings)
@@ -328,7 +331,7 @@ export default function App() {
       <Suspense fallback={null}>
         {tab === 'Stash' && <StashTab key={league} league={league} capital={capital} status={status} currencies={currencies} initialSub={subs.Stash} />}
         {tab === 'Economy' && <EconomyView key={league} league={league} currencies={currencies} initialSub={subs.Economy} />}
-        {tab === 'Trading' && <TradingView league={league} initialSub={subs.Trading} />}
+        {tradingMounted && <TradingView league={league} initialSub={subs.Trading} visible={tab === 'Trading'} />}
         {tab === 'Settings' && <SettingsView currencies={currencies} status={status} onSaved={refreshHeader} onReportProblem={() => setFeedbackOpen(true)} />}
       </Suspense>
 

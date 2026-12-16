@@ -297,7 +297,7 @@ test('the hook cancels waiting fetches when the user moves on; the Workspace kno
   assert.match(hook, /listingsCancel/)
   assert.match(hook, /\}, \[remountKey, visible\]\)/, 'cancel when the window remounts or hides')
   const tv = readFileSync(new URL('../src/components/TradingView.jsx', import.meta.url), 'utf8')
-  assert.match(tv, /<WorkspaceView league=\{league\} visible=\{sub === 'workspace'\} \/>/)
+  assert.match(tv, /<WorkspaceView league=\{league\} visible=\{visible && sub === 'workspace'\} \/>/)
 })
 
 // remember() takes the time the rows were seen, so evidence re-recorded later never looks newer than it is.

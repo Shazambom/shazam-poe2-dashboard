@@ -142,6 +142,8 @@ export const searchNode = (parsed, name) => ({
   notify: { sound: true, orb: true, os: true },
 })
 
+const bumpNodeTick = (ticks, id) => ({ ...ticks, [id]: (ticks[id] || 0) + 1 })
+
 export const useWorkspace = create((set, get) => ({
   version: 2,
   tree: [],
@@ -151,6 +153,7 @@ export const useWorkspace = create((set, get) => ({
   loadError: null,  // set when the GET failed: the tree is NOT the user's and must never be written back
   saveState: 'idle',   // idle | dirty | saving | error
   rerunTick: 0,        // bumped by rerunFromItem so the trade window remounts even when the row is already active
+  nodeTicks: {},       // per-node generation for reprice / restore / rerun so unrelated cached tabs stay warm
   league: '',          // the app's top-bar league (App keeps it current): stamped on history rows, filters the folder
   historyPrefs: { ...HISTORY_PREFS },   // mirrors settings.ee2History (enabled / max / retentionDays)
   ee2Present: false,   // main's detection (ee2:status.present); every EE2-history control is gated on it
@@ -173,6 +176,7 @@ export const useWorkspace = create((set, get) => ({
       layout: doc?.layout ?? null,
       openTabs: Array.isArray(doc?.openTabs) ? doc.openTabs : [],
       activeId: doc?.activeId ?? null,   // reopen the last-open search on relaunch
+      nodeTicks: {},
       loaded: true,
     })
     // arm on the next tick so hydrate itself doesn't trigger a save
@@ -372,7 +376,7 @@ export const useWorkspace = create((set, get) => ({
   rerunFromItem: (id) => {
     const n = findNode(get().tree, id)
     if (get().loadError || !n || n.kind !== 'search' || !n.q) return false
-    set(s => ({ tree: mapNode(s.tree, id, x => ({ ...x, slug: '' })), activeId: id, rerunTick: s.rerunTick + 1 }))
+    set(s => ({ tree: mapNode(s.tree, id, x => ({ ...x, slug: '' })), activeId: id, rerunTick: s.rerunTick + 1, nodeTicks: bumpNodeTick(s.nodeTicks, id) }))
     persist(get, set); return true
   },
   // Trading → Workspace "Reprice in <currency>" (docs/reprice-design.md): the repriced search REPLACES the saved
@@ -384,7 +388,7 @@ export const useWorkspace = create((set, get) => ({
     const parent = locate(get().tree, id)?.parentId
     if (get().loadError || !n || n.kind !== 'search' || !slug || (parent && findNode(get().tree, parent)?.sys === HISTORY_SYS)) return null
     const prev = { type: n.type, slug: n.slug, live: n.live, ...('q' in n ? { q: n.q } : {}) }
-    set(s => ({ tree: mapNode(s.tree, id, x => ({ ...x, type: 'search', slug, live: false, ...('q' in x ? { q } : {}) })), activeId: id, rerunTick: s.rerunTick + 1 }))
+    set(s => ({ tree: mapNode(s.tree, id, x => ({ ...x, type: 'search', slug, live: false, ...('q' in x ? { q } : {}) })), activeId: id, rerunTick: s.rerunTick + 1, nodeTicks: bumpNodeTick(s.nodeTicks, id) }))
     persist(get, set)
     return prev
   },
@@ -397,7 +401,7 @@ export const useWorkspace = create((set, get) => ({
       const out = { ...n };
       if (!('q' in prev)) delete out.q;
       return Object.assign(out, prev)
-    }), rerunTick: s.rerunTick + (s.activeId === id ? 1 : 0) }))
+    }), rerunTick: s.rerunTick + (s.activeId === id ? 1 : 0), nodeTicks: bumpNodeTick(s.nodeTicks, id) }))
     persist(get, set)
   },
   // Folders first, then A–Z (case-insensitive); `null` sorts the root.

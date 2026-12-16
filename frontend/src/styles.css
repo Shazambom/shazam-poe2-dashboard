@@ -488,8 +488,9 @@ a { color: var(--live); }
 .ws-cap { color: var(--muted); }
 .ws-cap.ok { color: var(--gain); }
 .ws-webview { flex: 1 1 auto; width: 100%; min-height: 0; border: 0; display: flex; }
-.ws-overlay { position: absolute; inset: 30px 0 0 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 24px; color: var(--muted); pointer-events: none; }
-.ws-overlay p { pointer-events: auto; max-width: 420px; }
+.ws-webview-hidden { display: none; }
+.ws-overlay { position: absolute; inset: 30px 0 0 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 24px; color: var(--ink-on-alert); pointer-events: none; }
+.ws-overlay p { pointer-events: auto; max-width: 420px; opacity: 0.78; }
 .ws-load-error { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .ws-load-error b { color: var(--ink); }
 .ws-load-error .muted { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

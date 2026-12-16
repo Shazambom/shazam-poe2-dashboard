@@ -25,13 +25,25 @@ export const mergeLimit = (cur, next, now) => (!next ? cur : !cur || cur.until <
 export const secondsLeft = (limit, now) => (limit && limit.until > now ? Math.ceil((limit.until - now) / 1000) : 0)
 
 // The lockout in force, if any: the account's, whichever window met it. Fed by the app's one tap listener
-// (useReprice listen), read by the Workspace.
+// (useReprice listen), read by the Workspace. `reloaded` tracks every refused wcId during the current lockout
+// so multi-tab 429s never overwrite earlier refused tabs.
 let limit = null
+const reloaded = new Set()
 const subs = new Set()
 const put = (v) => { limit = v; subs.forEach(f => f()) }
 export const limitStore = {
   get: () => limit,
+  reloads: () => [...reloaded],
   subscribe: (f) => { subs.add(f); return () => subs.delete(f) },
-  report: (evt, now = Date.now()) => { const next = limitOf(evt, now); if (next) put(mergeLimit(limit, next, now)) },
-  clear: () => { if (limit) put(null) },
+  report: (evt, now = Date.now()) => {
+    const next = limitOf(evt, now)
+    if (!next) return
+    if (!limit || limit.until <= now) reloaded.clear()
+    if (next.reload != null) reloaded.add(next.reload)
+    put(mergeLimit(limit, next, now))
+  },
+  clear: () => {
+    reloaded.clear()
+    if (limit) put(null)
+  },
 }

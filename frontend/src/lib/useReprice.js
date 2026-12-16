@@ -4,19 +4,21 @@
 import { createStore, useStore } from 'zustand'
 import { limitStore } from './tradePace.js'
 import { ignoredError } from './ignoredError.js'
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, undoToast } from './api.js'
 import { diag } from './diag.js'
 import { useWorkspace } from './workspaceStore.js'
 import { verdict, remember, applies, repriceQuery, ranRepriced, samplePlan, gapPlan, pageIsRows, encodeSlug, sampledRecently, equivalentQuery, pageFromRecheck, findState, siblingKey, currencyFiltered, judgeable, sampleTarget, stepAfter } from './reprice.js'
 import { makeTapStore } from './tapStore.js'
 import { searchOfLink } from './session.js'
+import { wcIdOf } from './webview.js'
 
 const evidenceStore = createStore(() => ({ prices: null, siblings: new Map() }))
 const PRICES_TTL_MS = 5 * 60_000
 // Every tap event lands in its window's page at once, listened to or not: a reloaded window's search can finish
 // before its <webview> reports its id to this view (packaged app, 2026-10-03).
 const TAP = makeTapStore()
+export const dropTapPage = (wcId) => { if (wcId != null) TAP.drop(wcId) }
 let prices = { P: null, at: 0 }
 let tapOn = false
 
@@ -46,6 +48,7 @@ function listen() {
   tapOn = true
   onTap((e) => {
     if (e?.wcId == null) return
+    if (e.kind === 'closed') { TAP.drop(e.wcId); return }
     if (e.kind === 'limited') { limitStore.report(e); return }   // the site refused the page: the Workspace waits it out
     if (e.kind === 'search') loadPrices()
     TAP.ingest(e, prices.P)
@@ -53,7 +56,7 @@ function listen() {
   })
 }
 
-export function useReprice({ wv, node, navUrl, inHistory, remountKey, league, visible = true }) {
+export function useReprice({ wv, guest: activeGuest, node, navUrl, inHistory, remountKey, league, visible = true }) {
   const offered = useRef(null)    // the search id an offer was last logged for
   const verify = useRef(null)     // { currency, after: search id }: the next search should filter on it
   const deeper = useRef({ id: null, sample: 'todo', gap: 'todo' })   // per search: the sample, then one fill-in
@@ -66,29 +69,23 @@ export function useReprice({ wv, node, navUrl, inHistory, remountKey, league, vi
   useEffect(() => () => { window.poe2desktop?.trade?.listingsCancel?.() }, [remountKey, visible])
 
   const nodeId = node?.id ?? null
-  const guest = wv.current
-  let wcId = null
-  if (nodeId != null && guest?.dataset.nodeId === String(nodeId)) {
-    try { wcId = guest.getWebContentsId() ?? null } catch { wcId = null }
-  }
+  const guest = activeGuest !== undefined ? activeGuest : wv.current
+  const wcId = nodeId != null && guest?.dataset.nodeId === String(nodeId) ? wcIdOf(guest) : null
   const own = wcId == null ? null : TAP.pageOf(wcId)
-  // A window that is gone (another row, ↻) leaves the store: its rows are not evidence any more.
-  useEffect(() => (wcId == null ? undefined : () => TAP.drop(wcId)), [wcId])
 
   // The row's own query, from its link (a run search's slug is its query): the page counts only once it holds it.
-  const selectedId = useEffectEvent(() => nodeId)
   const [decoder] = useState(() => createStore(() => null))
   const decodedLink = useStore(decoder)
   const rowQuery = decodedLink?.nodeId === nodeId ? decodedLink.query : null
   useEffect(() => {
     let live = true
-    const owner = selectedId()
+    const owner = nodeId
     decoder.setState(null, true)
     searchOfLink(navUrl || '').then(j => {
       if (live && j?.query) decoder.setState({ nodeId: owner, query: j.query }, true)
     }).catch(() => ignoredError('read search query'))
     return () => { live = false }
-  }, [decoder, navUrl])
+  }, [decoder, navUrl, nodeId])
   // The window's own page, or — when the site redrew a search it ran moments ago from its own cache, with no
   // request the tap could see — the last page seen for that exact search (5 minutes).
   const page = own && pageIsRows(own, rowQuery) ? own : (rowQuery && TAP.recentFor(league, rowQuery)) || own

@@ -18,6 +18,7 @@ interface Window {
     setTheme: DesktopCall<[string, string?]>
     trade: {
       onWebviewNav: DesktopSubscription
+      onSessionReload?: DesktopSubscription
       onTap: DesktopSubscription
       listings: DesktopCall<[unknown]>
       recheck: DesktopCall<[unknown]>

@@ -8,6 +8,7 @@ import RegexView from '../../src/components/RegexView.jsx'
 import ThemeBuilder from '../../src/components/ThemeBuilder.jsx'
 import SettingsView from '../../src/components/SettingsView.jsx'
 import TradingView from '../../src/components/TradingView.jsx'
+import { useWorkspace } from '../../src/lib/workspaceStore.js'
 import App from '../../src/App.jsx'
 import { nav } from '../../src/lib/nav.js'
 import { loadIcons } from '../../src/lib/icons.js'
@@ -417,5 +418,42 @@ describe('Mods, Regex, Settings, ThemeBuilder, Trading, and App shell lifecycles
     } finally {
       MotionGlobalConfig.skipAnimations = prevSkip
     }
+  })
+
+  it('keeps Trading Workspace webview pool mounted across top-level tab switches (Settings, Board) while hiding Trading', async () => {
+    useWorkspace.setState({ loaded: false, loadError: null, tree: [], activeId: null, nodeTicks: {} })
+    installApiMock({
+      '/api/trading/workspace': {
+        workspace: {
+          version: 2,
+          activeId: 's1',
+          layout: { collapsed: true },
+          openTabs: [],
+          tree: [{ id: 's1', kind: 'search', name: 'Headhunter', type: 'search', slug: 'hh-slug', live: false, auto: false }],
+        },
+      },
+    })
+    render(<App />)
+    // Before visiting Trading, no Workspace webview is mounted.
+    expect(document.querySelector('webview')).toBeNull()
+
+    fireEvent.click(screen.getByRole('tab', { name: /^Trading/i }))
+    await waitFor(() => expect(document.querySelector('webview')).toBeTruthy())
+    const wv = document.querySelector('webview')
+    expect(wv.getAttribute('src')).toContain('hh-slug')
+
+    // Switch to Settings and Board: Trading hides (display: none) but keeps the Workspace <webview> alive!
+    fireEvent.click(screen.getByRole('tab', { name: /^Settings/i }))
+    await waitFor(() => expect(document.querySelector('.trading')?.style.display).toBe('none'))
+    expect(document.querySelector('webview')).toBe(wv)
+
+    fireEvent.click(screen.getByRole('tab', { name: /^Board/i }))
+    await waitFor(() => expect(document.querySelector('.trading')?.style.display).toBe('none'))
+    expect(document.querySelector('webview')).toBe(wv)
+
+    // Returning to Trading restores the exact same <webview> instance immediately.
+    fireEvent.click(screen.getByRole('tab', { name: /^Trading/i }))
+    await waitFor(() => expect(document.querySelector('.trading')?.style.display).toBe(''))
+    expect(document.querySelector('webview')).toBe(wv)
   })
 })

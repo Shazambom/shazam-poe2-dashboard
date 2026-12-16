@@ -108,12 +108,14 @@ function attachTap(contents, send, log = () => {}, observe = () => {}) {
       emit({ kind: 'limited', wcId, policy, load, retryAfterS: s > 0 ? s : DEFAULT_PENALTY_S })
     }).catch((e) => ignored('tap:limited', e))
   }
+  let closed = false
   const onFinished = (p) => {
     const r = pending.get(p?.requestId)
     if (!r) return
     pending.delete(p.requestId)
     if (r.k.kind === 'load') return   // watched for its rate-limit answer only: the body is the search the row already holds
     _send(dbg, 'Network.getResponseBody', { requestId: p.requestId }).then((b) => {
+      if (closed) return
       const text = b?.base64Encoded ? Buffer.from(b.body, 'base64').toString('utf8') : b?.body
       const out = project(r.k, r, parse(text), wcId)
       if (out) emit(out)
@@ -140,7 +142,7 @@ function attachTap(contents, send, log = () => {}, observe = () => {}) {
   dbg.on('detach', (_e, reason) => {
     pending.clear()
     log(`tap detach wc=${wcId} reason=${reason}`)
-    if (reason === 'target closed') return     // a remount: the new window is attached on creation
+    if (reason === 'target closed') { closed = true; emit({ kind: 'closed', wcId }); return }     // a remount/eviction: drop TAP state cleanly
     contents.once?.('devtools-closed', () => { if (!dbg.isAttached?.()) attach() })
   })
   attach()

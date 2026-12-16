@@ -3,8 +3,9 @@ import { sleep } from '../lib/retry.js'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useWorkspace, loadWorkspace, HISTORY_SYS } from '../lib/workspaceStore.js'
 import { tradeUrl, tradeHome, queryUrl, parseTradeUrl, isAuthBounceUrl, isHomeSlug, sameSearch, runsLive, openTrade, isDesktop } from '../lib/session.js'
-import { openDelay, noteOpen, limitStore, secondsLeft } from '../lib/tradePace.js'
+import { OPEN_GAP_MS, openDelay, noteOpen, limitStore, secondsLeft } from '../lib/tradePace.js'
 import { shouldAcceptNav, homeCapture, wcIdOf } from '../lib/webview.js'
+import { poolTouch, poolPrune, poolDropKey, poolHas } from '../lib/webviewPool.js'
 import { SNAP } from '../lib/dests.js'
 import { addFromClipboard } from '../lib/clipboardAdd.js'
 import { findWhere, flatten, locate } from '../lib/tree.js'
@@ -17,8 +18,42 @@ import Toggle from './Toggle.jsx'
 import { saveHistoryPrefs, clearHistoryWithUndo } from '../lib/ee2History.js'
 import { usePings } from '../lib/pingStore.js'
 import { useStatus } from '../lib/statusStore.js'
-import { useReprice } from '../lib/useReprice.js'
+import { useReprice, dropTapPage } from '../lib/useReprice.js'
 import { useRelax } from '../lib/useRelax.js'
+
+const EMPTY_NAV = Object.freeze({ url: '', loading: false, hint: '' })
+
+function PooledWebview({ entry, active, onRef }) {
+  const setEl = useCallback((el) => onRef(entry.key, el), [entry.key, onRef])
+  return (
+    <webview
+      data-node-id={entry.nodeId === 'home' ? undefined : entry.nodeId}
+      ref={setEl}
+      src={entry.url}
+      hidden={!active}
+      className={active ? 'ws-webview' : 'ws-webview ws-webview-hidden'}
+      allowpopups="true"
+    />
+  )
+}
+
+// Leaf countdown overlay so the 250 ms timer never re-renders WorkspaceView or SearchTree.
+const readPaceS = () => Math.min(Math.ceil(OPEN_GAP_MS / 1000), Math.ceil(openDelay(Date.now()) / 1000))
+function PaceCountdown() {
+  const [s, setS] = useState(readPaceS)
+  useEffect(() => {
+    const tick = () => setS(prev => { const next = readPaceS(); return next === prev ? prev : next })
+    tick()
+    const timer = setInterval(tick, 250)
+    return () => clearInterval(timer)
+  }, [])
+  if (s <= 0) return null
+  return (
+    <div className="ws-overlay">
+      <p>Opening in {s} s…</p>
+    </div>
+  )
+}
 
 // The Trading workspace: a file-tree of saved searches on the left, the live trade site
 // embedded on the right. Press + → a new entry is created and the trade window opens; you
@@ -143,19 +178,35 @@ export default function WorkspaceView({ league, visible = true }) {
   const nodeById = useWorkspace(s => s.nodeById)
 
   const wv = useRef(null)
+  const wvMapRef = useRef(new Map())          // paceKey -> mounted <webview> element
+  const authBouncedMapRef = useRef(new Map()) // paceKey -> boolean
+  const activePoolKeyRef = useRef(null)
   const activeRef = useRef(activeId)
-  const [navState, setNavState] = useState({ url: '', loading: false, hint: '' })
+  const [activeGuest, setActiveGuest] = useState(null)
+  const [poolState, setPoolState] = useState({ items: [], seq: 0, activeKey: null })
+  const [navMap, setNavMap] = useState({})
+  const [navKey, setNavKey] = useState('')
   const [confirmId, setConfirmId] = useState(null)   // folder awaiting its inline delete confirm
   const [filter, setFilter] = useState('')
   const [menu, setMenu] = useState(null)             // { at:{x,y}, node } while the context menu is open
-  const [wvNonce, setWvNonce] = useState(0)           // bump to remount (reload) the trade window
+  const [nodeNonces, setNodeNonces] = useState({})   // per-node reload nonce so Reload / /live bounce never evicts other cached tabs
+  const liveNodeIds = useMemo(() => new Set(flatten(tree, n => n.kind === 'search').map(n => n.id)), [tree])
+  // Normalize null or dangling activeId (e.g. replaced/expired EE2 history row) to 'home' so poolPrune never loops.
+  const activeNodeId = activeId && (!loaded || liveNodeIds.has(activeId)) ? activeId : 'home'
+  const activeNodeIdRef = useRef(activeNodeId)
+  const wvNonce = nodeNonces[activeNodeId] || 0
+  const bumpNonce = useCallback((id) => {
+    const key = id || 'home'
+    setNodeNonces(m => ({ ...m, [key]: (m[key] || 0) + 1 }))
+  }, [])
   const treeApi = useRef(null)
   const duplicate = useWorkspace(s => s.duplicate)
   const move = useWorkspace(s => s.move)
   const ee2Present = useWorkspace(s => s.ee2Present)
   const historyOn = useWorkspace(s => s.historyPrefs.enabled) && ee2Present   // no EE2 → no EE2 UI at all
   const rerunFromItem = useWorkspace(s => s.rerunFromItem)
-  const rerunTick = useWorkspace(s => s.rerunTick)   // a re-run of the active row must remount the window too
+  const nodeTicks = useWorkspace(s => s.nodeTicks)   // per-node generation for reprice / restore / rerun
+  const rerunTick = activeNodeId === 'home' ? 0 : (nodeTicks[activeNodeId] || 0)
   const sortChildren = useWorkspace(s => s.sortChildren)
   const removeMany = useWorkspace(s => s.removeMany)
   const restoreMany = useWorkspace(s => s.restoreMany)
@@ -172,19 +223,23 @@ export default function WorkspaceView({ league, visible = true }) {
   // Reprice in the cheapest currency (docs/reprice-design.md): at most one chip in the strip above the window.
   const remountKey = `${activeId}:${wvNonce}:${rerunTick}`
   const shownNode = useWorkspace(s => (s.activeId ? s.nodeById(s.activeId) : null))
-  const reprice = useReprice({ wv, node: shownNode, navUrl: navState.url, inHistory: shownNode ? inHistory(shownNode.id) : false, remountKey, league, visible })
+  const basePaceKey = `${remountKey}:|${league}`
+  const activeNavKey = navKey.startsWith(`${remountKey}:`) && navKey.endsWith(`|${league}`) ? navKey : basePaceKey
+  const navState = poolHas(poolState.items, activeNavKey) ? (navMap[activeNavKey] || EMPTY_NAV) : EMPTY_NAV
+  const reprice = useReprice({ wv, guest: activeGuest, node: shownNode, navUrl: navState.url, inHistory: shownNode ? inHistory(shownNode.id) : false, remountKey, league, visible })
   const relax = useRelax({
     node: shownNode, league, visible, remountKey,
     page: reprice.own, rowQuery: reprice.rowQuery, prices: reprice.prices, options: reprice.options, emptyExact: reprice.emptyExact,
   })
   const relaxActiveRef = useRef(false)
-  useLayoutEffect(() => { relaxActiveRef.current = relax.active }, [relax.active])
-  const windowKey = `${remountKey}:${relax.relaxTick}`
-  const [navKey, setNavKey] = useState(windowKey)
-  if (navKey !== windowKey) {
-    setNavKey(windowKey)
-    setNavState({ url: '', loading: false, hint: '' })
-  }
+  useLayoutEffect(() => {
+    relaxActiveRef.current = relax.active
+    activeNodeIdRef.current = activeNodeId
+  }, [relax.active, activeNodeId])
+  const relaxTag = relax.relaxUrl ? `r${relax.relaxTick}` : ''
+  const windowKey = `${remountKey}:${relaxTag}`
+  const paceKey = `${windowKey}|${league}`
+  if (navKey !== paceKey) setNavKey(paceKey)
   useEffect(() => {
     if (relax.relaxUrl) window.poe2desktop?.trade?.listingsCancel?.()
   }, [relax.relaxUrl])
@@ -270,15 +325,15 @@ export default function WorkspaceView({ league, visible = true }) {
     if (e.key === 'Escape' && filter) { e.preventDefault(); setFilter('') }
   }, [newGroup, newSearch, selectNode, requestDelete, deleteMany, filter, clipboardAdd])
 
-  // ⌘⇧V anywhere in the app (not inside an input) = add from clipboard.
+  // ⌘⇧V anywhere in the Trading Workspace (not inside an input) = add from clipboard.
   useEffect(() => {
-    if (!isDesktop) return
+    if (!isDesktop || !visible) return
     const h = (e) => {
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === 'v' || e.key === 'V') && !e.target.closest('input, textarea, [contenteditable]')) { e.preventDefault(); clipboardAdd() }
     }
     window.addEventListener('keydown', h)
     return () => window.removeEventListener('keydown', h)
-  }, [clipboardAdd])
+  }, [clipboardAdd, visible])
 
   const openMenu = useCallback((e, d, node) => setMenu({ at: { x: e.clientX, y: e.clientY }, d, node }), [])
   const menuItems = useMemo(() => {
@@ -337,10 +392,9 @@ export default function WorkspaceView({ league, visible = true }) {
   }, [collapsed, railWidth, setLayout])
 
   // The trade window's URL is DERIVED from the DB: the active node's saved search (or the
-  // blank trade home). Computed per activeId/league only — a slug CAPTURED into the active
-  // node must not re-navigate the webview it came from (that would reload mid-build). The
-  // <webview key={activeId}> remounts on switch, so this doubles as restore-on-launch and
-  // restore-on-remount with no imperative navigation.
+  // blank trade home). Computed per activeId/league/windowKey only — a slug CAPTURED into the active
+  // node must not re-navigate the webview it came from (that would reload mid-build). Pooled
+  // <webview> entries stay mounted across switches (last 10 opened) and remount when their key changes.
   const readAddress = () => {
     const n = activeId ? useWorkspace.getState().nodeById(activeId) : null
     const fromQuery = !n?.slug && !!n?.q && !n.degraded   // the row's stored query, opened as an id link
@@ -348,63 +402,172 @@ export default function WorkspaceView({ league, visible = true }) {
     return { windowKey, league, activeId, url, home: !n?.slug && !fromQuery }
   }
   const [address, setAddress] = useState(readAddress)
+  const addressStale = address.windowKey !== windowKey || address.league !== league || address.activeId !== activeId
   if (address.windowKey !== windowKey || address.league !== league || address.activeId !== activeId) {
     setAddress(readAddress())
   }
-  const mountUrl = address.url
+  const danglingActive = !!activeId && loaded && !liveNodeIds.has(activeId)
+  const freshAddress = danglingActive
+    ? { windowKey, league, activeId, url: tradeHome(league), home: true }
+    : addressStale ? readAddress() : address
+  const mountUrl = freshAddress.url
   const viewUrl = relax.relaxUrl || mountUrl
+
+  const findPooledByWcId = useCallback((targetWcId, preferKey = null) => {
+    if (targetWcId == null) return null
+    if (preferKey) {
+      const preferred = wvMapRef.current.get(preferKey)
+      if (preferred && wcIdOf(preferred) === targetWcId) return [preferKey, preferred]
+    }
+    for (const [k, el] of wvMapRef.current.entries()) {
+      if (wcIdOf(el) === targetWcId) return [k, el]
+    }
+    return null
+  }, [])
+
+  const patchNav = useCallback((key, patch) => {
+    if (!key) return
+    setNavMap(m => {
+      const next = {}
+      for (const k of Object.keys(m)) {
+        if (wvMapRef.current.has(k)) next[k] = m[k]
+      }
+      next[key] = { ...(m[key] || EMPTY_NAV), ...patch }
+      return next
+    })
+  }, [])
 
   // The site refused the page (the tap's 'limited' event, kept in limitStore): say so, wait it out, and open
   // the row again if this window's own load was the one refused.
   const limit = useSyncExternalStore(limitStore.subscribe, limitStore.get)
   const [now, setNow] = useState(() => Date.now())
-  const [reopens, setReopens] = useState(null)   // the window that reopens when the wait ends
+  const [reopens, setReopens] = useState(null)                   // the window that reopens when the wait ends
+  const [refused, setRefused] = useState(() => ({ limit: null, keys: new Set() }))
+  const dropKeys = refused.limit === limit && refused.keys.size ? refused.keys : null
   useEffect(() => {
     if (!limit) return
+    const reloadIds = limitStore.reloads()
+    if (!reloadIds.length && limit.reload != null) reloadIds.push(limit.reload)
+    const mine = () => {
+      const curId = wcIdOf(wv.current)
+      return curId != null && reloadIds.includes(curId)
+    }
     const look = () => {
       const t = Date.now()
       if (t < limit.until) { setNow(t); return }
       limitStore.clear()
-      if (mine()) setWvNonce(n => n + 1)
+      if (mine()) bumpNonce(activeNodeId)
     }
-    const mine = () => limit.reload != null && limit.reload === wcIdOf(wv.current)   // this window's own load was refused
     setReopens(mine() ? windowKey : null)
+    const matchedKeys = reloadIds.map(id => findPooledByWcId(id, paceKey)?.[0]).filter(Boolean)
+    if (matchedKeys.length) {
+      setRefused(prev => {
+        const base = prev.limit === limit ? prev.keys : new Set()
+        if (prev.limit === limit && matchedKeys.every(k => base.has(k))) return prev
+        const keys = new Set(base)
+        for (const k of matchedKeys) keys.add(k)
+        return { limit, keys }
+      })
+    }
     look()
     const timer = setInterval(look, 1000)
     return () => clearInterval(timer)
-  }, [limit, windowKey])
+  }, [limit, windowKey, paceKey, activeNodeId, bumpNonce, findPooledByWcId])
   const waitS = secondsLeft(limit, now)
 
-  // Pacing (tradePace.js): a page that opens a search is mounted only once the one before it is old enough
-  // (cooling) and no lockout is running. A row opened with neither in the way mounts in the same render.
-  const opensSearch = !address.home || !!relax.relaxUrl
-  const [openKey, setOpenKey] = useState(null)                               // the window let through
+  // LRU pool of the last 10 opened <webview> tabs (kept in stable DOM order so Electron never reloads a kept guest).
+  // Already-cached searches switch instantly (0 GGG requests, 0 pace wait); brand-new uncached opens still respect
+  // tradePace.js and any active lockout.
+  const pruneOpts = useMemo(
+    () => ({ league, liveNodeIds, activeNodeId, activeKey: paceKey, dropKeys, nodeTicks }),
+    [league, liveNodeIds, activeNodeId, paceKey, dropKeys, nodeTicks],
+  )
+  const prunedItems = loaded ? poolPrune(poolState.items, pruneOpts) : poolState.items
+  const isCached = poolHas(prunedItems, paceKey)
+  const opensSearch = !freshAddress.home || !!relax.relaxUrl
   const [cooling, setCooling] = useState(() => openDelay(Date.now()) > 0)   // the last search page is too recent
-  // The league is part of the page's address, so a league change is a new load too; with no league yet (the
-  // status has not arrived) there is no address to load.
-  const paceKey = `${windowKey}|${league}`
-  if (openKey != null && openKey !== paceKey) setOpenKey(null)               // let through once: coming back to a row is a new load
-  const waiting = opensSearch && openKey !== paceKey
+  const waiting = opensSearch && !isCached
   const held = waiting && (cooling || !!limit || !league)
+  const makeEntry = useCallback(
+    () => ({ key: paceKey, nodeId: activeNodeId, url: viewUrl, league, relaxed: !!relax.relaxUrl, nodeTick: rerunTick }),
+    [paceKey, activeNodeId, viewUrl, league, relax.relaxUrl, rerunTick],
+  )
+
+  // Synchronize pool pruning, cache-hit LRU touch, and blank-home mounts without waiting for an effect.
+  const needPrune = prunedItems !== poolState.items
+  const needTouchCached = !SNAP && loaded && isCached && poolState.activeKey !== paceKey
+  const needMountHome = !SNAP && loaded && !opensSearch && !isCached
+  if (needPrune || needTouchCached || needMountHome) {
+    let nextItems = prunedItems
+    let nextSeq = poolState.seq
+    let nextActive = poolHas(prunedItems, poolState.activeKey) ? poolState.activeKey : null
+    if (needTouchCached || needMountHome) {
+      nextSeq += 1
+      nextItems = poolTouch(prunedItems, makeEntry(), nextSeq)
+      nextActive = paceKey
+    }
+    setPoolState({ items: nextItems, seq: nextSeq, activeKey: nextActive })
+  }
+
   useEffect(() => {
-    if (!waiting || held) return
-    const admit = () => { noteOpen(Date.now()); setOpenKey(paceKey); setCooling(openDelay(Date.now()) > 0) }
+    if (SNAP || !loaded || !waiting || held) return
+    const admit = () => {
+      const t = Date.now()
+      noteOpen(t)
+      setCooling(openDelay(t) > 0)
+      setPoolState(s => {
+        const cleaned = poolPrune(s.items, pruneOpts)
+        const nextSeq = s.seq + 1
+        return { items: poolTouch(cleaned, makeEntry(), nextSeq), seq: nextSeq, activeKey: paceKey }
+      })
+    }
     admit()
-  }, [waiting, held, paceKey])
+  }, [loaded, waiting, held, paceKey, pruneOpts, makeEntry])
+
   useEffect(() => {
     if (!cooling) return
     const timer = setTimeout(() => setCooling(false), openDelay(Date.now()))
     return () => clearTimeout(timer)
-  }, [cooling, openKey])
+  }, [cooling])
 
-  // A tab mounted on the Instant Buyout home: the site's own landing slug for it is not the user's search.
-  const homeNav = useRef(homeCapture.start(false))
-  const authBouncedRef = useRef(false)
-  const replayedAuthIdRef = useRef(null)
+  // Reconnecting PoE session evicts all inactive cached tabs and reloads only the single active tab (paced).
   useEffect(() => {
-    homeNav.current = homeCapture.start(viewUrl === tradeHome(league))
-    authBouncedRef.current = false
-  }, [viewUrl, league, wvNonce])
+    const sub = window.poe2desktop?.trade?.onSessionReload
+    if (!isDesktop || !sub) return
+    return sub(() => {
+      setPoolState(s => ({ items: [], seq: s.seq + 1, activeKey: null }))
+      bumpNonce(activeNodeIdRef.current)
+    })
+  }, [bumpNonce])
+
+  const onPoolRef = useCallback((key, el) => {
+    if (el) {
+      wvMapRef.current.set(key, el)
+      if (activePoolKeyRef.current === key) {
+        wv.current = el
+        setActiveGuest(el)
+      }
+    } else {
+      const prev = wvMapRef.current.get(key)
+      if (prev) dropTapPage(wcIdOf(prev))
+      wvMapRef.current.delete(key)
+      authBouncedMapRef.current.delete(key)
+      if (wv.current === prev) {
+        wv.current = null
+        setActiveGuest(null)
+      }
+    }
+  }, [])
+
+  const activePoolKey = !SNAP && !held && isCached ? paceKey : null
+  useLayoutEffect(() => {
+    activePoolKeyRef.current = activePoolKey
+    const el = activePoolKey ? (wvMapRef.current.get(activePoolKey) ?? null) : null
+    wv.current = el
+    setActiveGuest(prev => (prev === el ? prev : el))
+  }, [activePoolKey, poolState.items])
+
+  const replayedAuthIdRef = useRef(null)
   useEffect(() => { replayedAuthIdRef.current = null }, [activeId, league])
 
   // Default each freshly-mounted trade window to Instant Buyout (the mode travel-to-hideout
@@ -415,13 +578,14 @@ export default function WorkspaceView({ league, visible = true }) {
     // Only a new tab: it opens on whatever the site last remembered. A saved search and a stored query (an EE2
     // price check, a Mods search, Close enough) carry their own status in the link, and touching the page's
     // form while it loads one risks rewriting the search.
+    let cancelled = false
     if (!address.home || viewUrl !== mountUrl) return
     const onReady = () => ensureInstantBuyout(el).then(r => {
-      if (r === 'other') setNavState(s => ({ ...s, hint: 'Set delivery to Instant Buyout for travel-to-hideout' }))
+      if (!cancelled && r === 'other' && wvMapRef.current.has(paceKey)) patchNav(paceKey, { hint: 'Set delivery to Instant Buyout for travel-to-hideout' })
     })
     el.addEventListener('dom-ready', onReady)
-    return () => el.removeEventListener('dom-ready', onReady)
-  }, [activeId, league, wvNonce, mountUrl, viewUrl, address.home])
+    return () => { cancelled = true; el.removeEventListener('dom-ready', onReady) }
+  }, [activeId, league, wvNonce, mountUrl, viewUrl, address.home, activeGuest, paceKey, patchNav])
 
   // Capture a run search into the active entry. The trade SPA doesn't fire <webview> DOM
   // navigation events, but the guest webContents DOES — main forwards them here as
@@ -429,38 +593,62 @@ export default function WorkspaceView({ league, visible = true }) {
   // auto-name it: "run a search → it's saved."
   useEffect(() => {
     if (!isDesktop || !window.poe2desktop?.trade?.onWebviewNav) return
+    const evictPooled = (key, nodeId) => {
+      setPoolState(s => ({ ...s, items: poolDropKey(s.items, key) }))
+      bumpNonce(nodeId || 'home')
+    }
     return window.poe2desktop.trade.onWebviewNav((p) => {
-      // Only the embedded webview drives the workspace — never the open-trade pop-out.
-      if (!shouldAcceptNav(p, wcIdOf(wv.current))) return
       const { url, phase } = p
-      if (isAuthBounceUrl(url)) authBouncedRef.current = true
-      if (phase === 'start') { setNavState(s => ({ ...s, url, loading: true })); return }
-      if (phase === 'stop') { setNavState(s => ({ ...s, url, loading: false })); return }
-      setNavState(s => ({ ...s, url, hint: '' }))
+      // Only embedded pooled webviews drive the workspace — never the open-trade pop-out.
+      const isActive = shouldAcceptNav(p, wcIdOf(wv.current))
+      let key = isActive ? activePoolKeyRef.current : null
+      let targetEl = isActive ? wv.current : null
+      if (!isActive) {
+        const hit = findPooledByWcId(p?.wcId)
+        if (!hit) return
+        key = hit[0]
+        targetEl = hit[1]
+      }
+      if (isAuthBounceUrl(url) && key) authBouncedMapRef.current.set(key, true)
+      if (phase === 'start') { patchNav(key, { url, loading: true }); return }
+      if (phase === 'stop') { patchNav(key, { url, loading: false }); return }
+      patchNav(key, { url, hint: '' })
+      const parsed = parseTradeUrl(url)
+      if (!isActive) {
+        const bgId = targetEl?.dataset.nodeId || 'home'
+        // Never leave even a hidden cached tab on /live (duplicate live socket) or on a stripped OAuth bounce.
+        if (parsed?.live) { evictPooled(key, bgId); return }
+        if (key && authBouncedMapRef.current.get(key) && bgId !== 'home' && !isAuthBounceUrl(url) && /\/trade2?\//i.test(String(url))) {
+          const cur = useWorkspace.getState().nodeById(bgId)
+          if (cur && cur.q && !cur.slug && !inHistory(bgId)) {
+            authBouncedMapRef.current.set(key, false)
+            evictPooled(key, bgId)
+          }
+        }
+        return
+      }
       const id = activeRef.current
-      if (authBouncedRef.current && id && !isAuthBounceUrl(url) && /\/trade2?\//i.test(String(url))) {
+      if (key && authBouncedMapRef.current.get(key) && id && !isAuthBounceUrl(url) && /\/trade2?\//i.test(String(url))) {
         const cur = useWorkspace.getState().nodeById(id)
         if (cur && cur.q && !cur.slug && !inHistory(id) && !relaxActiveRef.current) {
-          authBouncedRef.current = false
+          authBouncedMapRef.current.set(key, false)
           if (replayedAuthIdRef.current !== id) {
             replayedAuthIdRef.current = id
-            setWvNonce(v => v + 1)
+            evictPooled(key, id)
           }
           return
         }
       }
-      const parsed = parseTradeUrl(url)
       // The page is never left on the site's /live address, whatever row it is and whether or not the search
       // is saved: there it runs its own live socket and fetches every listing (a second time, when the app's
       // engine runs the row). Review, 2026-12-14: the early returns below used to skip this.
-      if (parsed?.live) setWvNonce(v => v + 1)
+      if (parsed?.live) evictPooled(key, activeNodeIdRef.current)
       if (!parsed || !parsed.slug || !id) return
       const st = useWorkspace.getState()
       const n = st.nodeById(id)
       if (!n) return
       if (n.live) setField(id, { live: false })   // the old page-address flag: not a state any more
-      const step = homeCapture.next(homeNav.current, parsed.slug, isHomeSlug)
-      homeNav.current = step.state
+      const step = homeCapture.next(null, parsed.slug, isHomeSlug)
       if (!step.capture) return
       // Race guard: the nav IPC is global (one channel for whatever webview is live). If this
       // slug already belongs to a DIFFERENT node, it's a stale event from a search we've since
@@ -479,7 +667,7 @@ export default function WorkspaceView({ league, visible = true }) {
       if (parsed.live) return
       if (n.auto !== false && wv.current) readSearchName(wv.current).then(name => { if (name) autoName(id, name) }).catch(() => ignoredError('read search name'))
     })
-  }, [nodeById, setField, autoName, inHistory])
+  }, [nodeById, setField, autoName, inHistory, bumpNonce, findPooledByWcId, patchNav])
 
   if (!loaded) return <div className="single hint">Loading workspace…</div>
   // A failed load must block the tree: the store holds an empty document that is NOT the
@@ -614,11 +802,14 @@ export default function WorkspaceView({ league, visible = true }) {
               <span className="spacer" />
               {activeUrl && <button type="button" className="ws-mini on" title="Copy link" aria-label="Copy link" onClick={() => copyText(activeUrl)}>⧉</button>}
               {activeUrl && <button type="button" className="ws-mini on" title="Open in window" aria-label="Open in window" onClick={() => openTrade(activeUrl)}>↗</button>}
-              <button type="button" className="ws-mini on" title="Reload" aria-label="Reload" onClick={() => setWvNonce(n => n + 1)}>↻</button>
+              <button type="button" className="ws-mini on" title="Reload" aria-label="Reload" onClick={() => bumpNonce(activeNodeId)}>↻</button>
             </div>
             <div className={`ws-progress ${navState.loading || held ? 'on' : ''}`} aria-hidden="true" />
             {waitS > 0 && <div className="notice ws-limit" role="status"><b>The trade site is limiting requests</b><span className="muted"> {held || reopens === windowKey ? 'This search opens' : 'Search again'} in {waitS} s.</span></div>}
-            {!SNAP && !held && <webview key={`${activeId || 'home'}:${wvNonce}:${rerunTick}:${relax.relaxTick}`} data-node-id={activeId} ref={wv} src={viewUrl} className="ws-webview" allowpopups="true" />}
+            {!SNAP && held && !waitS && cooling && <PaceCountdown />}
+            {!SNAP && poolState.items.map(entry => (
+              <PooledWebview key={entry.key} entry={entry} active={entry.key === activePoolKey} onRef={onPoolRef} />
+            ))}
           </>
         ) : (
           <div className="ws-overlay">

@@ -72,6 +72,7 @@ if (typeof window !== 'undefined' && !window.poe2desktop) {
     setTheme: vi.fn(async () => ({ ok: true })),
     trade: {
       onWebviewNav: noopSub(),
+      onSessionReload: noopSub(),
       onTap: noopSub(),
       listings: vi.fn(async () => ({ ok: true, listings: [] })),
       recheck: vi.fn(async () => ({ ok: true, listings: [] })),

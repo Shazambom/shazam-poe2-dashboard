@@ -28,9 +28,61 @@ const fail = (m) => { throw new Refused(m) }
 const KEYS = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8 }
 const ALLOWED = new Set(['Page.navigate', 'Page.captureScreenshot', 'Input.dispatchMouseEvent', 'Input.dispatchKeyEvent', 'Input.insertText'])
 
+function normalizeUrl(raw) {
+  try {
+    const u = new URL(String(raw))
+    return `${u.origin}${u.pathname.replace(/\/+$/, '')}${u.search}`
+  } catch {
+    return String(raw || '')
+  }
+}
+
+async function readActiveWebviewUrl(pageWsUrl) {
+  const ws = new WebSocket(pageWsUrl)
+  await new Promise((r, j) => { ws.on('open', r); ws.on('error', j) })
+  try {
+    return await new Promise((resolve) => {
+      let done = false
+      const finish = (val) => { if (!done) { done = true; resolve(val) } }
+      const h = (raw) => {
+        const j = JSON.parse(raw)
+        if (j.id !== 1) return
+        ws.off('message', h)
+        finish(typeof j.result?.result?.value === 'string' ? j.result.result.value : '')
+      }
+      ws.on('message', h)
+      ws.once('close', () => finish(''))
+      ws.once('error', () => finish(''))
+      ws.send(JSON.stringify({
+        id: 1,
+        method: 'Runtime.evaluate',
+        params: {
+          returnByValue: true,
+          expression: `(() => { const el = document.querySelector('webview:not([hidden])'); if (!el || el.getBoundingClientRect().width === 0) return ''; try { return el.getURL() || el.getAttribute('src') || '' } catch { return el.getAttribute('src') || '' } })()`,
+        },
+      }))
+    })
+  } finally {
+    ws.close()
+  }
+}
+
+async function resolveTradeTarget(targets) {
+  const webviews = targets.filter(x => x.type === 'webview' && /^https:\/\/(www\.pathofexile|pathofexile2)\.com\//.test(x.url))
+  if (!webviews.length) return null
+  // With the LRU webview pool, cached <webview> guests may stay mounted while hidden (including when the
+  // active row is held). Ask the app's own page target which <webview> is currently visible.
+  const page = targets.find(x => x.type === 'page' && x.webSocketDebuggerUrl)
+  if (!page) return webviews[0]
+  const activeUrl = await readActiveWebviewUrl(page.webSocketDebuggerUrl)
+  if (!activeUrl) return null
+  const want = normalizeUrl(activeUrl)
+  return webviews.find(x => x.url === activeUrl) || webviews.find(x => normalizeUrl(x.url) === want) || null
+}
+
 async function main() {
   const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json()
-  const t = targets.find(x => x.type === 'webview' && /^https:\/\/(www\.pathofexile|pathofexile2)\.com\//.test(x.url))
+  const t = await resolveTradeTarget(targets)
   if (!t) fail('no trade window — open Trading → Workspace first')
   if (cmd === 'url') { console.log(t.url); return }
   // Never let a probe's search land in the owner's row (the Workspace saves searches into the active row).

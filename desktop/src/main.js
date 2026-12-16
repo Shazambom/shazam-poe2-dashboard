@@ -369,12 +369,11 @@ ipcMain.handle('poe-connect', async () => {
   return r
 })
 
-// Reload every embedded Trade <webview> so it picks up a freshly-connected session.
+// Notify the Workspace to evict inactive cached <webview> tabs and reload only the active one (paced),
+// avoiding a simultaneous multi-tab burst against GGG's trade-search rate limit after reconnect.
 function reloadTradeWebviews() {
   try {
-    require('electron').webContents.getAllWebContents()
-      .filter(c => c.getType() === 'webview')
-      .forEach(c => { try { c.reload() } catch (e) { ignored('trade-webviews:reload', e) } })
+    if (win && !win.isDestroyed()) win.webContents.send('trade:session-reloaded')
   } catch (e) { ignored('trade-webviews:reload-all', e) }
 }
 

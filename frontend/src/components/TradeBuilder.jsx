@@ -44,7 +44,8 @@ export default function TradeBuilder({ title, url, league, onUse, onClose, onUnl
     })
     // The page's own search (the trade tap): a run search can land on a short id its address doesn't carry.
     const offTap = trade.onTap?.(e => { if (id != null && e?.kind === 'search' && e.wcId === id) move({ kind: 'tap', body: e.body }) })
-    return () => { el.removeEventListener('dom-ready', ready); off?.(); offTap?.() }
+    const offSession = trade.onSessionReload?.(() => { try { el.reload?.() } catch { ignoredError('reload trade builder') } })
+    return () => { el.removeEventListener('dom-ready', ready); off?.(); offTap?.(); offSession?.() }
   }, [initialUrl])
 
   useEffect(() => {
