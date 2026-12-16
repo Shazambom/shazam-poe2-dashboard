@@ -218,7 +218,7 @@ test('a run outdated by a sign-out cannot mark the session as working', async ()
 test('hidden handoffs are at least a minute apart, whether the last one worked or not', async () => {
   const { s, h } = fakes()
   assert.equal(await h.ensure(), 'ok')
-  for (let i = 0; i < 5; i++) { s.jar = false; h.refused(); await h.ensure() }
+  for (let i = 0; i < 5; i++) { s.jar = false; h.refused(); assert.equal(await h.ensure(), 'unreachable', 'throttled refusal must not falsely sign out') }
   assert.equal(s.opened, 1, 'five refusals in a row: no new page')
   s.t += HANDOFF_MIN_GAP_MS + 1
   h.refused()

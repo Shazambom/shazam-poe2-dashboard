@@ -14,15 +14,16 @@ export const usePings = create((set, get) => ({
   searchStates: {},       // search node id -> { state: live|auth|reconnecting|error, message }
 
   addPing: (p) => {
-    if (!p || !p.listingId) return
+    if (!p || !p.listingId) return false
     const st = get()
-    if (st.seen[p.listingId]) return                 // dedup
+    if (st.seen[p.listingId]) return false           // dedup
     const pings = [p, ...st.pings].slice(0, MAX)
     const keys = Object.keys(st.seen)
     const seen = keys.length >= MAX * 2
       ? Object.fromEntries([...keys.slice(-(MAX * 2 - 1)).map(k => [k, true]), [p.listingId, true]])
       : { ...st.seen, [p.listingId]: true }
     set({ pings, seen, unseen: st.unseen + 1 })
+    return true
   },
   markSeen: () => set({ unseen: 0 }),
   remove: (pingId) => set(s => ({ pings: s.pings.filter(p => p.pingId !== pingId) })),

@@ -128,7 +128,7 @@ async function poeRequest(req) {
   // A site nobody can reach is still tried, so the caller sees the real error or status, as it always did.
   if (trade && await ensureTradeSession() === 'auth') return { status: 401, headers: {}, body: '' }
   const resp = await send(req)
-  if (trade && resp.status === 401) handoff.refused()
+  if (trade && (resp.status === 401 || resp.status === 403)) handoff.refused()
   return resp
 }
 

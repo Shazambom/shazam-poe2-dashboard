@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, act } from '@testing-library/react'
+import { render, renderHook, screen, fireEvent, act } from '@testing-library/react'
 import { installApiMock } from './setup.js'
 import LiveView from '../../src/components/LiveView.jsx'
 import PingButton from '../../src/components/PingButton.jsx'
@@ -7,6 +7,9 @@ import VaalPingOrb from '../../src/components/VaalPingOrb.jsx'
 import { usePings } from '../../src/lib/pingStore.js'
 import { useWorkspace } from '../../src/lib/workspaceStore.js'
 import { bus } from '../../src/lib/api.js'
+import { useLiveWiring } from '../../src/lib/liveWiring.js'
+import { osNotify, setChannels } from '../../src/lib/notifications.js'
+import { playPing } from '../../src/lib/ping-sound.js'
 
 function makePing(overrides = {}) {
   const now = Date.now()
@@ -96,6 +99,7 @@ describe('Trading → Live, PingButton, and VaalPingOrb lifecycles', () => {
     expect(document.querySelector('.live-newest .ping-name').textContent).toBe('Chaos Orb')
     expect(newestBtn.textContent).toBe('Travel to hideout')
     expect(newestBtn.disabled).toBe(false)
+    expect(usePings.getState().unseen).toBe(0)
 
     // Previous Divine Orb ping moved to Recent and remains Expired & disabled.
     const recentBtn = document.querySelector('.live-recent button.teleport')
@@ -282,5 +286,64 @@ describe('Trading → Live, PingButton, and VaalPingOrb lifecycles', () => {
     expect(usePings.getState().pings.length).toBeLessThanOrEqual(100)
     act(() => { usePings.getState().clear() })
     expect(Object.keys(usePings.getState().seen).length).toBe(0)
+  })
+
+  it('useLiveWiring still fires banner and sound alerts after the 100-ping ring buffer fills', () => {
+    let onPingCb = null
+    vi.spyOn(window.poe2desktop.trade, 'onPing').mockImplementation((cb) => { onPingCb = cb; return () => {} })
+    const sounds = []
+    setChannels({ sound: (v, t) => sounds.push({ v, t }), os: () => {} })
+    const banners = []
+    const offBus = bus.on((t) => banners.push(t))
+
+    const { unmount } = renderHook(() => useLiveWiring(() => {}))
+    try {
+      act(() => {
+        for (let i = 0; i < 100; i++) {
+          usePings.getState().addPing(makePing({ pingId: `cap-${i}`, listingId: `cap-l-${i}` }))
+        }
+      })
+      expect(usePings.getState().pings.length).toBe(100)
+      banners.length = 0
+      sounds.length = 0
+
+      // 101st distinct ping must still alert (banner + sound), NOT be treated as deduped!
+      act(() => { onPingCb(makePing({ pingId: 'cap-100', listingId: 'cap-l-100' })) })
+      expect(banners.length).toBe(1)
+      expect(sounds.length).toBe(1)
+
+      // Duplicate of ping 101 must NOT re-alert
+      act(() => { onPingCb(makePing({ pingId: 'cap-100-dup', listingId: 'cap-l-100' })) })
+      expect(banners.length).toBe(1)
+      expect(sounds.length).toBe(1)
+    } finally {
+      setChannels({ sound: (v, t) => playPing(v, t), os: osNotify })
+      offBus()
+      unmount()
+    }
+  })
+
+  it('shows listening or rate-limited copy instead of Press Go live when searches are armed', () => {
+    useWorkspace.setState({
+      loaded: true,
+      loadError: null,
+      tree: [{ id: 'w1', kind: 'search', name: 'Voices', slug: 'abc123', armed: true }],
+    })
+    usePings.getState().setEngine({ active: 1, budgetMax: 20 })
+    usePings.getState().setSearchState({ itemId: 'w1', state: 'live' })
+
+    const { rerender } = render(<LiveView league="Conquerors of Wraeclast" />)
+    expect(document.querySelector('.live-placeholder')?.textContent).toBe('Listening for new listings…')
+
+    act(() => {
+      usePings.getState().setSearchState({
+        itemId: 'w1',
+        state: 'reconnecting',
+        message: 'Trade site limited live connections; retrying automatically',
+      })
+    })
+    rerender(<LiveView league="Conquerors of Wraeclast" />)
+    expect(document.body.textContent).toContain('Trade site temporarily limited live connections.')
+    expect(document.querySelector('.live-placeholder')?.textContent).not.toContain('Press Go live')
   })
 })

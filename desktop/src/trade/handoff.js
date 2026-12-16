@@ -72,7 +72,7 @@ function makeHandoff({ hasSession, openPage, now = Date.now, log = () => {} }) {
     if (!interactive && now() - lastNo < HANDOFF_RECHECK_MS) return lastVerdict
     if (!doubt && await inJar()) return 'ok'
     if (!interactive && now() - lastTry < HANDOFF_COOLDOWN_MS) return lastVerdict
-    if (!interactive && now() - lastOpen < HANDOFF_MIN_GAP_MS) return 'auth'
+    if (!interactive && now() - lastOpen < HANDOFF_MIN_GAP_MS) return 'unreachable'
     return handOver(interactive, g)
   }
 

@@ -20,6 +20,7 @@ const flattenSearches = (nodes) => flatten(nodes, n => n.kind === 'search')
 
 export default function LiveView({ league }) {
   const pings = usePings(s => s.pings)
+  const unseen = usePings(s => s.unseen)
   const markSeen = usePings(s => s.markSeen)
   const engine = usePings(s => s.engine)
   const searchStates = usePings(s => s.searchStates)
@@ -31,7 +32,7 @@ export default function LiveView({ league }) {
   // useLiveSync reconciles the engine to it; `searchStates` is the engine's per-search verdict.
 
   useEffect(() => { if (!loaded) loadWorkspace() }, [loaded])
-  useEffect(() => { markSeen() }, [markSeen])   // entering Live clears the unseen badge
+  useEffect(() => { if (unseen > 0) markSeen() }, [unseen, markSeen])   // viewing Live keeps the unseen badge cleared as pings arrive
   // liveLabel() times out a silent connect after 15 s; re-evaluate every 5 s so the label moves.
   const [, tick] = useState(0)
   useEffect(() => { const t = setInterval(() => tick(n => n + 1), 5000); return () => clearInterval(t) }, [])
@@ -44,6 +45,16 @@ export default function LiveView({ league }) {
   const nearLimit = nearFetchLimit(limits, engine.active)
 
   const searches = useMemo(() => flattenSearches(tree), [tree])
+  const armed = useMemo(() => searches.filter(s => s.armed && s.slug && !isHomeSlug(s.slug)), [searches])
+  const liveLimited = armed.length > 0 && armed.every(s => {
+    const st = searchStates[s.id]
+    return st?.state === 'reconnecting' && /limited live connections|1013/i.test(st.message || '')
+  })
+  const emptyText = liveLimited
+    ? 'Trade site temporarily limited live connections. Retrying automatically.'
+    : armed.length > 0
+      ? 'Listening for new listings…'
+      : 'Press Go live on a search.'
   const newest = pings[0] || null
   const rest = pings.slice(1, 25)
 
@@ -105,7 +116,9 @@ export default function LiveView({ league }) {
       </aside>
 
       <section className="ws-main live-main">
-        {nearLimit && <div className="notice live-limit" role="status"><b>Live searches are close to the trade site's limit</b><span className="muted"> Stop or narrow a broad search to keep new listings coming.</span></div>}
+        {liveLimited
+          ? <div className="notice live-limit" role="status"><b>Trade site temporarily limited live connections.</b><span className="muted"> Retrying automatically with backoff. Stop extra live tabs or searches if this persists.</span></div>
+          : nearLimit && <div className="notice live-limit" role="status"><b>Live searches are close to the trade site's limit.</b><span className="muted"> Stop or narrow a broad search to keep new listings coming.</span></div>}
         <div className="live-head">
           <b>Live</b>
           <span className="spacer" />
@@ -114,7 +127,7 @@ export default function LiveView({ league }) {
         <div className="live-newest" data-cmd="live-ping">
           {newest
             ? <PingButton key={newest.pingId} ping={newest} />
-            : <div className="empty small live-placeholder">Press Go live on a search.</div>}
+            : <div className="empty small live-placeholder">{emptyText}</div>}
         </div>
         {rest.length > 0 && (
           <div className="live-recent">

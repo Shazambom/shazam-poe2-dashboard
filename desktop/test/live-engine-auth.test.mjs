@@ -15,8 +15,18 @@ const stub = (path, exports) => {
 
 const opened = []
 class FakeSocket extends EventEmitter {
-  constructor(url, opts) { super(); this.url = url; this.opts = opts; opened.push(this) }
-  terminate() { this.emit('close', 1006) }
+  constructor(url, opts) {
+    super()
+    this.url = url
+    this.opts = opts
+    this.pings = 0
+    this.terminated = 0
+    this.keepAliveCalls = []
+    this._socket = { setKeepAlive: (enable, delay) => { this.keepAliveCalls.push([enable, delay]) } }
+    opened.push(this)
+  }
+  ping() { this.pings += 1 }
+  terminate() { this.terminated += 1; this.emit('close', 1006) }
   close() { this.emit('close', 1000) }
 }
 stub('ws', FakeSocket)
@@ -24,11 +34,12 @@ const requests = []
 const ensured = []
 let verdict = 'ok'
 const refusals = []
-let nextResp = null
+/** @type {any[]} */
+const respQueue = []
 stub('../src/trade/proxy.js', {
   poeRequest: async (r) => {
     requests.push(r)
-    if (nextResp) { const out = nextResp; nextResp = null; return typeof out === 'function' ? out(r) : out }
+    if (respQueue.length) { const out = respQueue.shift(); return typeof out === 'function' ? out(r) : out }
     return { status: 200, headers: {}, body: '' }
   },
   poeJson: (resp) => {
@@ -151,28 +162,28 @@ test('teleport returns continue token on in-demand response and forwards it on t
   engine.setLog(line => lines.push(line))
   requests.length = 0
   try {
-    nextResp = { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ success: false, continue: 'cont-xyz' }) }
+    respQueue.push({ status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ success: false, continue: 'cont-xyz' }) })
     const first = await engine.teleport('secret-tok-1')
     assert.deepEqual(first, { success: false, status: 200, continue: 'cont-xyz' })
     assert.deepEqual(requests[0].body, { token: 'secret-tok-1' })
 
-    nextResp = { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ success: true }) }
+    respQueue.push({ status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ success: true }) })
     const second = await engine.teleport('secret-tok-1', 'cont-xyz')
     assert.deepEqual(second, { success: true, status: 200 })
     assert.deepEqual(requests[1].body, { token: 'secret-tok-1', continue: 'cont-xyz' })
     assert.deepEqual(lines, [], 'normal 200 responses do not spam failure telemetry')
-  } finally { nextResp = null; engine.setLog(() => {}) }
+  } finally { respQueue.length = 0; engine.setLog(() => {}) }
 })
 
 test('failed teleports log status, server, cf-mitigated and structured error without leaking tokens', async () => {
   const lines = []
   engine.setLog(line => lines.push(line))
   try {
-    nextResp = {
+    respQueue.push({
       status: 503,
       headers: { Server: 'cloudflare', 'CF-Mitigated': 'challenge', 'Content-Type': 'application/json' },
       body: JSON.stringify({ error: { code: 6, message: 'Failed to connect to game server' }, continue: 'secret-resp-cont' }),
-    }
+    })
     const r503 = await engine.teleport('secret-hideout-token')
     assert.deepEqual(r503, { success: false, status: 503, continue: 'secret-resp-cont', message: 'Failed to connect to game server', errorCode: 6 })
     assert.equal(lines.length, 1)
@@ -180,21 +191,21 @@ test('failed teleports log status, server, cf-mitigated and structured error wit
     assert.ok(!lines[0].includes('secret-hideout-token') && !lines[0].includes('secret-resp-cont'), 'never log request or response tokens')
 
     lines.length = 0
-    nextResp = { status: 404, headers: { server: 'nginx', 'content-type': 'application/json' }, body: JSON.stringify({ error: { code: 1, message: 'Resource not found; Item no longer available' } }) }
+    respQueue.push({ status: 404, headers: { server: 'nginx', 'content-type': 'application/json' }, body: JSON.stringify({ error: { code: 1, message: 'Resource not found; Item no longer available' } }) })
     const r404 = await engine.teleport('secret-hideout-token', 'secret-cont-token')
     assert.deepEqual(r404, { success: false, status: 404, message: 'Resource not found; Item no longer available', errorCode: 1 })
     assert.match(lines[0], /^teleport http 404 server=nginx cf=- type=application\/json code=1 msg=Resource not found/)
     assert.ok(!lines[0].includes('secret-hideout-token') && !lines[0].includes('secret-cont-token'))
 
     lines.length = 0
-    nextResp = { status: 200, headers: { server: 'cloudflare', 'content-type': 'text/html' }, body: '<html>Just a moment...</html>' }
+    respQueue.push({ status: 200, headers: { server: 'cloudflare', 'content-type': 'text/html' }, body: '<html>Just a moment...</html>' })
     const rHtml = await engine.teleport('secret-hideout-token')
     assert.deepEqual(rHtml, { success: false, status: 200, error: 'bad-response', message: 'Unexpected response (HTTP 200)' })
     assert.equal(lines.length, 1)
     assert.equal(lines[0], 'teleport http 200 server=cloudflare cf=- type=text/html body=<html>Just a moment...</html>')
 
     lines.length = 0
-    nextResp = { status: 429, headers: { server: 'cloudflare', 'content-type': 'application/json' }, body: '{"error":{"code":3,"message":"Rate limit exceeded"}}' }
+    respQueue.push({ status: 429, headers: { server: 'cloudflare', 'content-type': 'application/json' }, body: '{"error":{"code":3,"message":"Rate limit exceeded"}}' })
     nextObserve = { penalty_remaining_s: 45 }
     await assert.rejects(() => engine.teleport('secret-hideout-token'), (err) => {
       assert.ok(err instanceof RateLimitError)
@@ -205,11 +216,11 @@ test('failed teleports log status, server, cf-mitigated and structured error wit
     assert.equal(lines[0], 'teleport http 429 server=cloudflare cf=- type=application/json retry=45')
 
     lines.length = 0
-    nextResp = () => { throw new Error('net::ERR_CONNECTION_RESET') }
+    respQueue.push(() => { throw new Error('net::ERR_CONNECTION_RESET') })
     await assert.rejects(() => engine.teleport('secret-hideout-token'), /ERR_CONNECTION_RESET/)
     assert.equal(lines.length, 1)
     assert.match(lines[0], /^teleport error net::ERR_CONNECTION_RESET$/)
-  } finally { nextResp = null; nextObserve = null; engine.setLog(() => {}) }
+  } finally { respQueue.length = 0; nextObserve = null; engine.setLog(() => {}) }
 })
 
 // Drive, 2026-12-13: with the trade site refusing this session, five armed searches kept retrying their
@@ -298,4 +309,253 @@ test('without a trade session a live ping reserves no fetch and a teleport reser
     assert.deepEqual(reserved, [])
     assert.deepEqual(requests, [])
   } finally { verdict = 'ok'; budget.acquire = acquire; engine.stopAll() }
+})
+
+test('live sockets enable OS TCP keepalive on open, never send ws.ping frames, and back off on immediate 1013 closes', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const lines = []
+  engine.setLog((l) => lines.push(l))
+  engine.setSink(() => {})
+  try {
+    await engine.startSearch('ka1', 'Standard', 'SID')
+    const ws = opened.at(-1)
+    ws.emit('open')
+    assert.deepEqual(ws.keepAliveCalls, [[true, 30000]], 'OS TCP keepalive enabled at 30s')
+    t.mock.timers.tick(95000)
+    assert.equal(ws.pings, 0, 'never send RFC 6455 ws.ping frames to GGG (triggers close 1008)')
+    assert.equal(ws.terminated, 0)
+    engine.stopAll()
+
+    // Immediate close code=1013 after open must NEVER flash 'live', and backs off (30s -> 60s + jitter)
+    lines.length = 0
+    const states = []
+    engine.setSink((c, p) => { if (c === 'trade:search-state') states.push(p) })
+    await engine.startSearch('c1013', 'Standard', 'SID')
+    const s1 = opened.at(-1)
+    s1.emit('open')
+    s1.emit('close', 1013, Buffer.from('Try again later'))
+    assert.ok(!states.some((p) => p.state === 'live' || p.state === 'error'), 'immediate 1013 close must transition directly to reconnecting without flashing live or error')
+    assert.ok(lines.some((l) => l.includes('close code=1013') && l.includes('attempt=1') && l.includes('reason=Try again later')), lines.join(' | '))
+    t.mock.timers.tick(35000)
+    await new Promise((r) => { setImmediate(r) })
+    const s2 = opened.at(-1)
+    assert.notEqual(s2, s1)
+    s2.emit('open')
+    s2.emit('close', 1013)
+    assert.ok(!states.some((p) => p.state === 'live'), 'second immediate 1013 close must never flash live state')
+    assert.ok(lines.some((l) => l.includes('close code=1013') && l.includes('attempt=2')), 'attempts must not reset before server accepts subscription')
+    t.mock.timers.tick(35000)
+    await new Promise((r) => { setImmediate(r) })
+    assert.equal(opened.at(-1), s2, 'second 1013 waits >= 60s, not 30s')
+    t.mock.timers.tick(30000)
+    await new Promise((r) => { setImmediate(r) })
+    const s3 = opened.at(-1)
+    assert.notEqual(s3, s2, 'reconnects after 60s+jitter backoff')
+    s3.emit('open')
+    s3.emit('message', Buffer.from(JSON.stringify({ auth: true })))
+    assert.equal(states.filter((p) => p.state === 'live').length, 1, 'confirmed server frame emits live state once')
+  } finally {
+    engine.setLog(() => {})
+    engine.stopAll()
+  }
+})
+
+test('array msg.result fetches each JWT individually, retries transient 503 and 403 session refresh, and logs ping telemetry once per socket', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const flush = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => { setImmediate(r) }) }
+  const sent = []
+  const lines = []
+  engine.setSink((c, p) => sent.push([c, p]))
+  engine.setLog((l) => lines.push(l))
+  try {
+    await engine.startSearch('arr', 'Standard', 'SECRET_SID')
+    const ws = opened.at(-1)
+    ws.emit('open')
+    requests.length = 0
+    refusals.length = 0
+    respQueue.push(
+      { status: 503, headers: { server: 'cloudflare' }, body: 'unavailable' },
+      { status: 403, headers: { server: 'cloudflare' }, body: 'forbidden' },
+      { status: 200, headers: {}, body: '' },
+      { status: 200, headers: {}, body: '' },
+    )
+    ws.emit('message', Buffer.from(JSON.stringify({ result: ['jwt.one.sig', 'jwt.two.sig'] })))
+    await flush()
+    t.mock.timers.tick(1500)
+    await flush()
+    assert.deepEqual(requests.map((r) => r.path), [
+      '/api/trade/fetch/jwt.one.sig?query=SECRET_SID&realm=poe2',
+      '/api/trade/fetch/jwt.one.sig?query=SECRET_SID&realm=poe2',
+      '/api/trade/fetch/jwt.one.sig?query=SECRET_SID&realm=poe2',
+      '/api/trade/fetch/jwt.two.sig?query=SECRET_SID&realm=poe2',
+    ])
+    assert.equal(refusals.length, 1, '403 after 503 still triggers session refresh independently')
+    assert.equal(sent.filter(([c]) => c === 'trade:ping').length, 2, 'both pings delivered after retries')
+    assert.ok(lines.some((l) => l.startsWith('ping http 503 ')), lines.join(' | '))
+    assert.ok(lines.some((l) => l.startsWith('ping http 403 ')), lines.join(' | '))
+    assert.equal(lines.filter((l) => l === 'ping ok n=1 raw=1').length, 1, 'ping ok logged once per socket, not per ping')
+    assert.ok(!lines.some((l) => l.includes('SECRET_SID') || l.includes('jwt.one')), 'no search id or token in telemetry')
+
+    // Unknown WS messages are also logged at most once per socket
+    ws.emit('message', Buffer.from(JSON.stringify({ custom: 1 })))
+    ws.emit('message', Buffer.from(JSON.stringify({ custom: 2 })))
+    assert.equal(lines.filter((l) => l === 'ws-msg keys=custom').length, 1)
+  } finally {
+    respQueue.length = 0
+    engine.setLog(() => {})
+    engine.stopAll()
+  }
+})
+
+test('multi-chunk pings pause on 429 (awaiting observe), retry queued pings after budget wait, and serve searches fairly round-robin', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const flush = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => { setImmediate(r) }) }
+  const sent = []
+  const lines = []
+  const budget = require('../src/trade/budget.js')
+  const origObserve = budget.observe
+  const origAcquire = budget.acquire
+  let observedDone = false
+  engine.setSink((c, p) => sent.push([c, p]))
+  engine.setLog((l) => lines.push(l))
+  try {
+    await engine.startSearch('noisy', 'Standard', 'NOISY_SID')
+    const wsNoisy = opened.at(-1)
+    wsNoisy.emit('open')
+    await engine.startSearch('rare', 'Standard', 'RARE_SID')
+    const wsRare = opened.at(-1)
+    wsRare.emit('open')
+
+    // 1. HTTP 429 on chunk 1 awaits observe and pauses remaining chunks until penalty expires
+    requests.length = 0
+    budget.observe = async () => { await new Promise((r) => { setImmediate(r) }); observedDone = true; return { penalty_remaining_s: 10 } }
+    respQueue.push({ status: 429, headers: { server: 'cloudflare' }, body: '' })
+    wsNoisy.emit('message', Buffer.from(JSON.stringify({ result: ['a.b.c', 'd.e.f'] })))
+    await flush()
+    assert.equal(observedDone, true, '429 awaits budget.observe')
+    assert.equal(requests.length, 1, '429 pauses remaining chunks in batch')
+    engine.stopAll()
+
+    // 2. Fair round-robin + retry after RateLimitError: noisy search flooding pings never starves or drops rare search
+    await engine.startSearch('noisy', 'Standard', 'NOISY_SID')
+    const wN = opened.at(-1)
+    wN.emit('open')
+    await engine.startSearch('rare', 'Standard', 'RARE_SID')
+    const wR = opened.at(-1)
+    wR.emit('open')
+
+    let acquires = 0
+    let blockAcquire = true
+    budget.observe = origObserve
+    budget.acquire = async () => {
+      acquires++
+      if (blockAcquire) throw new RateLimitError(2)
+    }
+    requests.length = 0
+    lines.length = 0
+    // Noisy floods 10 chunks; rare gets 1 crucial ping while budget is temporarily full
+    wN.emit('message', Buffer.from(JSON.stringify({ result: Array.from({ length: 10 }, (_, i) => `noisy.${i}.jwt`) })))
+    wR.emit('message', Buffer.from(JSON.stringify({ result: ['rare.one.jwt'] })))
+    await flush()
+    assert.equal(acquires, 1, 'single rate-limited acquire pauses drainer instead of dropping all queued pings')
+    assert.equal(requests.length, 0)
+    assert.equal(lines.filter((l) => l.startsWith('ping budget')).length, 1, 'budget telemetry throttled')
+
+    // Budget reopens after 2s -> drainer wakes up and serves noisy (newest bounded) AND rare fairly in round-robin
+    blockAcquire = false
+    t.mock.timers.tick(2000)
+    await flush()
+    const paths = requests.map((r) => r.path)
+    assert.ok(paths.includes('/api/trade/fetch/rare.one.jwt?query=RARE_SID&realm=poe2'), `rare ping must be delivered, got: ${paths.join(', ')}`)
+    assert.ok(paths.indexOf('/api/trade/fetch/rare.one.jwt?query=RARE_SID&realm=poe2') <= 1, `rare ping served within first 2 slots (round-robin), got index ${paths.indexOf('/api/trade/fetch/rare.one.jwt?query=RARE_SID&realm=poe2')}`)
+    assert.ok(paths.filter((p) => p.includes('NOISY_SID')).length <= 6, 'noisy search queue bounded to 6 chunks')
+  } finally {
+    budget.observe = origObserve
+    budget.acquire = origAcquire
+    respQueue.length = 0
+    engine.setLog(() => {})
+    engine.stopAll()
+  }
+})
+
+test('fetch 403 signs out only when handoff confirms auth, not unreachable, and stale sockets never clobber restarted searches', async () => {
+  const flush = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => { setImmediate(r) }) }
+  const sent = []
+  engine.setSink((c, p) => sent.push([c, p]))
+  try {
+    // 1. 403 + handoff returns 'auth' -> search transitions to auth, leaves live count, terminates socket
+    await engine.startSearch('f403a', 'Standard', 'SID')
+    const ws1 = opened.at(-1)
+    ws1.emit('open')
+    sent.length = 0
+    refusals.length = 0
+    respQueue.push(() => { verdict = 'auth'; return { status: 403, headers: { server: 'cloudflare', 'cf-mitigated': 'challenge' }, body: '' } })
+    ws1.emit('message', Buffer.from(JSON.stringify({ result: 'tok.one.sig' })))
+    await flush()
+    assert.equal(engine.activeCount(), 0, 'rejected search leaves active count')
+    assert.equal(ws1.terminated, 1, 'open socket is closed on fetch auth rejection')
+    assert.ok(sent.some(([c, p]) => c === 'trade:search-state' && p.itemId === 'f403a' && p.state === 'auth'))
+    assert.equal(refusals.length, 1)
+
+    // 2. 403 + handoff returns 'unreachable' -> socket stays active, not falsely signed out
+    verdict = 'ok'
+    await engine.startSearch('f403u', 'Standard', 'SID')
+    const ws2 = opened.at(-1)
+    ws2.emit('open')
+    sent.length = 0
+    respQueue.push(() => { verdict = 'unreachable'; return { status: 403, headers: { server: 'cloudflare' }, body: '' } })
+    ws2.emit('message', Buffer.from(JSON.stringify({ result: 'tok.two.sig' })))
+    await flush()
+    assert.equal(engine.activeCount(), 1, 'unreachable handoff does not drop active search')
+    assert.equal(ws2.terminated, 0, 'socket stays open on transient unreachable handoff')
+    assert.ok(!sent.some(([c, p]) => c === 'trade:search-state' && p.state === 'auth'))
+
+    // 3. Second 403 after auth retry does not call tradeSessionRefused again or falsely kill socket
+    verdict = 'ok'
+    refusals.length = 0
+    respQueue.push(
+      { status: 403, headers: {}, body: '' },
+      { status: 403, headers: {}, body: '' },
+    )
+    ws2.emit('message', Buffer.from(JSON.stringify({ result: 'tok.three.sig' })))
+    await flush()
+    assert.equal(refusals.length, 1, 'second 403 does not re-refuse session')
+    assert.equal(engine.activeCount(), 1, 'retry 403 after ok handoff does not falsely sign out')
+    engine.stopAll()
+
+    // 4. Stale message on closing socket and stale in-flight fetch never clobber a restarted search
+    verdict = 'ok'
+    await engine.startSearch('swap', 'Standard', 'OLD_SID')
+    const oldWs = opened.at(-1)
+    oldWs.emit('open')
+    /** @type {(v: any) => void} */
+    let resolveInFlight = () => {}
+    respQueue.push(() => new Promise((r) => { resolveInFlight = r }))
+    requests.length = 0
+    oldWs.emit('message', Buffer.from(JSON.stringify({ result: 'old.inflight.jwt' })))
+    await flush()
+    assert.equal(requests.length, 1)
+
+    // Stop OLD and immediately start NEW under the same itemId
+    engine.stopSearch('swap')
+    await engine.startSearch('swap', 'Standard', 'NEW_SID')
+    const newWs = opened.at(-1)
+    newWs.emit('open')
+    sent.length = 0
+
+    // Late message on closing oldWs must be ignored (not fetched under NEW_SID)
+    oldWs.emit('message', Buffer.from(JSON.stringify({ result: 'late.closing.jwt' })))
+    await flush()
+    assert.equal(requests.length, 1, 'late message on closing socket is ignored')
+
+    // In-flight fetch from OLD resolving 200 must not emit pings or touch NEW
+    resolveInFlight({ status: 200, headers: {}, body: '' })
+    await flush()
+    assert.equal(sent.filter(([c]) => c === 'trade:ping').length, 0, 'stale fetch never emits pings after stop/restart')
+    assert.equal(engine.activeCount(), 1)
+  } finally {
+    verdict = 'ok'
+    respQueue.length = 0
+    engine.stopAll()
+  }
 })

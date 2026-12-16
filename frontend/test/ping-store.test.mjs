@@ -52,3 +52,19 @@ test('LiveView keys the newest PingButton by pingId so fresh pings never inherit
   const src = readFileSync(new URL('../src/components/LiveView.jsx', import.meta.url), 'utf8')
   assert.match(src, /<PingButton\s+key=\{newest\.pingId\}\s+ping=\{newest\}\s*\/>/)
 })
+
+test('addPing returns true past the 100-ping ring cap and false on duplicates', () => {
+  const st = usePings.getState()
+  st.clear()
+  for (let i = 0; i < 100; i++) {
+    assert.equal(st.addPing({ pingId: `p${i}`, listingId: `l${i}` }), true)
+  }
+  assert.equal(usePings.getState().pings.length, 100)
+  // 101st distinct ping still returns true (even though length stays capped at 100)
+  assert.equal(st.addPing({ pingId: 'p100', listingId: 'l100' }), true)
+  assert.equal(usePings.getState().pings.length, 100)
+  assert.equal(usePings.getState().pings[0].listingId, 'l100')
+  // Duplicate listingId returns false
+  assert.equal(st.addPing({ pingId: 'p100-dup', listingId: 'l100' }), false)
+  st.clear()
+})

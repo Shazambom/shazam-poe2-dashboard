@@ -47,11 +47,7 @@ export function useLiveWiring(goLive) {
 
     const st = usePings.getState()
     const offPing = window.poe2desktop.trade.onPing((p) => {
-      const before = usePings.getState().pings.length
-      st.addPing(p)
-      const after = usePings.getState().pings.length
-      if (after === before) return   // deduped — don't re-alert
-
+      if (!st.addPing(p)) return     // deduped or invalid — don't re-alert
       alertPing(p, goLive)
     })
     const offEngine = window.poe2desktop.trade.onEngineState((e) => usePings.getState().setEngine(e))

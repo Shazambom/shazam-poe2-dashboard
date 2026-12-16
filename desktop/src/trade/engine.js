@@ -14,8 +14,21 @@ const BACKOFF_BASE = 2000
 const BACKOFF_MAX = 60000
 const UNREACHABLE_WAIT = 60000        // the trade site cannot be reached (offline, a server error): try again in a minute
 const RATE_LIMITED_WAIT = 5 * 60000   // it rate limited the handshake: retrying sooner only feeds the limit
+const TCP_KEEPALIVE_MS = 30000        // OS-level TCP keepalive (never send ws.ping frames: GGG closes them with 1008)
+const LIVE_CONFIRM_MS = 1500          // defer 'live' state until first server frame ({"auth":true}) or 1.5s open so immediate 1013 closes never flash green
+const RETRY_1013_JITTER_MS = 5000     // stagger 1013 reconnects so multiple watches don't burst in the same millisecond
+const FETCH_RETRY_MS = 1500           // single retry wait on transient 5xx or network error during ping fetch
+const MAX_QUEUE_PER_SEARCH = 6        // per-search cap so a noisy watch drops its own oldest excess without starving rare ones
+const MAX_CHUNK_AGE_MS = 60000        // discard queued chunks older than a minute (e.g. after a long 429 penalty)
+const RATE_LOG_GAP_MS = 30000         // throttle budget/429 telemetry and toasts so bursts never flood telemetry
+const sleep = (ms) => new Promise((r) => { setTimeout(() => { r(undefined) }, ms) })
 
-const sockets = new Map()       // itemId -> { ws, slug, league, searchId, attempts, stopped }
+const sockets = new Map()       // itemId -> { itemId, ws, slug, league, searchId, attempts, stopped, queue }
+let drainTimer = null
+let draining = false
+let rrIndex = 0
+let lastRateLogAt = 0
+let drainBlockedUntil = 0
 /** @type {(channel: string, payload: any) => void} */
 let _sink = () => {}            // set by index.js: (channel, payload) => webContents.send
 
@@ -45,7 +58,7 @@ async function startSearch(itemId, league, slug, type = 'search') {
     return { ok: false, reason: 'budget' }
   }
   dlog(`[trade] startSearch item=${itemId} league="${league}" type=${type} slug=${String(slug).slice(0, 12)}…`)
-  const rec = { ws: null, slug, league, type, searchId: slug, attempts: 0, stopped: false, openedAt: 0, holdMs: 0 }
+  const rec = { itemId, ws: null, slug, league, type, searchId: slug, attempts: 0, stopped: false, openedAt: 0, holdMs: 0, confirmTimer: null, liveEmitted: false, pingOkLogged: false, wsMsgLogged: false, queue: [] }
   sockets.set(itemId, rec)
   say(`start live=${sockets.size}`)
   await _connect(itemId)
@@ -53,13 +66,40 @@ async function startSearch(itemId, league, slug, type = 'search') {
   return { ok: true }
 }
 
+const isLive = (itemId, rec) => !rec.stopped && sockets.get(itemId) === rec
+
+function confirmLive(itemId, rec, ws) {
+  clearTimeout(rec.confirmTimer)
+  rec.confirmTimer = null
+  if (rec.liveEmitted || rec.stopped || rec.ws !== ws) return
+  rec.liveEmitted = true
+  rec.attempts = 0
+  _sink('trade:search-state', { itemId, state: 'live' })
+  emitState()
+}
+
 // Rejected: no longer live (it leaves the count) and not retried; the renderer offers the reconnect.
-function rejected(itemId, rec) {
+function rejected(itemId, rec, closeWs = false) {
+  if (!isLive(itemId, rec)) return
   rec.stopped = true
+  rec.queue.length = 0
   clearTimeout(rec.timer)
-  if (sockets.get(itemId) === rec) sockets.delete(itemId)
+  clearTimeout(rec.confirmTimer)
+  rec.confirmTimer = null
+  if (closeWs && rec.ws) {
+    const ws = rec.ws
+    rec.ws = null
+    try { ws.terminate() } catch (e) { ignored('live-search:reject-terminate', e) }
+  }
+  sockets.delete(itemId)
   _sink('trade:search-state', { itemId, state: 'auth', message: 'Reconnect your PoE session' })
   emitState()
+}
+
+function parsePingIds(msg) {
+  if (!msg || typeof msg !== 'object') return []
+  const src = Array.isArray(msg.new) ? msg.new : msg.result
+  return (Array.isArray(src) ? src : [src]).filter((id) => typeof id === 'string' && id.length > 0)
 }
 
 async function _connect(itemId) {
@@ -75,9 +115,11 @@ async function _connect(itemId) {
     if (rec.stopped || sockets.get(itemId) !== rec) return
     if (session === 'auth') { say('no trade session'); rejected(itemId, rec); return }
     if (session !== 'ok') { say('trade site unreachable'); _scheduleReconnect(itemId, 'trade site unreachable', UNREACHABLE_WAIT); return }
+    const cookie = await cookieHeader(TRADE_ORIGIN)
+    if (rec.stopped || sockets.get(itemId) !== rec) return
     ws = new WebSocket(url, {
       headers: {
-        'Cookie': await cookieHeader(TRADE_ORIGIN),
+        'Cookie': cookie,
         'User-Agent': userAgent(),
         'Origin': TRADE_ORIGIN,
         'Referer': referer,
@@ -91,18 +133,30 @@ async function _connect(itemId) {
   rec.ws = ws
 
   ws.on('open', () => {
-    rec.attempts = 0
+    if (rec.stopped || rec.ws !== ws) return
     rec.openedAt = Date.now()
+    rec.liveEmitted = false
+    rec.pingOkLogged = false
+    rec.wsMsgLogged = false
+    try { ws._socket?.setKeepAlive?.(true, TCP_KEEPALIVE_MS) } catch (e) { ignored('live-search:keepalive', e) }
     say(`open live=${sockets.size}`)
     dlog(`[trade] WS OPEN item=${itemId} (live, ${sockets.size}/${MAX_SOCKETS})`)
-    _sink('trade:search-state', { itemId, state: 'live' })
-    emitState()
+    clearTimeout(rec.confirmTimer)
+    rec.confirmTimer = setTimeout(() => confirmLive(itemId, rec, ws), LIVE_CONFIRM_MS)
   })
   ws.on('message', (buf) => {
+    if (rec.stopped || rec.ws !== ws) return
+    confirmLive(itemId, rec, ws)
     let msg
     try { msg = JSON.parse(buf.toString()) } catch { return }
-    const ids = Array.isArray(msg.new) ? msg.new : (msg.result ? [msg.result] : [])
-    if (ids.length) { dlog(`[trade] PING item=${itemId} ids=${ids.length}`); _onPingIds(itemId, ids).catch(e => console.log('[trade] fetch error:', String(e))) }
+    const ids = parsePingIds(msg)
+    if (ids.length) {
+      dlog(`[trade] PING item=${itemId} ids=${ids.length}`)
+      _enqueueChunks(rec, ids)
+    } else if (msg && typeof msg === 'object' && msg.auth !== true && !rec.wsMsgLogged) {
+      rec.wsMsgLogged = true
+      say(`ws-msg keys=${Object.keys(msg).slice(0, 6).join(',')}`)
+    }
   })
   ws.on('unexpected-response', (_req, res) => {
     const code = res.statusCode
@@ -114,13 +168,24 @@ async function _connect(itemId) {
     }
     logRejection(res, () => { try { ws.terminate() } catch (e) { ignored('live-search:terminate', e) } })
   })
-  ws.on('close', (code) => {
+  ws.on('close', (code, reason) => {
+    if (rec.ws !== ws) return
+    clearTimeout(rec.confirmTimer)
+    rec.confirmTimer = null
     rec.ws = null
     if (rec.stopped) return
-    say(`close code=${code} up=${rec.openedAt ? Math.round((Date.now() - rec.openedAt) / 1000) : 0}s attempt=${rec.attempts + 1}`)
+    const up = rec.openedAt ? Math.round((Date.now() - rec.openedAt) / 1000) : 0
+    if (up >= 10) rec.attempts = 0
+    const why = reason ? String(reason).slice(0, 80).replace(/\s+/g, ' ').trim() : ''
+    say(`close code=${code} up=${up}s attempt=${rec.attempts + 1}${why ? ` reason=${why}` : ''}`)
     rec.openedAt = 0
     dlog(`[trade] WS close item=${itemId} code=${code}`)
-    if (code === 1013) { _sink('trade:search-state', { itemId, state: 'error', message: 'Too many live searches' }); _scheduleReconnect(itemId, '1013', 30000); return }
+    if (code === 1013) {
+      const msg = 'Trade site limited live connections; retrying automatically'
+      const wait = Math.min(30000 * 2 ** rec.attempts, RATE_LIMITED_WAIT) + Math.floor(Math.random() * RETRY_1013_JITTER_MS)
+      _scheduleReconnect(itemId, msg, wait)
+      return
+    }
     const hold = rec.holdMs || 0
     rec.holdMs = 0
     _scheduleReconnect(itemId, `closed ${code}`, hold)
@@ -191,18 +256,171 @@ function fetchChunks(ids) {
   return out
 }
 
-async function _onPingIds(itemId, ids) {
-  const rec = sockets.get(itemId)
-  if (!rec) return
-  for (const chunk of fetchChunks(ids)) {
-    if (await ensureTradeSession() === 'auth') return   // nothing would be sent: nothing is reserved
-    try { await budget.acquire('trade-fetch') } catch (e) { _sink('trade:engine-error', { itemId, reason: 'rate', message: e.message }); return }
-    const path = `${TRADE_API}/fetch/${chunk.join(',')}?query=${rec.searchId}&realm=poe2`
-    const resp = await poeRequest({ path, referer: searchPage(rec) })
-    budget.observe('trade-fetch', resp.status, resp.headers)
-    if (resp.status === 429) { _sink('trade:engine-error', { itemId, reason: 'rate', message: 'fetch 429' }); return }
-    emitPings(itemId, rec, poeJson(resp))
+function noteRateLimit(itemId, line, message) {
+  const now = Date.now()
+  if (lastRateLogAt && now - lastRateLogAt < RATE_LOG_GAP_MS) return
+  lastRateLogAt = now
+  say(line)
+  _sink('trade:engine-error', { itemId, reason: 'rate', message })
+}
+
+// Returns 'retry' | 'ok' | 'auth' | { waitMs: number }
+async function _handleFetchFailure(itemId, rec, resp, retried, obs) {
+  if (resp.status === 429) {
+    const secs = Math.max(1, Number(obs?.penalty_remaining_s || hdr(resp.headers, 'retry-after')) || 10)
+    noteRateLimit(itemId, `ping http 429 ${httpMeta(resp.headers)} retry=${secs}s`, 'fetch 429')
+    return { waitMs: secs * 1000 }
   }
+  say(`ping http ${resp.status} ${httpMeta(resp.headers)}`)
+  if (resp.status === 401 || resp.status === 403) {
+    if (retried.auth) return 'ok'
+    retried.auth = true
+    if (resp.status === 403) tradeSessionRefused()
+    const next = await ensureTradeSession()
+    if (!isLive(itemId, rec)) return 'ok'
+    if (next === 'ok') return 'retry'
+    if (next === 'auth') { rejected(itemId, rec, true); return 'auth' }
+    return 'ok'
+  }
+  if (!retried.transient && resp.status >= 500) {
+    retried.transient = true
+    await sleep(FETCH_RETRY_MS)
+    return isLive(itemId, rec) ? 'retry' : 'ok'
+  }
+  return 'ok'
+}
+
+async function _acquireFetch(itemId, rec) {
+  try { await budget.acquire('trade-fetch'); return 0 } catch (e) {
+    if (!isLive(itemId, rec)) return 0
+    const secs = Math.max(1, Number(e?.retryAfter) || 1)
+    noteRateLimit(itemId, `ping budget retry=${secs}s`, e.message)
+    return secs * 1000
+  }
+}
+
+async function _sendFetch(itemId, rec, path, retried) {
+  try { return { resp: await poeRequest({ path, referer: searchPage(rec) }), retry: false } } catch (e) {
+    say(`ping error ${String(e?.message || e).slice(0, 120)}`)
+    if (!retried.transient && isLive(itemId, rec)) {
+      retried.transient = true
+      await sleep(FETCH_RETRY_MS)
+      return { resp: null, retry: isLive(itemId, rec) }
+    }
+    return { resp: null, retry: false }
+  }
+}
+
+function _emitFetchResult(itemId, rec, resp) {
+  const data = poeJson(resp)
+  const emitted = emitPings(itemId, rec, data)
+  const raw = data?.result?.length ?? 0
+  if (!rec.pingOkLogged || (raw > 0 && emitted === 0)) {
+    rec.pingOkLogged = true
+    say(`ping ok n=${emitted} raw=${raw}`)
+  }
+}
+
+// Fetches one chunk (with at most one auth retry and one transient 5xx/network retry).
+// Returns 'ok', 'auth', or { waitMs } when rate-limited so the round-robin drainer can re-queue and wait.
+async function _fetchChunk(itemId, rec, chunk) {
+  const path = `${TRADE_API}/fetch/${chunk.join(',')}?query=${rec.searchId}&realm=poe2`
+  const retried = { auth: false, transient: false }
+  for (;;) {
+    if (!isLive(itemId, rec)) return 'ok'
+    const session = await ensureTradeSession()
+    if (!isLive(itemId, rec)) return 'ok'
+    if (session === 'auth') { say('ping auth'); return 'auth' }   // nothing would be sent: nothing is reserved
+    const waitMs = await _acquireFetch(itemId, rec)
+    if (!isLive(itemId, rec)) return 'ok'
+    if (waitMs > 0) return { waitMs }
+    const { resp, retry } = await _sendFetch(itemId, rec, path, retried)
+    if (!resp) {
+      if (retry) continue
+      return 'ok'
+    }
+    const observed = budget.observe('trade-fetch', resp.status, resp.headers)
+    const obs = resp.status === 429 ? await observed : null
+    if (!isLive(itemId, rec)) return 'ok'
+    if (resp.status < 200 || resp.status >= 300) {
+      const outcome = await _handleFetchFailure(itemId, rec, resp, retried, obs)
+      if (outcome === 'retry') continue
+      return outcome
+    }
+    _emitFetchResult(itemId, rec, resp)
+    return 'ok'
+  }
+}
+
+function _nextQueued() {
+  const list = [...sockets.values()]
+  if (!list.length) return null
+  const now = Date.now()
+  for (let i = 0; i < list.length; i++) {
+    const idx = (rrIndex + i) % list.length
+    const rec = list[idx]
+    while (rec.queue.length && now - rec.queue[0].at > MAX_CHUNK_AGE_MS) rec.queue.shift()
+    if (!rec.stopped && rec.queue.length) {
+      rrIndex = (idx + 1) % list.length
+      return { rec, entry: rec.queue.shift() }
+    }
+  }
+  return null
+}
+
+function _scheduleDrain(ms) {
+  clearTimeout(drainTimer)
+  drainBlockedUntil = Date.now() + ms
+  drainTimer = setTimeout(() => {
+    drainTimer = null
+    drainBlockedUntil = 0
+    _drain().catch((e) => {
+      say(`ping error ${String(e?.message || e).slice(0, 120)}`)
+      console.log('[trade] fetch error:', String(e))
+    })
+  }, ms)
+}
+
+function _kickDrain() {
+  if (draining || drainTimer) return
+  const wait = drainBlockedUntil - Date.now()
+  if (wait > 0) { _scheduleDrain(wait); return }
+  _drain().catch((e) => {
+    say(`ping error ${String(e?.message || e).slice(0, 120)}`)
+    console.log('[trade] fetch error:', String(e))
+  })
+}
+
+async function _drain() {
+  if (draining) return
+  draining = true
+  try {
+    for (;;) {
+      const next = _nextQueued()
+      if (!next) return
+      const { rec, entry } = next
+      const outcome = await _fetchChunk(rec.itemId, rec, entry.chunk)
+      if (outcome && typeof outcome === 'object' && outcome.waitMs) {
+        if (isLive(rec.itemId, rec) && Date.now() - entry.at <= MAX_CHUNK_AGE_MS && rec.queue.length < MAX_QUEUE_PER_SEARCH) {
+          rec.queue.unshift(entry)
+        }
+        if (sockets.size > 0) _scheduleDrain(outcome.waitMs)
+        return
+      }
+      if (outcome === 'auth') return
+    }
+  } finally {
+    draining = false
+  }
+}
+
+function _enqueueChunks(rec, ids) {
+  const now = Date.now()
+  for (const chunk of fetchChunks(ids)) {
+    rec.queue.push({ chunk, at: now })
+    if (rec.queue.length > MAX_QUEUE_PER_SEARCH) rec.queue.shift()
+  }
+  _kickDrain()
 }
 
 // One ping per fetched listing.
@@ -215,6 +433,7 @@ function emitPings(itemId, rec, data) {
     n++
     if (n === 1) dlog(`[trade] fetched ${data.result.length}; ping="${ping.item?.name || ping.item?.typeLine}" ${ping.price ? ping.price.amount + ' ' + ping.price.currency : ''} ${ping.online} token=${ping.token ? 'yes' : 'NO'}`)
   }
+  return n
 }
 
 // A whisper/hideout token's expiry (its JWT exp, in ms), 0 when absent or unreadable.
@@ -254,14 +473,25 @@ function stopSearch(itemId) {
   const rec = sockets.get(itemId)
   if (!rec) return
   rec.stopped = true
+  rec.queue.length = 0
   clearTimeout(rec.timer)
+  clearTimeout(rec.confirmTimer)
+  rec.confirmTimer = null
   try { rec.ws?.close() } catch (e) { ignored('live-search:close', e) }
   sockets.delete(itemId)
+  if (sockets.size === 0) { clearTimeout(drainTimer); drainTimer = null }
   dlog(`[trade] stopSearch item=${itemId} (live ${sockets.size}/${MAX_SOCKETS})`)
   emitState()
 }
 
-function stopAll() { for (const id of [...sockets.keys()]) stopSearch(id) }
+function stopAll() {
+  for (const id of [...sockets.keys()]) stopSearch(id)
+  clearTimeout(drainTimer)
+  drainTimer = null
+  drainBlockedUntil = 0
+  rrIndex = 0
+  lastRateLogAt = 0
+}
 
 function teleportResult(resp, parsed) {
   if (!parsed) {
