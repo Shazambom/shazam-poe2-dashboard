@@ -364,20 +364,63 @@ def _reference(rows, now, half_life_h):
     """The same rule, deliberately computed a DIFFERENT way: every term is collected first and
     summed with `math.fsum`, which is exact regardless of order. The implementation accumulates
     as it goes, so comparing the two over a million real rows is a test of numerical accuracy —
-    not a restatement of the same loop. Terms are also fed in the opposite order (oldest first,
-    so the smallest weights land first) to expose any order sensitivity."""
-    terms = {}
+    not a restatement of the same loop. Terms are also fed in sorted order (smallest weights first)
+    to expose any order sensitivity."""
+    by_mkt: dict[tuple, dict[int, list[float]]] = {}
     for r in rows:
         va, vb = r["vol_a"], r["vol_b"]
         if not va or not vb:
             continue
-        w = 2.0 ** (-((now - r["hour"]) / 3600.0) / half_life_h)
-        e = terms.setdefault((r["league"], r["cur_a"], r["cur_b"]), ([], []))
-        e[0].append(w * va)
-        e[1].append(w * vb)
+        m = by_mkt.setdefault((r["league"], r["cur_a"], r["cur_b"]), {})
+        e = m.setdefault(r["hour"], [0.0, 0.0])
+        e[0] += float(va)
+        e[1] += float(vb)
+
+    def _ag(a1, b1, a2, b2):
+        r1 = b1 / a1
+        r2 = b2 / a2
+        return min(r1 / r2, r2 / r1)
+
     out = {}
-    for k, (na, nb) in terms.items():
-        a, b = math.fsum(sorted(na)), math.fsum(sorted(nb))
+    a_lo = digest.RATE_CONFIRM_MIN_AGREE
+    k_units = digest.RATE_CONFIRM_UNITS
+    c_hl = digest.RATE_CONFIRM_DECAY_H
+    for k, m in by_mkt.items():
+        pts = [(h, v[0], v[1]) for h, v in sorted(m.items())]
+        n = len(pts)
+        if n == 1:
+            out[k] = pts[0][1] / pts[0][2]
+            continue
+        h0 = pts[-1][0]
+        evs = []
+        for j in range(2, n):
+            hj, vaj, vbj = pts[j]
+            _, pvaj, pvbj = pts[j - 1]
+            _, p2a, p2b = pts[j - 2]
+            ag = _ag(vaj, vbj, pvaj, pvbj)
+            ag2 = _ag(vaj, vbj, p2a, p2b)
+            eff = min(ag, 2.0 * ag - ag2)
+            if eff > a_lo:
+                u = min(vaj, vbj, pvaj, pvbj)
+                ev = (
+                    (u / k_units)
+                    * ((eff - a_lo) / (1.0 - a_lo))
+                    * (2.0 ** (-((h0 - hj) / 3600.0) / c_hl))
+                )
+                if ev > 0.0:
+                    evs.append((j, ev, vaj, vbj))
+        na_terms, nb_terms = [], []
+        for i in range(n):
+            hi, va_i, vb_i = pts[i]
+            hl = ((h0 - hi) / 3600.0) / half_life_h
+            for lim, ev, ra, rb in evs:
+                if i < lim:
+                    hl += ev * (1.0 - _ag(va_i, vb_i, ra, rb))
+            if hl < 1074.0:
+                w = 2.0 ** (-hl)
+                na_terms.append(w * va_i)
+                nb_terms.append(w * vb_i)
+        a, b = math.fsum(sorted(na_terms)), math.fsum(sorted(nb_terms))
         if b > 0:
             out[k] = a / b
     return out

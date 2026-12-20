@@ -4,7 +4,6 @@ freshness, trend and %-change over the app-wide window; plus the edge table / pa
 from __future__ import annotations
 
 import time
-from typing import cast
 
 from .. import (
     cache,
@@ -208,47 +207,7 @@ def _fold_series(series: list[dict], until: int | None = None) -> list[dict]:
 
     `/api/market/history` deliberately does NOT go through here — that page is the record of what
     executed, and folding it would erase the trades it exists to show."""
-    if not series or series[0].get("volume_a") is None:
-        return series  # a caller's own rate-only series: nothing to weight by, so as-is
-    # Each point is `_fold_rates` over the RATE_WINDOW_H before it — the same rows, the same
-    # weights the number gets at that hour — so the line's end IS the number. Rows older than
-    # the window leave the running sums at their decayed weight; decay alone never expires them,
-    # and a burst two days ago would otherwise bend today's end away from today's number.
-    window = digest.RATE_WINDOW_H * 3600
-    pts = [
-        p for p in series if p.get("volume_a") and p.get("volume_b")
-    ]  # `pair_history` never emits an empty side
-    out, na, nb, prev, start = [], 0.0, 0.0, None, 0
-    for _i, p in enumerate(pts):
-        if prev is not None:
-            decay = 2.0 ** (-((p["hour"] - prev) / 3600.0) / digest.RATE_HALF_LIFE_H)
-            na *= decay
-            nb *= decay
-        prev = p["hour"]
-        while pts[start]["hour"] < p["hour"] - window:  # expired: take it back out
-            q = pts[start]
-            w = 2.0 ** (-((p["hour"] - q["hour"]) / 3600.0) / digest.RATE_HALF_LIFE_H)
-            na -= w * q["volume_a"]
-            nb -= w * q["volume_b"]
-            start += 1
-        na += p["volume_a"]
-        nb += p["volume_b"]
-        if na > 0:
-            out.append({**p, "rate": nb / na})
-    if out and until is not None and until > out[-1]["hour"]:
-        # One more point at `until`: the same fold, decayed and expired forward to that hour.
-        decay = 2.0 ** (-((until - cast(int, prev)) / 3600.0) / digest.RATE_HALF_LIFE_H)
-        na *= decay
-        nb *= decay
-        while start < len(pts) and pts[start]["hour"] < until - window:
-            q = pts[start]
-            w = 2.0 ** (-((until - q["hour"]) / 3600.0) / digest.RATE_HALF_LIFE_H)
-            na -= w * q["volume_a"]
-            nb -= w * q["volume_b"]
-            start += 1
-        if start < len(pts) and na > 0:
-            out.append({"hour": until, "rate": nb / na, "volume_a": 0, "volume_b": 0})
-    return out
+    return digest.fold_series(series, until=until)
 
 
 # A point at the LEFT edge of the window needs the hours before it, or the start of a 24h line

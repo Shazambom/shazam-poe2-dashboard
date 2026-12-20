@@ -670,6 +670,72 @@ def _route_edge_overlay(
     return edge_map, blocked, range_24h
 
 
+# Minimum fraction of a multi-digest cycle's apparent profit that must survive when every digest
+# leg is evaluated on a synchronized clock (uniform 12h wall-clock or same latest closed hour).
+# Blocks cross-speed phantom loops created when a liquid hub reprices faster than a thin spoke.
+SYNC_MIN_SURVIVAL_FRAC = 0.25
+
+
+def _route_sync_maps(
+    s: dict,
+) -> tuple[dict[tuple[str, str], float], dict[tuple[str, str], tuple[int, float]]]:
+    """Read cached synchronized-clock rate maps from `digest.pair_activity`, failing open on young leagues."""
+    league = s.get("league") or ""
+    if not league:
+        return {}, {}
+    act = digest.pair_activity(league)
+    if act.get("league_hours", 0) < MIN_ACTIVITY_LEAGUE_HOURS:
+        return {}, {}
+    return act.get("sync_rate") or {}, act.get("latest_hour") or {}
+
+
+def _is_cross_speed_phantom(
+    cyc: list[Edge],
+    sync_rate: dict[tuple[str, str], float],
+    latest_hour: dict[tuple[str, str], tuple[int, float]],
+) -> bool:
+    """True when a profitable cycle with >= 2 digest legs loses almost all its gain once every
+    digest leg is priced on a synchronized clock (uniform 12h wall-clock or same closed hour)."""
+    if not sync_rate:
+        return False
+    digest_legs = [e for e in cyc if e.kind == "digest"]
+    if len(digest_legs) < 2:
+        return False
+    fast_prod = 1.0
+    sync_prod = 1.0
+    for e in cyc:
+        fast_prod *= e.rate
+        if e.kind == "digest":
+            sr = sync_rate.get((e.src, e.dst))
+            if sr is None:
+                return False
+            sync_prod *= sr
+        else:
+            sync_prod *= e.rate
+    if fast_prod <= 1.0 + 1e-6:
+        return False
+    confirmed_prod = sync_prod
+    # Also check same-hour synchronization when all digest legs traded in the exact same latest hour
+    # so genuinely fresh liquid arbitrage loops that just opened are never blocked.
+    if latest_hour:
+        hrs = {
+            latest_hour[(e.src, e.dst)][0]
+            for e in digest_legs
+            if (e.src, e.dst) in latest_hour
+        }
+        if len(hrs) == 1 and all((e.src, e.dst) in latest_hour for e in digest_legs):
+            same_h_prod = 1.0
+            for e in cyc:
+                same_h_prod *= (
+                    latest_hour[(e.src, e.dst)][1] if e.kind == "digest" else e.rate
+                )
+            if same_h_prod > confirmed_prod:
+                confirmed_prod = same_h_prod
+    return (confirmed_prod <= 1.0 + 1e-6) or (
+        (confirmed_prod - 1.0) < SYNC_MIN_SURVIVAL_FRAC * (fast_prod - 1.0)
+    )
+
+
 def _iter_candidates(
     g: Graph,
     s: dict,
@@ -696,11 +762,14 @@ def _iter_candidates(
     edge_map, blocked, _range_24h = (
         overlay if overlay is not None else _route_edge_overlay(g, s)
     )
+    sync_rate, latest_hour = _route_sync_maps(s)
 
     def size(raw_cyc: list[Edge]) -> dict | None:
         cyc = (
             [edge_map.get((e.src, e.dst), e) for e in raw_cyc] if edge_map else raw_cyc
         )
+        if _is_cross_speed_phantom(cyc, sync_rate, latest_hour):
+            return None
         start = cyc[0].src
         held = capital.get(start, 0.0)
         budget = (

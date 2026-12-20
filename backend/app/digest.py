@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from string import Template
+from typing import TypeGuard
 
 import httpx
 from starlette.concurrency import run_in_threadpool
@@ -345,19 +347,129 @@ def latest_rates(league: str, max_age_hours: int = 6) -> dict[tuple[str, str], d
 # A quiet market trades once or twice a day, so in 13% of market-hours the window above holds
 # exactly ONE traded hour — and 87% of those move 1-2 units, where a single misclick becomes the
 # price for hours. `traded_bounds` cannot catch it: one hour means lo == hi, which reads as a
-# perfectly steady market. Pricing from a longer window instead, each hour weighted by what it
-# traded and halved every RATE_HALF_LIFE_H, cut rates that miss the next day's executed average by
-# 2x from 5.2% of active market-hours to 3.8%, and by 5x from 0.7% to 0.3% (197,398 market-hours
-# of the owner's DB, 2026-09-20). A busy market does not move: its own recent hours already carry
-# nearly all the weight, which is what makes one rule safe for every market.
+# perfectly steady market. Pricing from a 48h window weighted by volume and halved every
+# RATE_HALF_LIFE_H keeps thin markets anchored against misclicks.
 #
-# The result is a weighted MEDIANT of hours the market really traded at, so it can never fall
-# outside them — we cannot print a price nobody paid. `tests/test_window_rates.py` holds that, and
-# the exactness of the summation, over every market in the production DB.
+# Pure wall-clock decay alone, however, leaves a steady liquid market's newest closed hour with
+# only ~6% of the 48h weight, causing ~20-38% lag when a liquid item reprices (e.g. Aldur's Legacy
+# on 2026-12-19: 66.68d closed hour shown as 47.78d). To track genuine liquid shifts without
+# eroding steady-market depth or chasing single-hour bursts/oscillations:
+#   - Every hour still keeps its 12h wall-clock baseline (steady markets never self-retire).
+#   - When consecutive hours agree smoothly without oscillating (`eff_ag > RATE_CONFIRM_MIN_AGREE`),
+#     their paired scarcer-side volume `min(va, vb, pva, pvb)` confirms a real price level and
+#     retires older hours ONLY to the extent those older hours disagree with the confirmed price
+#     (`1 - agree(old, confirmed)`), with that retirement power itself decaying over
+#     `RATE_CONFIRM_DECAY_H` so a brief pump fades if the market goes quiet and drifts back.
+#
+# Because every weight is strictly positive and symmetric in `(vol_a, vol_b)`, the result remains a
+# weighted MEDIANT of hours the market really traded at (never outside `[min, max]`, reciprocal to
+# machine precision, and exact on steady or single-hour markets). `tests/test_window_rates.py` and
+# `tests/test_pricing_fuzz.py` hold these invariants across synthetic, adversarial, and real DBs.
 RATE_HALF_LIFE_H = 12.0
 RATE_WINDOW_H = 48  # 4 half-lives; older hours are worth under 6% of the newest
+RATE_CONFIRM_UNITS = (
+    6.0  # paired scarcer-side units scaling confirmed regime retirement
+)
+RATE_CONFIRM_MIN_AGREE = (
+    0.67  # > 1/1.5: blocks 1.5x+ bid-ask bounces & single-hour spikes
+)
+RATE_CONFIRM_DECAY_H = (
+    4.0  # half-life of retirement power (prevents permanent burned-bridge lock)
+)
+_DECAY_CUTOFF_HL = 1074.0  # exact IEEE-754 float64 underflow cutoff for 2**(-hl)
+_REBASE_SPAN_S = (
+    200 * 3600
+)  # rebase incremental scale every ~200h (2**50 << float64 max)
 
 _rate_cache: dict[tuple[str, int], tuple[float, object, dict]] = {}
+
+
+def _pos_finite(x: object) -> TypeGuard[int | float]:
+    return (
+        isinstance(x, (int, float))
+        and not isinstance(x, bool)
+        and math.isfinite(x)
+        and x > 0.0
+    )
+
+
+def _rate_agree(va: float, vb: float, pva: float, pvb: float) -> float:
+    """Overflow/underflow-safe symmetric ratio agreement `min(r1/r2, r2/r1)` in [0, 1]."""
+    m1 = va if va > vb else vb
+    m2 = pva if pva > pvb else pvb
+    x = (va / m1) * (pvb / m2)
+    y = (pva / m2) * (vb / m1)
+    hi = x if x > y else y
+    if hi <= 0.0:
+        return 0.0
+    lo = y if x > y else x
+    return lo / hi
+
+
+def _confirm_step(
+    va: float, vb: float, pva: float, pvb: float, p2a: float, p2b: float
+) -> tuple[float, float]:
+    """Continuous, symmetric, non-oscillating confirmation strength for `(j-2, j-1, j)`.
+
+    Returns `(raw_ev, ag)`. A bounce back toward `j-2` (`ag2 > ag`) smoothly reduces effective
+    agreement via `2*ag - ag2`, suppressing alternating bid-ask sawtooths with zero boolean cliffs.
+    """
+    ag = _rate_agree(va, vb, pva, pvb)
+    if ag <= RATE_CONFIRM_MIN_AGREE:
+        return 0.0, ag
+    ag2 = _rate_agree(va, vb, p2a, p2b)
+    eff_ag = ag if ag >= ag2 else (2.0 * ag - ag2)
+    if eff_ag <= RATE_CONFIRM_MIN_AGREE:
+        return 0.0, ag
+    u = va if va < vb else vb
+    if pva < u:
+        u = pva
+    if pvb < u:
+        u = pvb
+    ev = (u / RATE_CONFIRM_UNITS) * (
+        (eff_ag - RATE_CONFIRM_MIN_AGREE) / (1.0 - RATE_CONFIRM_MIN_AGREE)
+    )
+    return ev, ag
+
+
+def _fold_window(pts: list[tuple[int, float, float]]) -> tuple[float, float]:
+    """Fold ascending `(hour, vol_a, vol_b)` points inside one window into `(na, nb)`.
+
+    Normalized to `h0 = pts[-1][0]` so stale windows never underflow, and strictly symmetric
+    in `(vol_a, vol_b)` so orientation swaps remain reciprocal to floating-point precision.
+    """
+    n = len(pts)
+    if n == 0:
+        return 0.0, 0.0
+    if n == 1:
+        return pts[0][1], pts[0][2]
+    h0 = pts[-1][0]
+    inv_hl = 1.0 / (RATE_HALF_LIFE_H * 3600.0)
+    inv_chl = 1.0 / (RATE_CONFIRM_DECAY_H * 3600.0)
+
+    active: list[tuple[int, float, float, float]] = []
+    for j in range(2, n):
+        hj, vaj, vbj = pts[j]
+        _, pvaj, pvbj = pts[j - 1]
+        _, p2a, p2b = pts[j - 2]
+        raw_ev, _ = _confirm_step(vaj, vbj, pvaj, pvbj, p2a, p2b)
+        if raw_ev > 0.0:
+            ev = raw_ev * (2.0 ** (-(h0 - hj) * inv_chl))
+            if ev > 0.0:
+                active.append((j, ev, vaj, vbj))
+
+    na = nb = 0.0
+    for i in range(n):
+        hi, va_i, vb_i = pts[i]
+        hl = (h0 - hi) * inv_hl
+        for lim, ev, ra, rb in active:
+            if i < lim:
+                hl += ev * (1.0 - _rate_agree(va_i, vb_i, ra, rb))
+        if hl < _DECAY_CUTOFF_HL:
+            w = 2.0 ** (-hl)
+            na += w * va_i
+            nb += w * vb_i
+    return na, nb
 
 
 def window_rates(
@@ -387,20 +499,210 @@ def _window_rates(league: str, hours: int) -> dict[tuple[str, str], float]:
 
 
 def _fold_rates(rows, now: int) -> dict[tuple[str, str], float]:
-    """Fold traded hours into one `cur_a` per `cur_b` per market. Pure over the rows, so a test
-    can push the whole production DB through it and check the answer against exact summation."""
-    acc: dict[tuple[str, str], list[float]] = {}
+    """Fold traded hours into one `cur_a` per `cur_b` per market. Pure over the rows, so tests
+    can push the whole production DB through it and check exact invariants."""
+    by_mkt: dict[tuple[str, str], dict[int, list[float]]] = {}
     for r in rows:
         va, vb = r["vol_a"], r["vol_b"]
-        if not va or not vb:  # a side with no volume has no rate to contribute
+        if not (_pos_finite(va) and _pos_finite(vb)):
             continue
-        w = 2.0 ** (-((now - r["hour"]) / 3600.0) / RATE_HALF_LIFE_H)
-        e = acc.get((r["cur_a"], r["cur_b"]))
+        k = (r["cur_a"], r["cur_b"])
+        h = r["hour"]
+        m = by_mkt.get(k)
+        if m is None:
+            m = by_mkt[k] = {}
+        e = m.get(h)
         if e is None:
-            e = acc[(r["cur_a"], r["cur_b"])] = [0.0, 0.0]
-        e[0] += w * va
-        e[1] += w * vb
-    return {k: a / b for k, (a, b) in acc.items() if b > 0}
+            m[h] = [float(va), float(vb)]
+        else:
+            e[0] += float(va)
+            e[1] += float(vb)
+    out: dict[tuple[str, str], float] = {}
+    for k, m in by_mkt.items():
+        pts = [(h, v[0], v[1]) for h, v in sorted(m.items())]
+        na, nb = _fold_window(pts)
+        if na > 0.0 and nb > 0.0:
+            out[k] = na / nb
+    return out
+
+
+def _coalesce_series(
+    series: list[dict],
+) -> tuple[list[int], list[float], list[float], list[dict]]:
+    """Filter valid positive-volume rows, coalesce duplicate hours, and sort ascending."""
+    by_h: dict[int, list] = {}
+    is_sorted = True
+    prev_h: int | None = None
+    for p in series:
+        va, vb = p.get("volume_a"), p.get("volume_b")
+        if not (_pos_finite(va) and _pos_finite(vb)):
+            continue
+        h = p["hour"]
+        if prev_h is not None and h <= prev_h:
+            is_sorted = False
+        prev_h = h
+        e = by_h.get(h)
+        if e is None:
+            by_h[h] = [float(va), float(vb), p]
+        else:
+            e[0] += float(va)
+            e[1] += float(vb)
+            e[2] = p
+    items = list(by_h.items()) if is_sorted else sorted(by_h.items())
+    return (
+        [h for h, _ in items],
+        [v[0] for _, v in items],
+        [v[1] for _, v in items],
+        [v[2] for _, v in items],
+    )
+
+
+def _eval_window_mediant(
+    hs: list[int],
+    vol_a: list[float],
+    vol_b: list[float],
+    strict_pen: list[float],
+    adj_pen: list[float],
+    start: int,
+    end: int,
+    hk: int,
+    inv_hl: float,
+    inv_scale: float,
+) -> float | None:
+    """Evaluate weighted mediant `nb / na` across `[start, end]` normalized to `hk`."""
+    if start == end:
+        return vol_b[start] / vol_a[start]
+    na = nb = 0.0
+    for i in range(start, end + 1):
+        pen = strict_pen[i] + (adj_pen[i] if i > start else 0.0)
+        hl = (hk - hs[i]) * inv_hl + pen * inv_scale
+        if hl < _DECAY_CUTOFF_HL:
+            w = 2.0 ** (-hl)
+            na += w * vol_a[i]
+            nb += w * vol_b[i]
+    return (nb / na) if na > 0.0 else None
+
+
+def _apply_step_penalty(
+    vol_a: list[float],
+    vol_b: list[float],
+    strict_pen: list[float],
+    adj_pen: list[float],
+    start: int,
+    k: int,
+    scale: float,
+) -> bool:
+    """Apply confirmed regime-mismatch penalties from step `k` onto older points in `[start, k)`."""
+    va_k, vb_k = vol_a[k], vol_b[k]
+    raw_ev, ag = _confirm_step(
+        va_k, vb_k, vol_a[k - 1], vol_b[k - 1], vol_a[k - 2], vol_b[k - 2]
+    )
+    if raw_ev <= 0.0:
+        return False
+    scaled_ev = raw_ev * scale
+    applied = False
+    if ag < 1.0:
+        adj_pen[k - 1] = scaled_ev * (1.0 - ag)
+        applied = True
+    for i in range(start, k - 1):
+        d = 1.0 - _rate_agree(vol_a[i], vol_b[i], va_k, vb_k)
+        if d > 0.0:
+            strict_pen[i] += scaled_ev * d
+            applied = True
+    return applied
+
+
+def fold_series(series: list[dict], until: int | None = None) -> list[dict]:
+    """Fold an hourly `pair_history` series with the exact same rule as `_fold_rates`, evaluated
+    at every traded hour and optionally carried forward to `until`.
+
+    Uses a non-negative incremental penalty accumulator `(strict_pen, adj_pen)` factored by
+    `2**(h / RATE_CONFIRM_DECAY_H)`, giving O(N * W) time (W <= 48), zero subtraction/cancellation
+    drift on extreme burst expiries, and exact agreement with `_fold_rates` at every interior
+    hour and at `until`.
+    """
+    if not series or all(p.get("volume_a") is None for p in series):
+        return series
+    hs, vol_a, vol_b, orig = _coalesce_series(series)
+    n = len(hs)
+    if not n:
+        return []
+
+    window_s = RATE_WINDOW_H * 3600
+    inv_hl = 1.0 / (RATE_HALF_LIFE_H * 3600.0)
+    inv_chl = 1.0 / (RATE_CONFIRM_DECAY_H * 3600.0)
+
+    # `strict_pen[i]` accumulates penalties from steps `j >= i + 2` (always inside `[start, k]`
+    # whenever `i >= start`). `adj_pen[i]` holds the optional penalty from `j = i + 1` which
+    # uses `i - 1`, so it applies iff `i > start`. Together they match `_fold_window` bit-for-bit.
+    strict_pen = [0.0] * n
+    adj_pen = [0.0] * n
+    h_base = hs[0]
+    start = 0
+    out: list[dict] = []
+    any_pen = False
+
+    for k in range(n):
+        hk = hs[k]
+        if hk - h_base > _REBASE_SPAN_S:
+            rebase = 2.0 ** (-(hk - h_base) * inv_chl)
+            for i in range(start, k):
+                strict_pen[i] *= rebase
+                adj_pen[i] *= rebase
+            h_base = hk
+
+        cut = hk - window_s
+        while hs[start] < cut:
+            start += 1
+
+        if k - 2 >= start and _apply_step_penalty(
+            vol_a,
+            vol_b,
+            strict_pen,
+            adj_pen,
+            start,
+            k,
+            2.0 ** ((hk - h_base) * inv_chl),
+        ):
+            any_pen = True
+
+        inv_scale = (2.0 ** (-(hk - h_base) * inv_chl)) if any_pen else 0.0
+        rate = _eval_window_mediant(
+            hs, vol_a, vol_b, strict_pen, adj_pen, start, k, hk, inv_hl, inv_scale
+        )
+        if rate is not None:
+            out.append(
+                {
+                    **orig[k],
+                    "hour": hk,
+                    "rate": rate,
+                    "volume_a": vol_a[k],
+                    "volume_b": vol_b[k],
+                }
+            )
+
+    if out and until is not None and until > hs[-1]:
+        cut = until - window_s
+        while start < n and hs[start] < cut:
+            start += 1
+        if start < n:
+            hk = hs[-1]
+            inv_scale = (2.0 ** (-(hk - h_base) * inv_chl)) if any_pen else 0.0
+            rate = _eval_window_mediant(
+                hs,
+                vol_a,
+                vol_b,
+                strict_pen,
+                adj_pen,
+                start,
+                n - 1,
+                hk,
+                inv_hl,
+                inv_scale,
+            )
+            if rate is not None:
+                out.append({"hour": until, "rate": rate, "volume_a": 0, "volume_b": 0})
+    return out
 
 
 # An hour with no volume on a side has no rate, so the history readers below pass over it. Asking
@@ -555,6 +857,9 @@ def _pair_activity(league: str, recent_hours: int, stab_hours: int) -> dict:
     vol_recent: dict[tuple[str, str], float] = {}
     hrs_active: dict[tuple[str, str], set[int]] = {}
     px_by_pair: dict[tuple[str, str], list[tuple[int, float]]] = {}
+    sync_acc: dict[tuple[str, str], list[float]] = {}
+    latest_by_canon: dict[tuple[str, str], tuple[int, float, float]] = {}
+    inv_hl = 1.0 / (RATE_HALF_LIFE_H * 3600.0)
     for r in rows:
         h = r["hour"]
         if h >= stab_since:
@@ -569,10 +874,36 @@ def _pair_activity(league: str, recent_hours: int, stab_hours: int) -> dict:
             vol_recent[(a, b)] = vol_recent.get((a, b), 0.0) + va / recent_hours
             vol_recent[(b, a)] = vol_recent.get((b, a), 0.0) + vb / recent_hours
         if h >= stab_since and va > 0 and vb > 0:
-            canon = (a, b) if a < b else (b, a)
-            px = (va / vb) if a < b else (vb / va)
+            if a < b:
+                canon, vlo, vhi = (a, b), va, vb
+            else:
+                canon, vlo, vhi = (b, a), vb, va
             hrs_active.setdefault(canon, set()).add(h)
-            px_by_pair.setdefault(canon, []).append((h, px))
+            px_by_pair.setdefault(canon, []).append((h, vlo / vhi))
+            w = 2.0 ** (-(now - h) * inv_hl)
+            se = sync_acc.get(canon)
+            if se is None:
+                sync_acc[canon] = [w * vlo, w * vhi]
+            else:
+                se[0] += w * vlo
+                se[1] += w * vhi
+            prev_lat = latest_by_canon.get(canon)
+            if prev_lat is None or h > prev_lat[0]:
+                latest_by_canon[canon] = (h, vlo, vhi)
+            elif h == prev_lat[0]:
+                latest_by_canon[canon] = (h, prev_lat[1] + vlo, prev_lat[2] + vhi)
+    sync_rate: dict[tuple[str, str], float] = {}
+    for (lo, hi), (s_lo, s_hi) in sync_acc.items():
+        if s_lo > 0.0 and s_hi > 0.0:
+            r_lo_to_hi = s_hi / s_lo
+            sync_rate[(lo, hi)] = r_lo_to_hi
+            sync_rate[(hi, lo)] = 1.0 / r_lo_to_hi
+    latest_hour: dict[tuple[str, str], tuple[int, float]] = {}
+    for (lo, hi), (lh, l_lo, l_hi) in latest_by_canon.items():
+        if l_lo > 0.0 and l_hi > 0.0:
+            r_lo_to_hi = l_hi / l_lo
+            latest_hour[(lo, hi)] = (lh, r_lo_to_hi)
+            latest_hour[(hi, lo)] = (lh, 1.0 / r_lo_to_hi)
     return {
         "league_hours": len(league_hrs),
         "vol_recent": vol_recent,
@@ -581,6 +912,8 @@ def _pair_activity(league: str, recent_hours: int, stab_hours: int) -> dict:
             k: _trimmed_range([px for _, px in sorted(pts)])
             for k, pts in px_by_pair.items()
         },
+        "sync_rate": sync_rate,
+        "latest_hour": latest_hour,
     }
 
 

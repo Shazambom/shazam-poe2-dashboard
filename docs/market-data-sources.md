@@ -68,19 +68,24 @@ Per GGG's [developer docs](https://www.pathofexile.com/developer/docs/reference)
 
 Thin markets are noisy: one fat-finger trade used to be "the rate" for up to `digest_max_age_h`.
 
-**The rate itself is now the window, not the newest hour** (`digest.window_rates`, 2026-09-20). Each
-market's hours over the last 48 are weighted by what they traded and halved every 12 hours. A quiet
-market gets 13% of its hours with a single trade behind them, and `traded_bounds` is blind there —
-one hour means `lo == hi`, which reads as a perfectly steady market. Measured against what each
-market actually traded over the following 24 hours, this cut rates that miss by 2x from 5.2% of
-active market-hours to 3.8%, and by 5x from 0.7% to 0.3%. A busy market is unmoved: its own recent
-hours already carry nearly all the weight. Because the result is a weighted mediant of hours the
-market really traded at, it can never leave the range they span — `tests/test_window_rates.py` holds
-that over every market in the owner's DB.
+**The rate itself is now the window, not the newest hour** (`digest.window_rates`, 2026-09-20;
+updated 2026-12-19 with confirmed regime-mismatch retirement). Each market's hours over the last 48
+keep a 12-hour wall-clock half-life baseline, so steady markets retain multi-hour depth and thin
+markets stay anchored against 1–2 unit misclicks. When consecutive liquid hours agree without
+oscillating (`eff_ag > 0.67`), their paired scarcer-side volume retires older hours that traded at
+a different price (with retirement power decaying on a 4-hour half-life so a brief spike does not
+permanently bury older history). This eliminates the ~20–38% liquid repricing lag of pure wall-clock
+decay (e.g., Aldur's Legacy moving from 48d to 67–70d) while keeping single-hour bursts and bulk
+bid-ask bounces damped. Because every weight is strictly positive and symmetric in `(vol_a, vol_b)`,
+the result stays a weighted mediant inside the market's traded range — `tests/test_window_rates.py`
+and `tests/test_pricing_fuzz.py` hold those invariants across synthetic, adversarial, and real DBs.
 
 The remaining guards, all in the route search:
 
 - **Sellers must exist** (`digest.directed_rates`) — no standing stock on the receiving side, no edge.
+- **Synchronized-clock phantom guard** (`routes._is_cross_speed_phantom`) — rejects multi-digest
+  cycles whose apparent profit vanishes when all digest legs are evaluated on a synchronized clock
+  (blocking cross-speed mirages during hub repricings while keeping cards fast).
 - **Turnover relative to the trade** (`max_step_minutes`, default 45) — no step may need more than
   45 minutes of its own market's turnover.
 - **Liquidity floor** (`min_liquidity_ref`, default 200 ex) and **value floor** (`min_volume_ref_per_h`).

@@ -1,7 +1,7 @@
 [
  {
   "age_s": 0.0,
-  "capacity_in": 511.65936185433594,
+  "capacity_in": 501.465074434078,
   "capacity_ref": 5000.0,
   "depth": 1,
   "from": "chaos",
@@ -10,16 +10,16 @@
   "meta": {
    "hour": 1799996400,
    "inactive": false,
-   "quoted_rate": 9.772126482508195,
+   "quoted_rate": 9.970784118201424,
    "volume": 10000
   },
-  "rate": 9.772126482508195,
+  "rate": 9.970784118201424,
   "to": "exalted",
   "to_name": "Exalted Orb"
  },
  {
   "age_s": 0.0,
-  "capacity_in": 390.8850593003277,
+  "capacity_in": 398.8288524145774,
   "capacity_ref": 20000.0,
   "depth": 1,
   "from": "divine",
@@ -28,17 +28,17 @@
   "meta": {
    "hour": 1799996400,
    "inactive": false,
-   "quoted_rate": 51.16593618543361,
+   "quoted_rate": 50.146823327641954,
    "volume": 50000
   },
-  "rate": 51.16593618543361,
+  "rate": 50.146823327641954,
   "to": "exalted",
   "to_name": "Exalted Orb"
  },
  {
   "age_s": 0.0,
-  "capacity_in": 4886.063241254098,
-  "capacity_ref": 4886.063241254098,
+  "capacity_in": 4985.392059100712,
+  "capacity_ref": 4985.392059100712,
   "depth": 1,
   "from": "exalted",
   "from_name": "Exalted Orb",
@@ -46,17 +46,17 @@
   "meta": {
    "hour": 1799996400,
    "inactive": false,
-   "quoted_rate": 0.10233187237086719,
+   "quoted_rate": 0.1002930148868156,
    "volume": 1000
   },
-  "rate": 0.10233187237086719,
+  "rate": 0.1002930148868156,
   "to": "chaos",
   "to_name": "Chaos Orb"
  },
  {
   "age_s": 0.0,
-  "capacity_in": 20466.37447417344,
-  "capacity_ref": 20466.37447417344,
+  "capacity_in": 20058.72933105678,
+  "capacity_ref": 20058.72933105678,
   "depth": 1,
   "from": "exalted",
   "from_name": "Exalted Orb",
@@ -64,10 +64,10 @@
   "meta": {
    "hour": 1799996400,
    "inactive": false,
-   "quoted_rate": 0.019544252965016388,
+   "quoted_rate": 0.01994144262072887,
    "volume": 1000
   },
-  "rate": 0.019544252965016388,
+  "rate": 0.01994144262072887,
   "to": "divine",
   "to_name": "Divine Orb"
  }
