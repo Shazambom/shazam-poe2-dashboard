@@ -1002,7 +1002,6 @@ var ItemCategory = /* @__PURE__ */ ((ItemCategory3) => {
   ItemCategory3["BodyArmour"] = "Body Armour";
   ItemCategory3["Gloves"] = "Gloves";
   ItemCategory3["Boots"] = "Boots";
-  ItemCategory3["Shield"] = "Shield";
   ItemCategory3["Amulet"] = "Amulet";
   ItemCategory3["Belt"] = "Belt";
   ItemCategory3["Ring"] = "Ring";
@@ -1060,9 +1059,9 @@ var ItemCategory = /* @__PURE__ */ ((ItemCategory3) => {
   ItemCategory3["Augment"] = "Augment";
   ItemCategory3["Wombgift"] = "BrequelFruit";
   ItemCategory3["Trap"] = "TrapTool";
-  ItemCategory3["TowerShield"] = "Tower Shield";
+  ItemCategory3["TowerShield"] = "Shield";
   ItemCategory3["Targe"] = "Targe";
-  ItemCategory3["CrestShield"] = "Crest Shield";
+  ItemCategory3["CrestShield"] = "CrestShield";
   ItemCategory3["AssassinCoin"] = "AssassinCoin";
   return ItemCategory3;
 })(ItemCategory || {});
@@ -1106,12 +1105,11 @@ var ARMOUR = /* @__PURE__ */ new Set([
   "Boots" /* Boots */,
   "Gloves" /* Gloves */,
   "Helmet" /* Helmet */,
-  "Shield" /* Shield */,
   "Focus" /* Focus */,
   "Buckler" /* Buckler */,
-  "Tower Shield" /* TowerShield */,
+  "Shield" /* TowerShield */,
   "Targe" /* Targe */,
-  "Crest Shield" /* CrestShield */
+  "CrestShield" /* CrestShield */
 ]);
 var GRANTS_REAL_SKILL = /* @__PURE__ */ new Set([
   "Staff" /* Staff */,
@@ -1121,9 +1119,11 @@ var GRANTS_REAL_SKILL = /* @__PURE__ */ new Set([
 var GRANTS_SKILL = /* @__PURE__ */ new Set([
   ...GRANTS_REAL_SKILL,
   "Spear" /* Spear */,
-  "Shield" /* Shield */,
   "Buckler" /* Buckler */,
-  "TrapTool" /* Trap */
+  "TrapTool" /* Trap */,
+  "Targe" /* Targe */,
+  "Shield" /* TowerShield */,
+  "CrestShield" /* CrestShield */
 ]);
 var GEM = /* @__PURE__ */ new Set([
   "Gem" /* Gem */,
@@ -3082,7 +3082,7 @@ function parseMap(section, item) {
 }
 function parseWaystone(section, item) {
   performance.mark("parseWaystone");
-  if (section[0].startsWith(CLIENT_STRINGS.WAYSTONE_REVIVES) && item.info.map?.tier) {
+  if (section[0].startsWith(CLIENT_STRINGS.WAYSTONE_MONSTER_LEVEL) && item.info.map?.tier) {
     item.mapTier = item.info.map.tier;
     for (const line of section) {
       if (line.startsWith(CLIENT_STRINGS.WAYSTONE_REVIVES)) {
@@ -4246,7 +4246,6 @@ function getMaxSockets(item) {
     case "TrapTool" /* Trap */:
       return 2;
     case "Helmet" /* Helmet */:
-    case "Shield" /* Shield */:
     case "Gloves" /* Gloves */:
     case "Boots" /* Boots */:
     case "One Hand Axe" /* OneHandedAxe */:
@@ -4260,9 +4259,9 @@ function getMaxSockets(item) {
     case "Wand" /* Wand */:
     case "Buckler" /* Buckler */:
     case "Sceptre" /* Sceptre */:
-    case "Tower Shield" /* TowerShield */:
+    case "Shield" /* TowerShield */:
     case "Targe" /* Targe */:
-    case "Crest Shield" /* CrestShield */:
+    case "CrestShield" /* CrestShield */:
       return 1;
     default:
       return 0;
@@ -4765,10 +4764,9 @@ var CATEGORY_TO_TRADE_ID = /* @__PURE__ */ new Map([
   ["Ring" /* Ring */, "accessory.ring"],
   ["Rune Dagger" /* RuneDagger */, "weapon.runedagger"],
   ["Sceptre" /* Sceptre */, "weapon.sceptre"],
-  ["Shield" /* Shield */, "armour.shield"],
-  ["Tower Shield" /* TowerShield */, "armour.shield"],
-  ["Targe" /* Targe */, "armour.shield"],
-  ["Crest Shield" /* CrestShield */, "armour.shield"],
+  ["Shield" /* TowerShield */, "armour.towershield"],
+  ["Targe" /* Targe */, "armour.targe"],
+  ["CrestShield" /* CrestShield */, "armour.crestshield"],
   ["Staff" /* Staff */, "weapon.staff"],
   ["TrapTool" /* Trap */, "weapon.trap"],
   ["Two Hand Axe" /* TwoHandedAxe */, "weapon.twoaxe"],
@@ -5345,7 +5343,20 @@ function createTradeRequest(filters, stats, item) {
   }
   stats = stats.filter((stat2) => !INTERNAL_TRADE_IDS.includes(stat2.tradeId[0]));
   const qAnd = query.stats[0];
+  let qNot = null;
   for (const stat2 of stats) {
+    if (stat2.not) {
+      if (!qNot) {
+        qNot = {
+          type: "not",
+          disabled: false,
+          filters: []
+        };
+        query.stats.push(qNot);
+      }
+      qNot.filters.push(tradeIdToQuery(stat2.tradeId[0], stat2));
+      continue;
+    }
     if (stat2.statRef === "Only affects Passives in # Ring") {
       const metaSource = stat2.roll;
       const metamorphosisCount = metaSource.bounds.max;
@@ -5378,25 +5389,27 @@ function createTradeRequest(filters, stats, item) {
   }
   if (filters.veiled && !filters.veiled.disabled) {
     setProperty(query.filters, "misc_filters.filters.veiled.option", String(true));
-    const veiledCount = filters.veiled.veiledCount;
-    qAnd.filters.push(
-      tradeIdToQuery("pseudo.pseudo_number_of_unrevealed_mods", {
-        tradeId: ["pseudo.pseudo_number_of_unrevealed_mods"],
-        statRef: "# Unrevealed Modifiers",
-        text: "Unrevealed Modifiers",
-        tag: "pseudo" /* Pseudo */,
-        sources: [],
-        roll: {
-          value: veiledCount,
-          min: veiledCount,
-          max: void 0,
-          default: { min: veiledCount, max: veiledCount },
-          dp: false,
-          isNegated: false
-        },
-        disabled: false
-      })
-    );
+    const veiledCount = filters.veiled.value;
+    if (veiledCount > 0) {
+      qAnd.filters.push(
+        tradeIdToQuery("pseudo.pseudo_number_of_unrevealed_mods", {
+          tradeId: ["pseudo.pseudo_number_of_unrevealed_mods"],
+          statRef: "# Unrevealed Modifiers",
+          text: "Unrevealed Modifiers",
+          tag: "pseudo" /* Pseudo */,
+          sources: [],
+          roll: {
+            value: veiledCount,
+            min: veiledCount,
+            max: void 0,
+            default: { min: veiledCount, max: veiledCount },
+            dp: false,
+            isNegated: false
+          },
+          disabled: false
+        })
+      );
+    }
   }
   return body;
 }
@@ -5561,7 +5574,7 @@ function maxUsefulItemLevel(category) {
   return maxUsefulItemLevel2;
 }
 function likelyFinishedItem(item) {
-  return item.rarity === "Unique" /* Unique */ || item.statsByType.some((calc) => calc.type === "crafted" /* Crafted */) || item.quality === 20 && !item.qualityType || // quality > 20 can be used for selling bases, quality < 20 drops sometimes
+  return item.rarity === "Unique" /* Unique */ || item.quality === 20 && !item.qualityType || // quality > 20 can be used for selling bases, quality < 20 drops sometimes
   !itemIsModifiable(item);
 }
 function hasCraftingValue(item) {
@@ -5751,8 +5764,14 @@ function createFilters(item, opts) {
       baseType: item.info.name,
       baseTypeTrade: t(opts, item.info)
     };
-    if (item.category && CATEGORY_TO_TRADE_ID.has(item.category)) {
-      let disabled = opts.exact;
+    let disabled = opts.exact;
+    if (item.info.refName === "Trarthan Cannon") {
+      filters.searchRelaxed = {
+        baseType: item.info.name,
+        baseTypeTrade: t(opts, item.info),
+        disabled
+      };
+    } else if (item.category && CATEGORY_TO_TRADE_ID.has(item.category)) {
       if (item.category === "Cluster Jewel" /* ClusterJewel */ || item.category === "Charm" /* Charm */ || item.category === "Sanctum Relic" /* SanctumRelic */) {
         disabled = true;
       }
@@ -5845,7 +5864,7 @@ function createFilters(item, opts) {
   } else if (opts.exact && item.rarity === "Magic" /* Magic */ && !CONSUMABLE_CRAFTABLE_ITEM.has(item.category) && !MAGIC_ONLY_OR_UNIQUE_ITEM.has(item.category)) {
     filters.rarity = {
       value: "magic",
-      disabled: true
+      disabled: false
     };
   } else if (item.rarity === "Normal" /* Normal */ && item.info.refName !== "Idol of Estazunti" && opts.exact) {
     filters.rarity = {
@@ -5929,9 +5948,7 @@ function createFilters(item, opts) {
   if (item.isVeiled) {
     filters.veiled = {
       statRefs: item.statsByType.filter((calc) => calc.type === "veiled" /* Veiled */).map((calc) => calc.stat.ref),
-      veiledCount: item.newMods.filter(
-        (m) => m.info.type === "veiled" /* Veiled */
-      ).length,
+      value: item.newMods.filter((m) => m.info.type === "veiled" /* Veiled */).length,
       disabled: item.rarity !== "Unique" /* Unique */
     };
     if (item.rarity !== "Unique" /* Unique */) {
@@ -6149,9 +6166,6 @@ function filterItemProp(ctx) {
   }
   if (WEAPON.has(ctx.item.category)) {
     weaponProps(ctx);
-  }
-  if (ctx.item.category === "Map" /* Map */) {
-    mapProps(ctx);
   }
 }
 function filterBasePercentile(ctx) {
@@ -6518,179 +6532,6 @@ function weaponProps(ctx) {
     removeUsedStats(ctx, WEAPON_STATS);
   }
 }
-function mapProps(ctx) {
-  const { item } = ctx;
-  if (item.mapRevives) {
-    const revives = calcPropBounds(
-      item.mapRevives,
-      { flat: [], incr: [] },
-      item
-    );
-    ctx.filters.push(
-      propToFilter(
-        {
-          ref: "Revives Available: #",
-          tradeId: "item.map_revives",
-          roll: revives.roll,
-          sources: revives.sources,
-          disabled: true,
-          hidden: "filters.hide_revives"
-        },
-        ctx
-      )
-    );
-  }
-  if (item.mapPackSize) {
-    const packSize = calcPropBounds(
-      item.mapPackSize,
-      { flat: [], incr: [] },
-      item
-    );
-    ctx.filters.push(
-      propToFilter(
-        {
-          ref: "Monster Pack Size: #",
-          tradeId: "item.map_pack_size",
-          roll: packSize.roll,
-          sources: packSize.sources,
-          disabled: true
-        },
-        ctx
-      )
-    );
-  }
-  if (item.mapMagicMonsters) {
-    const magicMonsters = calcPropBounds(
-      item.mapMagicMonsters,
-      { flat: [], incr: [] },
-      item
-    );
-    ctx.filters.push(
-      propToFilter(
-        {
-          ref: "Magic Monsters: #",
-          tradeId: "item.map_magic_monsters",
-          roll: magicMonsters.roll,
-          sources: magicMonsters.sources,
-          disabled: true
-        },
-        ctx
-      )
-    );
-  }
-  if (item.mapRareMonsters) {
-    const rareMonsters = calcPropBounds(
-      item.mapRareMonsters,
-      { flat: [], incr: [] },
-      item
-    );
-    ctx.filters.push(
-      propToFilter(
-        {
-          ref: "Rare Monsters: #",
-          tradeId: "item.map_rare_monsters",
-          roll: rareMonsters.roll,
-          sources: rareMonsters.sources,
-          disabled: true
-        },
-        ctx
-      )
-    );
-  }
-  if (item.mapDropChance) {
-    const dropChance = calcPropBounds(
-      item.mapDropChance,
-      { flat: [], incr: [] },
-      item
-    );
-    ctx.filters.push(
-      propToFilter(
-        {
-          ref: "Waystone Drop Chance: #%",
-          tradeId: "item.map_drop_chance",
-          roll: dropChance.roll,
-          sources: dropChance.sources,
-          disabled: true
-        },
-        ctx
-      )
-    );
-  }
-  if (item.mapItemRarity) {
-    const itemRarity = calcPropBounds(
-      item.mapItemRarity,
-      { flat: [], incr: [] },
-      item
-    );
-    ctx.filters.push(
-      propToFilter(
-        {
-          ref: "Map Item Rarity: #%",
-          tradeId: "item.map_item_rarity",
-          roll: itemRarity.roll,
-          sources: itemRarity.sources,
-          disabled: true
-        },
-        ctx
-      )
-    );
-  }
-  if (item.mapGold) {
-    const gold = calcPropBounds(item.mapGold, { flat: [], incr: [] }, item);
-    ctx.filters.push(
-      propToFilter(
-        {
-          ref: "Gold Found: #%",
-          tradeId: "item.map_gold",
-          roll: gold.roll,
-          sources: gold.sources,
-          disabled: true
-        },
-        ctx
-      )
-    );
-  }
-  if (item.mapMonsterRarity) {
-    const itemRarity = calcPropBounds(
-      item.mapMonsterRarity,
-      { flat: [], incr: [] },
-      item
-    );
-    ctx.filters.push(
-      propToFilter(
-        {
-          ref: "Monster Rarity: #%",
-          // yes rare monsters replaced trade id
-          tradeId: "item.map_rare_monsters",
-          roll: itemRarity.roll,
-          sources: itemRarity.sources,
-          disabled: true
-        },
-        ctx
-      )
-    );
-  }
-  if (item.mapEffectiveness) {
-    const itemRarity = calcPropBounds(
-      item.mapEffectiveness,
-      { flat: [], incr: [] },
-      item
-    );
-    ctx.filters.push(
-      propToFilter(
-        {
-          ref: "Monster Effectiveness: #%",
-          // yes magic monsters
-          tradeId: "item.map_magic_monsters",
-          roll: itemRarity.roll,
-          sources: itemRarity.sources,
-          disabled: true
-        },
-        ctx
-      )
-    );
-  }
-}
 function removeUsedStats(ctx, stats) {
   ctx.statsByType = ctx.statsByType.filter((m) => !stats.has(m.stat.ref));
 }
@@ -6729,9 +6570,27 @@ function propToFilter(opts, ctx) {
     better: 1 /* PositiveRoll */,
     dp: opts.dp ?? false
   };
+  const filter = noSourcePseudoToFilter(
+    {
+      pseudo: stat2,
+      roll: opts.roll,
+      dp: opts.dp,
+      disabled: opts.disabled,
+      hidden: opts.hidden
+    },
+    ctx
+  );
+  filter.tag = "property" /* Property */;
+  filter.sources = opts.sources;
+  if (opts.disabled != null) filter.disabled = opts.disabled;
+  if (opts.hidden != null) filter.hidden = opts.hidden;
+  if (opts.option != null) filter.option = opts.option;
+  return filter;
+}
+function noSourcePseudoToFilter(opts, ctx) {
   const filter = calculatedStatToFilter(
     {
-      stat: stat2,
+      stat: opts.pseudo,
       type: "pseudo" /* Pseudo */,
       sources: [
         {
@@ -6740,13 +6599,13 @@ function propToFilter(opts, ctx) {
             stats: []
           },
           stat: {
-            stat: stat2,
-            translation: stat2.matchers[0],
-            roll: {
+            stat: opts.pseudo,
+            translation: opts.pseudo.matchers[0],
+            roll: opts.roll ? {
               dp: opts.dp ?? false,
               unscalable: false,
               ...opts.roll
-            }
+            } : void 0
           },
           contributes: opts.roll
         }
@@ -6755,11 +6614,9 @@ function propToFilter(opts, ctx) {
     ctx.searchInRange,
     ctx.item
   );
-  filter.tag = "property" /* Property */;
-  filter.sources = opts.sources;
+  filter.sources = [];
   if (opts.disabled != null) filter.disabled = opts.disabled;
   if (opts.hidden != null) filter.hidden = opts.hidden;
-  if (opts.option != null) filter.option = opts.option;
   return filter;
 }
 
@@ -7563,10 +7420,256 @@ function applyAnointmentRules(filters, item) {
   }
 }
 
+// src/web/price-check/filters/pseudo/utils.ts
+function _findAndResolveByRef(name, modType, itemCategory, hint) {
+  const statOrGroup = STAT_BY_REF_V2(name);
+  if (!statOrGroup) return void 0;
+  let stat2;
+  if (!("stats" in statOrGroup)) {
+    stat2 = statOrGroup;
+  } else {
+    const { resolve, stats } = statOrGroup;
+    if (resolve.strat === "select" || resolve.strat === "trivial-merge") {
+      stat2 = _resolveTranslation(statOrGroup, {
+        matchStr: "",
+        itemCategory,
+        modType,
+        roll: void 0
+      });
+    } else {
+      if (!hint || hint.expected !== resolve.strat) return void 0;
+      if (resolve.strat === "percent-merge") {
+        stat2 = stats[resolve.kind.indexOf(hint.pick === "percent" ? "percent" : "value")];
+      } else if (resolve.strat === "flag-merge") {
+        stat2 = stats[resolve.kind.indexOf(hint.pick === "flag" ? "flag" : "value")];
+      }
+    }
+  }
+  if (stat2 && modType in stat2.trade.ids) {
+    return stat2;
+  }
+  return void 0;
+}
+function findAndResolveByRef(name, modType, itemCategory, hint) {
+  const stat2 = _findAndResolveByRef(name, modType, itemCategory, hint);
+  if (!stat2) {
+    throw new Error(`Unexpected stat shape: ${name}`);
+  }
+  return stat2;
+}
+function statToNotFilter(opts) {
+  return {
+    tradeId: opts.stat.trade.ids[opts.type],
+    statRef: opts.stat.ref,
+    text: (opts.stat.matchers.find(
+      (matcher) => Boolean(matcher.negate) === Boolean(opts.negateString)
+    ) ?? opts.stat.matchers[0]).string,
+    tag: "not" /* Not */,
+    sources: [],
+    disabled: opts.disabled,
+    not: true
+  };
+}
+
+// src/web/price-check/filters/pseudo/maps.ts
+var PSEUDO = {
+  EXPLICIT_MODIFIERS: stat("# Modifiers")
+};
+function mapProps(ctx) {
+  const { item } = ctx;
+  if (item.category !== "Map" /* Map */ || item.rarity === "Unique" /* Unique */)
+    return;
+  if (item.mapRevives) {
+    const revives = calcPropBounds(
+      item.mapRevives,
+      { flat: [], incr: [] },
+      item
+    );
+    ctx.filters.push(
+      propToFilter(
+        {
+          ref: "Revives Available: #",
+          tradeId: "item.map_revives",
+          roll: revives.roll,
+          sources: revives.sources,
+          disabled: true,
+          hidden: "filters.hide_revives"
+        },
+        ctx
+      )
+    );
+  }
+  if (item.mapPackSize) {
+    const packSize = calcPropBounds(
+      item.mapPackSize,
+      { flat: [], incr: [] },
+      item
+    );
+    ctx.filters.push(
+      propToFilter(
+        {
+          ref: "Monster Pack Size: #",
+          tradeId: "item.map_pack_size",
+          roll: packSize.roll,
+          sources: packSize.sources,
+          disabled: true
+        },
+        ctx
+      )
+    );
+  }
+  if (item.mapMagicMonsters) {
+    const magicMonsters = calcPropBounds(
+      item.mapMagicMonsters,
+      { flat: [], incr: [] },
+      item
+    );
+    ctx.filters.push(
+      propToFilter(
+        {
+          ref: "Magic Monsters: #",
+          tradeId: "item.map_magic_monsters",
+          roll: magicMonsters.roll,
+          sources: magicMonsters.sources,
+          disabled: true
+        },
+        ctx
+      )
+    );
+  }
+  if (item.mapRareMonsters) {
+    const rareMonsters = calcPropBounds(
+      item.mapRareMonsters,
+      { flat: [], incr: [] },
+      item
+    );
+    ctx.filters.push(
+      propToFilter(
+        {
+          ref: "Rare Monsters: #",
+          tradeId: "item.map_rare_monsters",
+          roll: rareMonsters.roll,
+          sources: rareMonsters.sources,
+          disabled: true
+        },
+        ctx
+      )
+    );
+  }
+  if (item.mapDropChance) {
+    const dropChance = calcPropBounds(
+      item.mapDropChance,
+      { flat: [], incr: [] },
+      item
+    );
+    ctx.filters.push(
+      propToFilter(
+        {
+          ref: "Waystone Drop Chance: #%",
+          tradeId: "item.map_drop_chance",
+          roll: dropChance.roll,
+          sources: dropChance.sources,
+          disabled: true
+        },
+        ctx
+      )
+    );
+  }
+  if (item.mapItemRarity) {
+    const itemRarity = calcPropBounds(
+      item.mapItemRarity,
+      { flat: [], incr: [] },
+      item
+    );
+    ctx.filters.push(
+      propToFilter(
+        {
+          ref: "Map Item Rarity: #%",
+          tradeId: "item.map_item_rarity",
+          roll: itemRarity.roll,
+          sources: itemRarity.sources,
+          disabled: true
+        },
+        ctx
+      )
+    );
+  }
+  if (item.mapGold) {
+    const gold = calcPropBounds(item.mapGold, { flat: [], incr: [] }, item);
+    ctx.filters.push(
+      propToFilter(
+        {
+          ref: "Gold Found: #%",
+          tradeId: "item.map_gold",
+          roll: gold.roll,
+          sources: gold.sources,
+          disabled: true
+        },
+        ctx
+      )
+    );
+  }
+  if (item.mapMonsterRarity) {
+    const itemRarity = calcPropBounds(
+      item.mapMonsterRarity,
+      { flat: [], incr: [] },
+      item
+    );
+    ctx.filters.push(
+      propToFilter(
+        {
+          ref: "Monster Rarity: #%",
+          // yes rare monsters replaced trade id
+          tradeId: "item.map_rare_monsters",
+          roll: itemRarity.roll,
+          sources: itemRarity.sources,
+          disabled: true
+        },
+        ctx
+      )
+    );
+  }
+  if (item.mapEffectiveness) {
+    const itemRarity = calcPropBounds(
+      item.mapEffectiveness,
+      { flat: [], incr: [] },
+      item
+    );
+    ctx.filters.push(
+      propToFilter(
+        {
+          ref: "Monster Effectiveness: #%",
+          // yes magic monsters
+          tradeId: "item.map_magic_monsters",
+          roll: itemRarity.roll,
+          sources: itemRarity.sources,
+          disabled: true
+        },
+        ctx
+      )
+    );
+  }
+  const explicitMods = item.newMods.filter(
+    (mod) => mod.info.type === "explicit" /* Explicit */ || mod.info.type === "fractured" /* Fractured */
+  );
+  if (explicitMods.length >= 8) {
+    ctx.filters.push(
+      noSourcePseudoToFilter(
+        {
+          pseudo: pseudoStatByRef(PSEUDO.EXPLICIT_MODIFIERS),
+          roll: { min: 0, max: 9, value: explicitMods.length },
+          disabled: false
+        },
+        { ...ctx, searchInRange: 0 }
+      )
+    );
+  }
+}
+
 // src/web/price-check/filters/create-stat-filters.ts
 function createExactStatFilters(item, statsByType, opts) {
   performance.mark("create-exact-filters-start");
-  let searchInRange = Math.min(2, opts.searchStatRange);
+  let searchInRange = item.category !== "Map" /* Map */ ? Math.min(2, opts.searchStatRange) : opts.searchStatRange;
   if (item.category === "TowerAugment" /* Tablet */ || item.category === "Relic" /* Relic */) {
     searchInRange = 0;
   }
@@ -7590,7 +7693,7 @@ function createExactStatFilters(item, statsByType, opts) {
   if (!item.influences.length && !item.isFractured && item.category !== "Tincture" /* Tincture */) {
     keepByType.push("implicit" /* Implicit */);
   }
-  if ((item.rarity === "Magic" /* Magic */ || item.rarity === "Rare" /* Rare */ && (explicitModifierCount(item).total < 5 || item.category === "TowerAugment" /* Tablet */ || item.category === "Jewel" /* Jewel */)) && item.category !== "Cluster Jewel" /* ClusterJewel */ && item.category !== "Map" /* Map */ && item.category !== "Heist Contract" /* HeistContract */ && item.category !== "Heist Blueprint" /* HeistBlueprint */ && item.category !== "Sentinel" /* Sentinel */) {
+  if ((item.rarity === "Magic" /* Magic */ || item.rarity === "Rare" /* Rare */) && item.category !== "Cluster Jewel" /* ClusterJewel */ && item.category !== "Heist Contract" /* HeistContract */ && item.category !== "Heist Blueprint" /* HeistBlueprint */ && item.category !== "Sentinel" /* Sentinel */) {
     keepByType.push("explicit" /* Explicit */);
   }
   if (item.category === "Flask" /* Flask */) {
@@ -7602,6 +7705,7 @@ function createExactStatFilters(item, statsByType, opts) {
     filters: [],
     statsByType: statsByType.filter((calc) => keepByType.includes(calc.type))
   };
+  mapProps(ctx);
   if (item.category === "TowerAugment" /* Tablet */) {
     filterPseudo(ctx);
   }
@@ -7610,6 +7714,15 @@ function createExactStatFilters(item, statsByType, opts) {
       (mod) => calculatedStatToFilter(mod, ctx.searchInRange, item)
     )
   );
+  if (item.category === "Map" /* Map */) {
+    for (const filter of ctx.filters) {
+      if (filter.tag !== "property" /* Property */ && filter.tag !== "pseudo" /* Pseudo */ && filter.tag !== "desecrated" /* Desecrated */) {
+        filter.disabled = true;
+        filter.hidden = "filters.hide_for_map";
+      }
+    }
+    return ctx.filters;
+  }
   if (item.info.refName === "Chronicle of Atzoatl") {
     applyRules(ctx.filters);
     return ctx.filters;
@@ -7633,6 +7746,8 @@ function createExactStatFilters(item, statsByType, opts) {
       filter.disabled = !filter.sources.some(
         (source) => source.modifier.info.tier != null && source.modifier.info.tier <= 2
       );
+    } else if (filter.tag === "desecrated" /* Desecrated */ || filter.tag === "crafted" /* Crafted */) {
+      filter.disabled = true;
     } else if (filter.tag !== "property" /* Property */) {
       filter.disabled = false;
     }
@@ -7676,6 +7791,8 @@ function createExactStatFilters(item, statsByType, opts) {
     applyClusterJewelRules(ctx.filters);
   } else if (item.category === "Flask" /* Flask */) {
     applyFlaskRules(ctx.filters);
+  } else if (item.category === "Crossbow" /* Crossbow */) {
+    applyCrossbowRules(ctx, item.info.refName === "Trarthan Cannon", true);
   } else if (item.category === "Memory Line" /* MemoryLine */ || item.category === "Sanctum Relic" /* SanctumRelic */ || item.category === "Charm" /* Charm */ || item.category === "Relic" /* Relic */) {
     enableAllFilters(ctx.filters);
   }
@@ -7743,6 +7860,9 @@ function initUiModFilters(item, opts) {
   finalFilterTweaks(ctx);
   if (opts.defaultAllSelected) {
     enableAllFilters(ctx.filters);
+  }
+  if (item.category === "Crossbow" /* Crossbow */) {
+    applyCrossbowRules(ctx, item.info.refName === "Trarthan Cannon", false);
   }
   return ctx.filters;
 }
@@ -8084,6 +8204,23 @@ function applyFlaskRules(filters) {
     }
   }
 }
+function applyCrossbowRules(ctx, isCannon, exact) {
+  if (isCannon) return;
+  const cannonStat = findAndResolveByRef(
+    "Cannot load or fire Ammunition",
+    "implicit" /* Implicit */,
+    ctx.item.category
+  );
+  const filter = statToNotFilter({
+    stat: cannonStat,
+    type: "implicit" /* Implicit */,
+    disabled: false
+  });
+  if (!exact) {
+    filter.hidden = "filters.hide_not_cannon";
+  }
+  ctx.filters.push(filter);
+}
 function hideAllAugments(filters) {
   for (const filter of filters) {
     if (filter.tag === "rune" /* Augment */ || filter.tag === "added-rune" /* AddedAugment */) {
@@ -8271,7 +8408,7 @@ function createPresets(item, opts) {
       }))
     };
   }
-  if (item.isUnidentified || item.rarity === "Normal" /* Normal */ || !item.info.craftable && item.rarity !== "Unique" /* Unique */ || (item.category === "Flask" /* Flask */ || item.category === "Relic" /* Relic */ || item.category === "Sanctum Relic" /* SanctumRelic */ || item.category === "Tincture" /* Tincture */ || item.category === "Memory Line" /* MemoryLine */ || item.category === "Invitation" /* Invitation */ || item.category === "Heist Contract" /* HeistContract */ || item.category === "Heist Blueprint" /* HeistBlueprint */ || item.category === "Sentinel" /* Sentinel */ || item.category === "TowerAugment" /* Tablet */ || item.category === "BrequelFruit" /* Wombgift */ || item.category === "AssassinCoin" /* AssassinCoin */) && item.rarity !== "Unique" /* Unique */ || item.category === "Currency" /* Currency */ && item.trials?.numberOfTrials) {
+  if (item.isUnidentified || item.rarity === "Normal" /* Normal */ || !item.info.craftable && item.rarity !== "Unique" /* Unique */ || (item.category === "Flask" /* Flask */ || item.category === "Relic" /* Relic */ || item.category === "Sanctum Relic" /* SanctumRelic */ || item.category === "Tincture" /* Tincture */ || item.category === "Map" /* Map */ || item.category === "Memory Line" /* MemoryLine */ || item.category === "Invitation" /* Invitation */ || item.category === "Heist Contract" /* HeistContract */ || item.category === "Heist Blueprint" /* HeistBlueprint */ || item.category === "Sentinel" /* Sentinel */ || item.category === "TowerAugment" /* Tablet */ || item.category === "BrequelFruit" /* Wombgift */ || item.category === "AssassinCoin" /* AssassinCoin */) && item.rarity !== "Unique" /* Unique */ || item.category === "Currency" /* Currency */ && item.trials?.numberOfTrials) {
     return {
       active: "filters.preset_exact",
       presets: [

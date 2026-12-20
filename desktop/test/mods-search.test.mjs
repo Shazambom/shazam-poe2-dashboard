@@ -41,9 +41,9 @@ test('a text the site does not list is reported, not searched', async () => {
 test("an item kind's category is the one most of its bases fall under; bases the catalogue lacks leave it unset", async () => {
   assert.equal((await lookup({ text: '+# to maximum Life', affix: 'prefix', bases: ['Gold Ring'] })).category, 'accessory.ring')
   assert.equal((await lookup({ text: '+# to maximum Life', affix: 'prefix', bases: ['Leather Vest', 'Not A Base'] })).category, 'armour.chest')
-  assert.equal((await lookup({ text: '+# to maximum Life', affix: 'prefix', bases: ['Splintered Tower Shield'] })).category, 'armour.shield')
-  assert.equal((await lookup({ text: '+# to maximum Life', affix: 'prefix', bases: ['Blazon Crest Shield'] })).category, 'armour.shield')
-  assert.equal((await lookup({ text: '+# to maximum Life', affix: 'prefix', bases: ['Hardwood Targe'] })).category, 'armour.shield')
+  assert.equal((await lookup({ text: '+# to maximum Life', affix: 'prefix', bases: ['Splintered Tower Shield'] })).category, 'armour.towershield')
+  assert.equal((await lookup({ text: '+# to maximum Life', affix: 'prefix', bases: ['Blazon Crest Shield'] })).category, 'armour.crestshield')
+  assert.equal((await lookup({ text: '+# to maximum Life', affix: 'prefix', bases: ['Hardwood Targe'] })).category, 'armour.targe')
   assert.equal((await lookup({ text: '+# to maximum Life', affix: 'prefix', bases: ['Leather Buckler'] })).category, 'armour.buckler')
   assert.equal((await lookup({ text: '+# to maximum Life', affix: 'prefix', bases: ['Not A Base'] })).category, null)
   assert.equal((await lookup({ text: '+# to maximum Life', affix: 'prefix', bases: [] })).category, null)

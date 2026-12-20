@@ -1,6 +1,6 @@
 {
- "ee2Tag": "v1.0.101",
- "ee2Commit": "c9be6ff60236",
+ "ee2Tag": "v1.0.104",
+ "ee2Commit": "fcb3035d41d6",
  "modules": [
   "../../../../../shazam-poe2-dashboard/desktop/src/vendor/ee2-query/entry.js",
   "src/assets/data/index.ts",
@@ -27,8 +27,10 @@
   "src/web/price-check/filters/pseudo/atzoatl-rules.ts",
   "src/web/price-check/filters/pseudo/index.ts",
   "src/web/price-check/filters/pseudo/item-property.ts",
+  "src/web/price-check/filters/pseudo/maps.ts",
   "src/web/price-check/filters/pseudo/missing-fractured-rules.ts",
   "src/web/price-check/filters/pseudo/reflection-rules.ts",
+  "src/web/price-check/filters/pseudo/utils.ts",
   "src/web/price-check/filters/util.ts",
   "src/web/price-check/item-editor/augment.ts",
   "src/web/price-check/trade/Cache.ts",
@@ -37,47 +39,47 @@
   "src/web/price-check/trade/pathofexile-trade.ts",
   "src/web/price-check/trends/getDetailsId.ts"
  ],
- "syncedAt": "2026-12-16T19:13:45.155Z",
+ "syncedAt": "2026-12-20T08:38:17.797Z",
  "files": {
   "vendor/bundle.cjs": {
-   "sha256": "6409f1ab7697f95c090081145d5bc4292310bd203d9fa9dde8af60617e276e0a",
-   "bytes": 270288
+   "sha256": "4f031bb0e23e7c46e51b986aee0a313a6c574daa386aad740aa91cdf7dcfd3f7",
+   "bytes": 274393
   },
   "vendor/bundle.d.cts": {
    "sha256": "fa29697534a83b39b164f2c1d0940eebe5c959b18a1265684640a8ced0a6e17d",
    "bytes": 1880
   },
   "data/en/app_i18n.json": {
-   "sha256": "a42f421a13605e0f4b355cfb790b607889779fdf480249f4997b09297b2c83bb",
-   "bytes": 23336
+   "sha256": "7df76a49c581c0e1a2f89377f8a2e2e7f5524310cdd110722e6863a416d0c42f",
+   "bytes": 23581
   },
   "data/en/client_strings.mjs": {
-   "sha256": "595d3a2f99a824307b0e82f98e903469dc8526e46e483b79f4b5eda64cc7a688",
-   "bytes": 7049
+   "sha256": "b2a67cd31d66a9da980da220188ff76258e0bed5452c5e0dadc8d56a1754062a",
+   "bytes": 7094
   },
   "data/en/items-name.index.bin": {
-   "sha256": "28185409e3d7309276f829ada0b8482337fd8514c00cf50f633ed331f6edca17",
-   "bytes": 32128
+   "sha256": "138c3b017751e56bf3a5669c6eb806e5a8026f187192c2a9c7d701ff681fccd2",
+   "bytes": 32400
   },
   "data/en/items-ref.index.bin": {
-   "sha256": "000b8c39c12d23d042cb143a82c536c1b13926f90f605205056a9031bab551db",
-   "bytes": 32128
+   "sha256": "14ee5137cf9c097b7b426b1fdecfaed861cb07492e97bedb3840a2a8b7f1c627",
+   "bytes": 32400
   },
   "data/en/items.ndjson": {
-   "sha256": "1b90b120ed112c2267b32cba3f0df33d9b030cc1964411cbb34596820b92f759",
-   "bytes": 1777605
+   "sha256": "9dd37d4d8358d5e24f1ef544e58cd15d591470b825f700ba2eb89fdee3ea54c4",
+   "bytes": 1788754
   },
   "data/en/stats-matcher.index.bin": {
-   "sha256": "5f98eeb494c10713a8103d8f67250b65a45725de4801035f7cf89332044cb25e",
-   "bytes": 45248
+   "sha256": "ecb668da0f4a3e7dca8142eee613ba22c2d50753fe02d7ecbcdf9d013efb928f",
+   "bytes": 45960
   },
   "data/en/stats-ref.index.bin": {
-   "sha256": "aa471b2942d3e3a23968e1c4df41f2bd618e4cc5a4b0f05f38f752cbe8e45f55",
-   "bytes": 25136
+   "sha256": "257d89bc4aecf61603047907f7b640d2853254125c514f8235608d0b37934806",
+   "bytes": 25360
   },
   "data/en/stats.ndjson": {
-   "sha256": "408340c457121deaed0e5fdc15e875afc4972afc54c01aa5da549b55edbb26a5",
-   "bytes": 1087807
+   "sha256": "8235fab5262ae4776603af279c0eb688ba0826d4bfc4772a456b12d55201a542",
+   "bytes": 1100320
   },
   "data/item-drop.json": {
    "sha256": "77c1b6ba52d1db0c68235d51984c2fa35f6e030e8fa29ccd5d84ec993acda022",
@@ -88,12 +90,12 @@
    "bytes": 9398
   },
   "data/trade/items.json": {
-   "sha256": "28137ff88d6a4e72b99f3e08adb0011745ac195d6be25b1a9b5e39430f92121d",
-   "bytes": 206729
+   "sha256": "0b53ace0c7bcf04a7154181a7c3761b0ed2e0dbe0e1df8de6fecc64ba0ff68a1",
+   "bytes": 206929
   },
   "data/trade/stats.json": {
-   "sha256": "47c6ed5610b9e515d9ac03e0526233042cb782c2463f660d5f7a5ee6aa47ba2e",
-   "bytes": 975216
+   "sha256": "c73dfb5225e97e144f4e658851b7a0bb8b0b379142b3ccc19848c510d411163f",
+   "bytes": 981817
   }
  }
 }
