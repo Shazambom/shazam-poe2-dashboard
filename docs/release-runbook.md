@@ -301,6 +301,11 @@ Check these every time; each one has cost a deploy before. (The general rules ev
 
 ## Lessons from deploys
 
+- **2026-12-20, 0.3.26-beta.1: an upstream EE2 sync can break pinned category tests on the post-sync gate.** When
+  `publish-github.sh` fails on the post-sync `ops/run-tests.sh` (not `sync-ee2.mjs`), the synced EE2 files stay staged
+  in the index and nothing is pushed. Verify production code reads the new values dynamically, update the pinned test,
+  commit it with the staged sync, and re-run so the retry needs only one test pass.
+
 - **2026-12-12, 0.3.21: a timing test can stop a publish; re-run it alone before touching anything.** The stable run
   stopped at the second test gate on `desktop/test/feedback-screens-missing.test.mjs` ("screens the sweep had no time
   left for": a 60 ms per-screen budget equal to the 60 ms total, so under the gate's load the first screen can finish
