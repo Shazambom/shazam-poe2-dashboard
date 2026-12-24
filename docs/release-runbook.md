@@ -183,6 +183,11 @@ Check these every time; each one has cost a deploy before. (The general rules ev
   chain sleeps.
 - **Lint-rule changes land on `main` only by the owner.** If the release diff touches `ops/lint/`, `ops/lint.sh`,
   `ops/audit.sh` or another guard-protected path, ask the owner, push `main` with their OK, and only then publish.
+- **Unpatched CVEs require active per-run acknowledgement (owner, 2026-12-23).** Never add a permanent
+  `--ignore-vuln` to `ops/audit.sh`. When `ops/audit.sh` fails on a vulnerability with no upstream fix yet,
+  confirm it is still unpatched, check `ops/.audit-runs.log` for prior runs, get the owner's go, and pass
+  `AUDIT_ACK_UNPATCHED=<CVE-ID>` for that exact run (`ops/lint/audit_check.py` refuses the ack as soon as
+  a fix version is published, rejects stale IDs, and logs every run to gitignored `ops/.audit-runs.log`).
 - **A change to `publish-github.sh` runs the whole gate before it is committed.** Stubbed copies of the script run in
   `desktop/test/publish-*.test.mjs` and `backend/tests/test_regression_gate.py`; run `ops/run-tests.sh` (lint
   included), not just the desktop tests, or the publish's own gate finds them one run at a time.

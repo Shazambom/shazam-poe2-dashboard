@@ -415,9 +415,33 @@ const PY_SKIPS = [
 ]
 const JS_SKIPS = [
   /\.(?:only|skip|todo|skipIf|runIf)(?![\w$])/,
-  /(?:[{,]\s*|^\s*)['"]?(?:skip|todo|only)['"]?\s*:/,   // an option key, not prose inside a message
   /(?<![\w$.])x(?:it|test|describe)\s*\(/,
 ]
+const JS_SKIP_OPT = /(?:[{,]\s*|^\s*)['"]?(?:skip|todo|only)['"]?\s*:/
+const JS_TEST_OPT_CALL = /(?:^|[^\w$])(?:test|it|describe)\s*\([^{]*\{/
+
+/** True when `rows[i]` sits inside the options object of a `test`/`it`/`describe` call. */
+function inTestOptionsObject(rows, i) {
+  let depth = 0
+  for (let k = i; k >= Math.max(0, i - 12); k -= 1) {
+    const line = rows[k]
+    if (k === i) {
+      const m = JS_SKIP_OPT.exec(line)
+      const before = m ? line.slice(0, m.index + 1) : line
+      for (const ch of before) { if (ch === '{') depth += 1; else if (ch === '}') depth -= 1 }
+      if (depth > 0) return JS_TEST_OPT_CALL.test(before)
+    } else {
+      for (let j = line.length - 1; j >= 0; j -= 1) {
+        if (line[j] === '}') depth -= 1
+        else if (line[j] === '{') {
+          depth += 1
+          if (depth > 0) return JS_TEST_OPT_CALL.test(line.slice(0, j + 1))
+        }
+      }
+    }
+  }
+  return false
+}
 
 /** A Python line without its trailing comment. */
 function stripPyComment(row) {
@@ -440,7 +464,10 @@ export function checkSkips(path, text) {
   const found = []
   rows.forEach((row, i) => {
     const src = kind === 'py' ? stripPyComment(row) : row
-    if (!(kind === 'py' ? PY_SKIPS : JS_SKIPS).some(re => re.test(src))) return
+    const hit = kind === 'py'
+      ? PY_SKIPS.some(re => re.test(src))
+      : JS_SKIPS.some(re => re.test(src)) || (JS_SKIP_OPT.test(src) && inTestOptionsObject(rows, i))
+    if (!hit) return
     const pinned = PINNED_SKIPS.some(pin => pin.path === path
       && pin.lines.every((want, k) => (rows[i - (pin.lines.length - 1) + k] ?? '').trim() === want)
       && pin.after.every((want, k) => (rows[i + 1 + k] ?? '').trim() === want))

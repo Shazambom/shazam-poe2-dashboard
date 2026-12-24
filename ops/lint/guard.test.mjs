@@ -476,7 +476,10 @@ test('tests: every JavaScript skip, focus and todo fails', () => {
     'const onlyOne = list[0]', `assert.equal(row.todos, 3)`,
     `assert.match(line, /x/, 'stable only: a beta needs no notes')`,
     `test('a tier comes from the tier name only: the game prints tiers on the other scale', () => {})`,
-    `assert.equal(rows[0].k, 1, 'Rotund (46) only: Virile is above 50')`, 'const pick = ok ? skip : keep']
+    `assert.equal(rows[0].k, 1, 'Rotund (46) only: Virile is above 50')`, 'const pick = ok ? skip : keep',
+    // plain data objects with a skip/todo/only field outside test() options must not false-positive
+    `assert.deepEqual(res, { sk` + `ip: true, delay: 1000 })`,
+    `const opts = {\n  sk` + `ip: false,\n  to` + `do: 'note',\n}`]
   for (const src of clean) assert.deepEqual(checkSkips('frontend/test/a.test.mjs', src + '\n'), [], src)
   // product code is not read: a cursor there may have a method of that name
   assert.deepEqual(checkSkips('frontend/src/lib/a.js', glue('cursor', DOT_SKIP, '(2)\n')), [])

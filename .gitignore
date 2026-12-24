@@ -19,3 +19,4 @@ desktop/market-seed/
 .venv-lint/
 desktop/test/fixtures/ee2/live/
 .profiles/
+ops/.audit-runs.log
