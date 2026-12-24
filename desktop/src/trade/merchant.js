@@ -2,7 +2,6 @@
 // session under the shared rate budget with spare: 0.5 headroom so live search always keeps half
 // of every rate window. Manual refresh only; cancellable on tab leave or league switch.
 'use strict'
-const { ignored } = require('../ignored.js')
 const {
   makeRechecker,
   waitedBudgeted,
@@ -15,10 +14,10 @@ const {
   FETCH_POLICY,
 } = require('./listings.js')
 const { lookupItemMods, ITEM_MOD_FIELDS } = require('./modsearch.js')
-const { POE_ORIGIN, TRADE_BASE, TRADE_API, FETCH_MAX, INSTANT_BUYOUT } = require('./urls.js')
+const { TRADE_BASE, TRADE_API, FETCH_MAX, INSTANT_BUYOUT } = require('./urls.js')
+const { MAX_ACCOUNT_LEN, parseProfileAccount, makeAccountResolver } = require('./account.js')
 
 const MAX_SHOP_ITEMS = 50
-const MAX_ACCOUNT_LEN = 80
 const CURSOR_TTL_MS = 5 * 60_000
 const MAX_CURSORS = 8
 const SORT_SPEC = {
@@ -119,30 +118,6 @@ function batchFailure(res, signal) {
   return null
 }
 
-// Extract "Name#1234" from /my-account HTML profile link.
-function parseProfileAccount(html) {
-  if (typeof html !== 'string' || !html) return ''
-  const m = html.match(/\/account\/view-profile\/([^"'?#<>\s]+)/i)
-  if (!m) return ''
-  let slug = m[1]
-  try { slug = decodeURIComponent(slug) } catch (e) { ignored('merchant:decode-slug', e) }
-  slug = slug.trim().replace(/-(\d{4})$/, '#$1')
-  return slug.length > 0 && slug.length <= MAX_ACCOUNT_LEN ? slug : ''
-}
-
-function raceAbort(promise, signal) {
-  if (!signal) return promise
-  if (signal.aborted) return Promise.resolve(CANCELLED)
-  return new Promise((resolve) => {
-    const onAbort = () => resolve(CANCELLED)
-    signal.addEventListener('abort', onAbort, { once: true })
-    promise.then(
-      (v) => { signal.removeEventListener('abort', onAbort); resolve(signal.aborted ? CANCELLED : v) },
-      (e) => { signal.removeEventListener('abort', onAbort); resolve(signal.aborted ? CANCELLED : { ok: false, error: String(e?.message || e) }) },
-    ).catch((e) => ignored('merchant:race-abort', e))
-  })
-}
-
 function pageResponse({ account, total, idsLen, offset, sortKey, res, fetchedAt, cursorStartAt }) {
   const remainingIds = Math.max(0, idsLen - offset)
   const apiCapReached = total > idsLen && remainingIds === 0
@@ -162,16 +137,15 @@ function pageResponse({ account, total, idsLen, offset, sortKey, res, fetchedAt,
 }
 
 /** @typedef {import('./budget.js').Budgeted} Budgeted */
-/** @param {import('./listings.js').TradeDeps} deps */
-function makeMerchantFetcher({ request, budget, log = () => {}, wait = defaultWait, now = Date.now }) {
+/** @param {import('./listings.js').TradeDeps & { account?: ReturnType<typeof makeAccountResolver> }} deps */
+function makeMerchantFetcher({ request, budget, account = null, log = () => {}, wait = defaultWait, now = Date.now }) {
   const deps = { request, budget }
+  const resolver = account || makeAccountResolver({ request })
   let drop = new AbortController()
   const inFlight = new Map()
   const cursors = new Map()   // `${lg}|${acctLower}|${sort}` -> { searchId, ids, total, offset, at, gen }
   let nextGen = 1
   let accountGen = 1
-  let cachedAccount = null    // logged-in PoE account resolved from active desktop session
-  let resolvingAccount = null // { gen, promise }
 
   function pruneCursors(t) {
     for (const [k, c] of cursors) if (t - c.at > CURSOR_TTL_MS) cursors.delete(k)
@@ -179,40 +153,6 @@ function makeMerchantFetcher({ request, budget, log = () => {}, wait = defaultWa
       const oldestKey = cursors.keys().next().value
       cursors.delete(oldestKey)
     }
-  }
-
-  async function resolveSessionAccount(signal) {
-    if (signal?.aborted) return CANCELLED
-    if (cachedAccount) return { ok: true, account: cachedAccount }
-    if (!resolvingAccount || resolvingAccount.gen !== accountGen) {
-      const gen = accountGen
-      const promise = (async () => {
-        try {
-          const r = await request({
-            method: 'GET',
-            path: '/my-account',
-            referer: `${POE_ORIGIN}/`,
-            accept: 'text/html,application/xhtml+xml',
-            xhr: false,
-          })
-          if (r?.status === 401 || r?.status === 403) return { ok: false, error: 'auth', status: r.status }
-          const parsed = r?.status >= 200 && r?.status < 300 ? parseProfileAccount(r.body) : ''
-          if (parsed) {
-            if (gen === accountGen) cachedAccount = parsed
-            return { ok: true, account: parsed }
-          }
-          return { ok: false, error: 'auth' }
-        } catch (e) {
-          return { ok: false, error: String(e?.message || e) }
-        }
-      })().finally(() => {
-        if (resolvingAccount && resolvingAccount.promise === promise) resolvingAccount = null
-      })
-      resolvingAccount = { gen, promise }
-    }
-    const res = await raceAbort(resolvingAccount.promise, signal)
-    if (signal?.aborted) return CANCELLED
-    return res
   }
 
   async function fetchBatches(home, searchId, batchIds, signal) {
@@ -248,7 +188,7 @@ function makeMerchantFetcher({ request, budget, log = () => {}, wait = defaultWa
     const startAccountGen = accountGen
     let acct = rawAcct
     if (!acct) {
-      const resolved = await resolveSessionAccount(signal)
+      const resolved = await resolver.resolve(signal)
       if (!resolved.ok) return resolved
       if (signal.aborted || accountGen !== startAccountGen) return CANCELLED
       acct = resolved.account
@@ -287,7 +227,7 @@ function makeMerchantFetcher({ request, budget, log = () => {}, wait = defaultWa
       referer: home,
     }, signal, wait, { spare: SPARE })
     if (!s.ok) {
-      if (s.error === 'auth') cachedAccount = null
+      if (s.error === 'auth') resolver.reset()
       log(`merchant status=${s.status ?? s.error} step=search`)
       return s
     }
@@ -304,7 +244,7 @@ function makeMerchantFetcher({ request, budget, log = () => {}, wait = defaultWa
     const res = await fetchBatches(home, searchId, take, signal)
     const fail = batchFailure(res, signal)
     if (fail) {
-      if (fail.error === 'auth') cachedAccount = null
+      if (fail.error === 'auth') resolver.reset()
       return fail
     }
     if (accountGen !== startAccountGen) return CANCELLED
@@ -342,7 +282,7 @@ function makeMerchantFetcher({ request, budget, log = () => {}, wait = defaultWa
     const res = await fetchBatches(home, cur.searchId, take, signal)
     const fail = batchFailure(res, signal)
     if (fail) {
-      if (fail.error === 'auth') cachedAccount = null
+      if (fail.error === 'auth') resolver.reset()
       return fail
     }
 
@@ -366,7 +306,7 @@ function makeMerchantFetcher({ request, budget, log = () => {}, wait = defaultWa
   // Abort active requests without wiping valid pagination cursors so tab switches preserve Load next 50.
   fetchShop.cancel = () => { drop.abort(); drop = new AbortController(); inFlight.clear() }
   // Clear cached session account, invalidate any in-flight account resolution, and wipe cursors on login/logout/cookie change.
-  fetchShop.resetAccount = () => { accountGen++; cachedAccount = null; resolvingAccount = null; cursors.clear() }
+  fetchShop.resetAccount = () => { accountGen++; resolver.reset(); cursors.clear() }
   return fetchShop
 }
 

@@ -18,6 +18,7 @@ from starlette.concurrency import run_in_threadpool
 from . import (
     analytics,
     arbitrage,
+    currencytab,
     db,
     devtelemetry,
     diag,
@@ -424,6 +425,7 @@ def capital():
     rv = g.values()
     out = liquidity.capital_rows(db.get_capital(), g, rv)
     out["group_icons"] = liquidity.group_icons(g, rv, registry.groups())
+    out["tab"] = db.currency_sync_meta(str(get_settings().get("league") or ""))
     _note_capital_sync(out)
     return out
 
@@ -440,6 +442,48 @@ def put_capital(body: CapitalBody):
     db.set_capital(body.entries, body.counted)
     arbitrage.invalidate_caches()  # routes are sized from capital, so drop the route cache
     return capital()
+
+
+class CapitalTabBody(BaseModel):
+    league: str
+    rows: list[dict]
+    server_time: str | None = None
+    force: bool = False
+
+
+@app.post("/api/capital/tab")
+def post_capital_tab(body: CapitalTabBody):
+    """Apply a complete public Currency stash tab observation from the desktop shell."""
+    league = body.league.strip()
+    if not league:
+        raise HTTPException(400, "league required")
+    obs = currencytab.observe_rows(body.rows, registry, registry.groups())
+    if obs["unnamed"]:
+        devtelemetry.tlog("curtab", f"unnamed={','.join(obs['unnamed'][:10])}")
+    if obs["state"] != "ok":
+        return {
+            "state": obs["state"],
+            "tab": None,
+            "at": None,
+            "changed": {},
+            "previous": {},
+        }
+    res = db.capital_from_tab(
+        league,
+        obs["tab"],
+        obs["counts"],
+        skew_s=_clock_skew(body.server_time),
+        force=body.force,
+    )
+    if res["changed"]:
+        arbitrage.invalidate_caches()
+    return {
+        "state": "ok",
+        "tab": res["tab"],
+        "at": res["at"],
+        "changed": res["changed"],
+        "previous": res["previous"],
+    }
 
 
 # --------------------------------------------------------------- settings

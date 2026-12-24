@@ -62,6 +62,12 @@ contextBridge.exposeInMainWorld('poe2desktop', {
   ws: { onFlush: sub('ws:flush'), flushed: () => ipcRenderer.send('ws:flushed'), exportFile: (name, text) => ipcRenderer.invoke('ws:export-file', { name, text }) },
   // Trading → Sales: fetch the trade site's Merchant History for a league (main: session + budget + ledger).
   sales: { fetch: (league) => ipcRenderer.invoke('sales:fetch', { league }) },
+  // Stash → Currency tab auto-sync: look (network, spare: 0.7) and apply (loopback POST /api/capital/tab).
+  currencyTab: {
+    look: (p) => ipcRenderer.invoke('currency-tab:look', p),
+    apply: (p) => ipcRenderer.invoke('currency-tab:apply', p),
+    cancel: () => ipcRenderer.invoke('currency-tab:cancel'),
+  },
   // Stash → Merchant: fetch active Instant Buyout shop listings + inline floor checks (main: session + spare budget).
   merchant: {
     fetch: (p) => ipcRenderer.invoke('merchant:fetch', p),

@@ -335,6 +335,7 @@ a { color: var(--live); }
 /* The Mods tab's section headers share this head style (ModSection: .sales-head.mods-sec-head). */
 .sales-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-1); }
 .stash-view { display: flex; flex-direction: column; gap: 14px; padding: 14px 24px 48px; }
+.stash-view > .notice { margin-bottom: 0; }
 .stash-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-1); flex-wrap: wrap;
   position: sticky; top: 0; z-index: 4; box-shadow: var(--shadow-1); }   /* pinned: the add bar stays at hand */
 .stash-addbar { display: flex; align-items: center; gap: 6px; }
@@ -1348,6 +1349,7 @@ code { background: var(--bg); padding: 1px 5px; border-radius: 3px; font-size: 1
 .merchant-alert-copy { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .merchant-alert-cur { font-weight: 600; color: var(--ink); padding: 0; }
 .merchant-alert-actions { display: inline-flex; align-items: center; gap: 10px; flex: none; }
+.merchant-alert .cap-x { min-width: 24px; min-height: 24px; display: inline-flex; align-items: center; justify-content: center; }
 .merchant-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; white-space: nowrap; border: 1px solid transparent; }
 .merchant-badge.reprice { color: var(--loss); background: rgba(var(--loss-rgb),.11); border-color: rgba(var(--loss-rgb),.45); }
 .merchant-badge.cut { color: var(--gold); background: rgba(var(--accent-rgb),.11); border-color: rgba(var(--accent-rgb),.4); }

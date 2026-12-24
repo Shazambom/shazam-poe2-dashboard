@@ -101,6 +101,11 @@ if (typeof window !== 'undefined' && !window.poe2desktop) {
     sales: {
       fetch: vi.fn(async () => ({ ok: true, rows: [] })),
     },
+    currencyTab: {
+      look: vi.fn(async () => ({ ok: true, ready: false, state: 'none', total: 0 })),
+      apply: vi.fn(async () => ({ ok: true, state: 'none', tab: null, at: null, changed: {}, previous: {} })),
+      cancel: vi.fn(async () => ({ ok: true })),
+    },
     merchant: {
       fetch: vi.fn(async () => ({ ok: true, total: 0, truncated: false, rows: [], fetchedAt: Date.now() })),
       cancel: vi.fn(async () => ({ ok: true })),

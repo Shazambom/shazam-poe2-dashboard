@@ -284,16 +284,16 @@ class Registry:
         with self._lock:
             if getattr(self, "_stems_n", -1) != len(self.by_id):
                 stems: dict[str, str] = {}
-                by_name: dict[str, str] = {}
+                by_names: dict[str, list[str]] = {}
                 for tid, cur in self.by_id.items():
                     if cur.name:
-                        by_name.setdefault(cur.name.lower(), tid)
+                        by_names.setdefault(cur.name.lower(), []).append(tid)
                     if cur.icon:
                         m = self._icon_stem.search(cur.icon)
                         if m:
                             stems.setdefault(m.group(1).lower(), tid)
                 self._stems = stems
-                self._by_name = by_name
+                self._by_names = by_names
                 self._stems_n = len(self.by_id)
             return self._stems
 
@@ -301,7 +301,19 @@ class Registry:
         """O(1) case-insensitive currency name -> trade id lookup."""
         with self._lock:
             self._stem_index()
-            return self._by_name.get(name_lower)
+            ids = self._by_names.get(name_lower)
+            return ids[0] if ids else None
+
+    def ids_named(self, name_lower: str) -> list[str]:
+        """All trade ids sharing a case-insensitive currency display name."""
+        with self._lock:
+            self._stem_index()
+            return list(self._by_names.get(name_lower, ()))
+
+    def is_static(self, trade_id: str) -> bool:
+        """True when `trade_id` is listed in GGG's live `/api/trade2/data/static` catalog."""
+        with self._lock:
+            return trade_id in self._static_ids
 
     def resolve_meta(self, meta: str) -> str | None:
         """Return the trade id for a metadata id, learning heuristically if needed."""

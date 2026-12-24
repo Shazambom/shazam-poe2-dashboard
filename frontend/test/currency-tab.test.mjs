@@ -1,0 +1,118 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { tabNotice, nextReadIn, tabAutoCooldown, TAB_POLL_MS, DISCOVER_MAX_TRIES, STALE_MS } from '../src/lib/currencyTab.js'
+
+const NOW = Date.parse('2026-12-23T22:20:00Z')
+const RECENT = '2026-12-23T22:18:00Z'
+const OLD = '2026-12-23T21:40:00Z'
+
+test('tabNotice returns null outside desktop or while initial look has not settled', () => {
+  assert.equal(tabNotice({ desktop: false, connected: true, tab: null, status: 'none' }, NOW), null)
+  assert.equal(tabNotice({ desktop: true, connected: true, tab: null, status: 'idle' }, NOW), null)
+})
+
+test('tabNotice renders setup strip with privacy note when no public tab is found', () => {
+  const n = tabNotice({ desktop: true, connected: true, tab: null, status: 'none', dismissed: false }, NOW)
+  assert.equal(n.kind, 'strip')
+  assert.equal(n.action, 'discover')
+  assert.equal(n.actionLabel, "I've made it public")
+  assert.equal(n.dismissible, true)
+  assert.match(n.text, /premium Currency stash tab/i)
+  assert.match(n.text, /other players can see/i)
+  assert.doesNotMatch(n.text, /Other tabs stay manual/i)
+
+  // Dismissing hides the invitation completely (no lingering chip)
+  assert.equal(tabNotice({ desktop: true, connected: true, tab: null, status: 'none', dismissed: true }, NOW), null)
+})
+
+test('tabNotice handles looking, notFound, shared, crowded, and auth states', () => {
+  const looking = tabNotice({ desktop: true, connected: true, tab: null, status: 'looking' }, NOW)
+  assert.equal(looking.kind, 'strip')
+  assert.equal(looking.busy, true)
+
+  const nf = tabNotice({ desktop: true, connected: true, tab: null, status: 'not-found' }, NOW)
+  assert.equal(nf.kind, 'strip')
+  assert.equal(nf.action, 'discover')
+  assert.equal(nf.actionLabel, 'Look again')
+
+  const sh = tabNotice({ desktop: true, connected: true, tab: null, status: 'shared' }, NOW)
+  assert.equal(sh.kind, 'strip')
+  assert.match(sh.text, /name no other public tab uses/i)
+
+  const cr = tabNotice({ desktop: true, connected: true, tab: null, status: 'crowded' }, NOW)
+  assert.equal(cr.kind, 'strip')
+  assert.match(cr.text, /other unpriced tabs private/i)
+
+  // Expired auth on a previously synced tab bypasses dismissal so the user is never stuck
+  const auth = tabNotice({ desktop: true, connected: true, tab: { name: 'Vault', at: RECENT }, status: 'auth', dismissed: true }, NOW)
+  assert.equal(auth.kind, 'strip')
+  assert.equal(auth.action, 'connect')
+  assert.equal(auth.error, true)
+})
+
+test('tabNotice retires strip once synced and renders fresh or stale chip with tab name', () => {
+  const ok = tabNotice({ desktop: true, connected: true, tab: { name: 'Vault', at: RECENT }, status: 'ok', dismissed: false }, NOW)
+  assert.equal(ok.kind, 'chip')
+  assert.equal(ok.name, 'Vault')
+  assert.equal(ok.stale, false)
+  assert.equal(ok.busy, false)
+
+  const stale = tabNotice({ desktop: true, connected: true, tab: { name: 'Vault', at: OLD }, status: 'ok' }, NOW)
+  assert.equal(stale.kind, 'chip')
+  assert.equal(stale.stale, true)
+  assert.ok(NOW - Date.parse(OLD) > STALE_MS)
+
+  const rate = tabNotice({ desktop: true, connected: true, tab: { name: 'Vault', at: RECENT }, status: 'rate' }, NOW)
+  assert.equal(rate.kind, 'chip')
+  assert.equal(rate.stale, true)
+  assert.equal(rate.busy, true)
+})
+
+test('tabNotice replaces synced chip with private/setup strip when a previously synced tab is made private', () => {
+  const priv = tabNotice({ desktop: true, connected: true, tab: { name: 'Vault', at: RECENT }, status: 'none', dismissed: false }, NOW)
+  assert.equal(priv.kind, 'strip')
+  assert.equal(priv.action, 'discover')
+  assert.equal(priv.actionLabel, "I've made it public")
+  assert.equal(priv.dismissible, true)
+  assert.doesNotMatch(priv.text, /Vault/)
+  assert.match(priv.text, /premium Currency stash tab isn't public/i)
+  assert.match(priv.text, /auto-sync/i)
+
+  const looking = tabNotice({ desktop: true, connected: true, tab: { name: 'Vault', at: RECENT }, status: 'looking', dismissed: false }, NOW)
+  assert.equal(looking.kind, 'strip')
+  assert.equal(looking.busy, true)
+
+  const nf = tabNotice({ desktop: true, connected: true, tab: { name: 'Vault', at: RECENT }, status: 'not-found', dismissed: false }, NOW)
+  assert.equal(nf.kind, 'strip')
+  assert.equal(nf.actionLabel, 'Look again')
+
+  // Dismissing still hides the strip
+  assert.equal(tabNotice({ desktop: true, connected: true, tab: { name: 'Vault', at: RECENT }, status: 'none', dismissed: true }, NOW), null)
+})
+
+test('nextReadIn schedules 10m for ok, retryAfter for rate, 60s for busy, and null for terminal non-user states', () => {
+  assert.equal(nextReadIn({ state: 'ok' }), TAB_POLL_MS)
+  assert.equal(nextReadIn({ state: 'busy' }), 60_000)
+  assert.equal(nextReadIn({ error: 'rate', retryAfter: 12 }), 60_000)
+  assert.equal(nextReadIn({ error: 'rate', retryAfter: 90 }), 90_000)
+  assert.equal(nextReadIn({ state: 'none' }), null)
+  assert.equal(nextReadIn({ state: 'shared' }), null)
+  assert.equal(nextReadIn({ state: 'crowded' }), null)
+  assert.equal(nextReadIn({ error: 'auth' }), null)
+  assert.equal(DISCOVER_MAX_TRIES, 5)
+})
+
+test('tabAutoCooldown honors persisted syncedAt across reloads and in-memory prevCheck', () => {
+  // Reload 3m after last sync -> defers look and schedules remaining 7m
+  const threeMinAgo = new Date(NOW - 3 * 60_000).toISOString()
+  const recent = tabAutoCooldown({ syncedAt: threeMinAgo }, NOW)
+  assert.deepEqual(recent, { defer: true, status: 'ok', delay: TAB_POLL_MS - 3 * 60_000 })
+
+  // Reload 12m after last sync -> expired, allow auto look
+  const twelveMinAgo = new Date(NOW - 12 * 60_000).toISOString()
+  assert.equal(tabAutoCooldown({ syncedAt: twelveMinAgo }, NOW), null)
+
+  // In-memory terminal check -> defers without polling again in the same session
+  const terminal = tabAutoCooldown({ prevCheck: { at: NOW - 10_000, nextMs: null, status: 'none' } }, NOW)
+  assert.deepEqual(terminal, { defer: true, status: 'none', delay: null })
+})

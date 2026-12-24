@@ -34,14 +34,30 @@ function registerTrade(getWin, getBackendUrl) {
     log: (line) => { try { require('../telemetry.js').installLog('sales', line) } catch (e) { ignored('trade:log', e) } },
   })
   ipcMain.handle('sales:fetch', (_e, p) => salesFetch(p?.league).catch(e => ({ ok: false, error: String(e && e.message || e) })))
+  // Shared session account resolver for Stash -> Merchant and Stash -> Currency tab sync.
+  const { makeAccountResolver } = require('./account.js')
+  const accountResolver = makeAccountResolver({ request: (r) => require('./proxy.js').poeRequest(r) })
   // Stash → Merchant: active Instant Buyout shop listings + inline floor checks under spare: 0.5 headroom.
   const { makeMerchantFetcher, makeMerchantPricer } = require('./merchant.js')
   const merchantFetch = makeMerchantFetcher({
     request: (r) => require('./proxy.js').poeRequest(r),
     budget: require('./budget.js'),
+    account: accountResolver,
     log: (line) => { try { require('../telemetry.js').installLog('merchant', line) } catch (e) { ignored('trade:log', e) } },
   })
-  _resetMerchantAccount = () => merchantFetch.resetAccount()
+  // Stash → Currency tab auto-sync: reads public unpriced currency tab at spare: 0.7 headroom.
+  const { makeCurrencyTabReader } = require('./currencytab.js')
+  const currencyTab = makeCurrencyTabReader({
+    request: (r) => require('./proxy.js').poeRequest(r),
+    budget: require('./budget.js'),
+    account: accountResolver,
+    backendUrl: () => (getBackendUrl ? getBackendUrl() : 'http://127.0.0.1:8210'),
+    log: (line) => { try { require('../telemetry.js').installLog('curtab', line) } catch (e) { ignored('trade:log', e) } },
+  })
+  _resetMerchantAccount = () => { merchantFetch.resetAccount(); currencyTab.reset() }
+  ipcMain.handle('currency-tab:look', (_e, p) => currencyTab.look(p || {}).catch(e => ({ ok: false, error: String(e && e.message || e) })))
+  ipcMain.handle('currency-tab:apply', (_e, p) => currencyTab.apply(p || {}).catch(e => ({ ok: false, error: String(e && e.message || e) })))
+  ipcMain.handle('currency-tab:cancel', () => { currencyTab.cancel(); return { ok: true } })
   const merchantPriceCheck = makeMerchantPricer({
     request: (r) => require('./proxy.js').poeRequest(r),
     budget: require('./budget.js'),

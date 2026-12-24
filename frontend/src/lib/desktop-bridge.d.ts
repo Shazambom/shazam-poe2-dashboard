@@ -42,6 +42,7 @@ interface Window {
     }
     ws: { onFlush: DesktopSubscription; flushed: () => void; exportFile: DesktopCall<[string, string]> }
     sales: { fetch: DesktopCall<[string]> }
+    currencyTab: { look: DesktopCall<[unknown]>; apply: DesktopCall<[unknown]>; cancel: DesktopCall }
     merchant: { fetch: DesktopCall<[unknown]>; priceCheck: DesktopCall<[unknown]>; cancel: DesktopCall<[unknown?]> }
     ee2: { setEnabled: (enabled: boolean) => void; setSearchPrefs: (prefs: unknown) => void; status: DesktopCall }
     clientLog: { onEvent: DesktopSubscription; onStatus: DesktopSubscription; status: DesktopCall }

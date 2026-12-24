@@ -504,3 +504,24 @@ def test_the_new_trade_host_without_an_override_is_the_strict_exchange_policy():
         gateway.policy_for("https://pathofexile2.com/api/trade/exchange/poe2/X").name
         == "trade"
     )
+
+
+def test_currency_tab_spare_07_leaves_a_live_fetch_slot_free_under_real_fetch_rules():
+    """Currency tab sync runs at spare=0.7 on trade-fetch (6:4:10 advertised -> 3:4 local):
+    after 2 hits, spare=0.7 refuses a 3rd background hit so a live-search ping (spare=0) still acquires."""
+    p = _fresh("trade-fetch")
+    p.observe_headers(
+        200,
+        {
+            **FETCH_HEADERS,
+            "X-Rate-Limit-Account-State": "2:4:0,2:12:0",
+            "X-Rate-Limit-Ip-State": "2:4:0,2:300:0,2:10800:0",
+        },
+    )
+    p.penalty_until = 0.0
+    bg = client.post(
+        "/api/ratelimits/acquire", json={"policy": "trade-fetch", "spare": 0.7}
+    ).json()
+    assert bg["ok"] is False and bg["retry_after_s"] > 0
+    live = client.post("/api/ratelimits/acquire", json={"policy": "trade-fetch"}).json()
+    assert live["ok"] is True

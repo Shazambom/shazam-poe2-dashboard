@@ -13,15 +13,23 @@ import { canon } from './canon.js'
 export const isDesktop = typeof window !== 'undefined' && !!window.poe2desktop
 export const hasTradeEngine = typeof window !== 'undefined' && !!window.poe2desktop?.trade
 export const hasMerchant = () => typeof window !== 'undefined' && !!window.poe2desktop?.merchant
+export const hasCurrencyTab = () => typeof window !== 'undefined' && !!window.poe2desktop?.currencyTab?.look
 
 export const connectBridge = () => (isDesktop ? 'desktop' : null)   // 'desktop' | null
+
+let sessionEpoch = 0
+export const getSessionEpoch = () => sessionEpoch
 
 // Returns a promise resolving to { ok, message }. Never rejects.
 export function connectSession() {
   const bridge = connectBridge()
   if (bridge === 'desktop') {
     return window.poe2desktop.connectSession()
-      .then(r => r || { ok: false, message: 'no response' })
+      .then((r) => {
+        const res = r || { ok: false, message: 'no response' }
+        if (res.ok) sessionEpoch++
+        return res
+      })
       .catch(e => ({ ok: false, message: String(e.message || e) }))
   }
   return Promise.resolve({ ok: false, message: 'no bridge' })

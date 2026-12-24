@@ -1,7 +1,7 @@
 import { createStore, useStore } from 'zustand'
 import { ignoredError } from '../lib/ignoredError.js'
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { api, fmt, surface, toast } from '../lib/api.js'
+import { api, fmt, surface, toast, undoToast } from '../lib/api.js'
 import { wealthDigits, stashUnit, STASH_UNITS } from '../lib/wealth.js'
 import { useAutosave } from '../lib/hooks.js'
 import { useStatus, ensureSettings, capitalDirty, registerCapitalEditor } from '../lib/statusStore.js'
@@ -11,13 +11,15 @@ import { flatten } from '../lib/tree.js'
 import { salesStats, relativeTime, rarityOf } from '../lib/sales.js'
 import { holdingWorth } from '../lib/capital.js'
 import { CASH, addAmount, recordPendingEdit, countedFromEdits, capitalEntries, reconcileCapital, cleanQty, parseAmount, stashGroups, netWorth, liquidNetWorth, flipGroup, flipFold, isFolded, groupAccent, isCounted, stashMatches, salesToast, UNGROUPED } from '../lib/stash.js'
+import { DISCOVER_MAX_TRIES, DISCOVER_POLL_MS, TAB_POLL_MS, TIP_DISMISS_KEY, nextReadIn, tabAutoCooldown, tabNotice } from '../lib/currencyTab.js'
 import { diag } from '../lib/diag.js'
-import { hasTradeEngine as isDesktop } from '../lib/session.js'
+import { connectSessionWithToast, getSessionEpoch, hasCurrencyTab, hasTradeEngine as isDesktop } from '../lib/session.js'
 import { nav } from '../lib/nav.js'
 import { useCurrencies } from '../lib/icons.js'
 import ItemCard from './ItemCard.jsx'
 import Cur from './Cur.jsx'
 import CurrencyPicker from './CurrencyPicker.jsx'
+import { CurrencyTabChip, CurrencyTabStrip } from './CurrencyTabNotice.jsx'
 import RefreshButton from './RefreshButton.jsx'
 import Toggle from './Toggle.jsx'
 import Wealth, { Native } from './Wealth.jsx'
@@ -26,9 +28,35 @@ const POLL_MS = 10 * 60 * 1000
 // Last sales fetch per league, kept across tab switches: re-opening the tab must NOT spend another request
 // (the history endpoint penalises for ~1 h and the budget is shared by every machine on the account).
 const lastFetchAt = new Map()
+// Currency tab auto-check state per league across tab switches: { at, nextMs, status, epoch }.
+const tabCheckState = new Map()
+let tabGen = 0
+let holdingsChain = Promise.resolve()
+const enqueueHoldings = (fn) => {
+  const run = holdingsChain.then(fn)
+  holdingsChain = run.catch(() => ignoredError('holdings chain'))
+  return run
+}
+const recordTabCheck = (lg, nextMs, status) => {
+  tabCheckState.set(lg, { at: Date.now(), nextMs, status, epoch: getSessionEpoch() })
+}
+const activeTabCheck = (lg) => {
+  const prev = tabCheckState.get(lg) || null
+  if (prev?.status === 'auth' && prev.epoch !== getSessionEpoch()) {
+    tabCheckState.delete(lg)
+    return null
+  }
+  return prev
+}
+const tabRemainingWait = (lg, syncedAt) => tabAutoCooldown({
+  prevCheck: activeTabCheck(lg),
+  syncedAt,
+})
 const FOLD_KEY = 'arbiter:stash-folded'
 const readFolds = () => { try { return JSON.parse(localStorage.getItem(FOLD_KEY)) || {} } catch { return {} } }
 const writeFolds = (f) => { try { localStorage.setItem(FOLD_KEY, JSON.stringify(f)) } catch { ignoredError('store folded groups') } }
+const readTipDismissed = () => { try { return localStorage.getItem(TIP_DISMISS_KEY) === '1' } catch { return false } }
+const writeTipDismissed = () => { try { localStorage.setItem(TIP_DISMISS_KEY, '1') } catch { ignoredError('store stash tab tip') } }
 
 function createCapitalDraft() {
   const store = createStore(() => null)
@@ -234,26 +262,42 @@ export default function StashView({ league }) {
     const { qty: next, needsSave } = reconcileCapital(base, capitalDirty)
     if (needsSave) await commitCapital(next, { notifyCredit: true }).catch(() => ignoredError('save capital'))
   }
-  const refresh = async (auto = false) => {
-    if (!isDesktop || !sel || activeRefresh.current || useStatus.getState().salesFetching) return
-    if (auto && Date.now() - (lastFetchAt.get(sel) || 0) < POLL_MS) return   // too soon — serve the ledger
+  // ---- currency tab auto-sync state (all hooks stay before early `if (!qty) return`)
+  const canTabSync = hasCurrencyTab()
+  const [prevSel, setPrevSel] = useState(sel)
+  const [tabStatus, setTabStatus] = useState(() => activeTabCheck(sel)?.status || 'idle')
+  const [tabInfo, setTabInfo] = useState(null)
+  const [tipDismissed, setTipDismissed] = useState(readTipDismissed)
+  const [connecting, setConnecting] = useState(false)
+  const tabTimerRef = useRef(null)
+  const discoverTimerRef = useRef(null)
+  if (sel !== prevSel) {
+    setPrevSel(sel)
+    setTabInfo(null)
+    setTabStatus(activeTabCheck(sel)?.status || 'idle')
+  }
+  const effectiveTab = tabInfo || data?.tab || null
+
+  const clearTabTimers = () => {
+    if (tabTimerRef.current) { clearTimeout(tabTimerRef.current); tabTimerRef.current = null }
+    if (discoverTimerRef.current) { clearTimeout(discoverTimerRef.current); discoverTimerRef.current = null }
+  }
+
+  // ---- shared server-side holdings write critical section (serialized across mounts so Sales and Currency tab never overlap)
+  const landHoldings = (work, opts = {}) => enqueueHoldings(() => runLandHoldings(work, opts))
+  const runLandHoldings = async (work, { auto = false, isChanged, reloadSales = false, failMsg, reloadFailMsg, onLanded } = {}) => {
     const token = {}
     activeRefresh.current = token
     const isCurrent = () => mountedRef.current && activeRefresh.current === token && selRef.current === sel
-    setBusy(true)
-    // New sales are credited to the holdings on the server. Send any unsaved edit (including any edit restored
-    // after an earlier failed PUT, or any in-flight save from a previous mount) first and hold all Stash editors
-    // until the fetch settles, so no stale full-balance PUT can race the credit.
     let acquiredFetch = false
     try {
       if (capitalDirty.size && qtyRef.current) save(qtyRef.current)
       const flushed = await flush()
       const priorOk = await useStatus.getState().waitCapital()
-      if (!flushed || !priorOk || capitalDirty.size || !isCurrent()) return
+      if (!flushed || !priorOk || capitalDirty.size || !isCurrent()) return null
       hold()
       useStatus.setState({ salesFetching: true })
       acquiredFetch = true
-      lastFetchAt.set(sel, Date.now())
       const invalidateCapital = (msg) => {
         discard()
         capitalDirty.clear()
@@ -266,30 +310,25 @@ export default function StashView({ league }) {
       }
       let r
       try {
-        r = await window.poe2desktop.sales.fetch(sel)
+        r = await work()
       } catch {
-        // Fetch promise rejected with unknown server ingest status: invalidate all mounted editors
-        // and reload authoritative holdings instead of releasing any pre-fetch full-balance PUT.
-        invalidateCapital(auto ? null : 'Sales fetch failed — reloading holdings…')
-        return
+        invalidateCapital(auto ? null : failMsg)
+        return null
       }
       const current = isCurrent()
-      if (current) setLastFetch({ at: Date.now(), ...r })
-      const hasCredit = !!(r.ok && ((r.credited || 0) > 0 || Object.values(r.added || {}).some(v => v > 0)))
-      if (r.ok) {
-        if (hasCredit) {
+      const changed = !!(r?.ok && isChanged(r))
+      if (r?.ok) {
+        if (changed) {
           let post = null
           let writesBeforeRead = 0
           try {
             await useStatus.getState().waitCapital()
             writesBeforeRead = useStatus.getState().capitalWrites
-            const [cap] = await Promise.all([api.capital(), current ? loadSales(sel) : Promise.resolve()])
+            const [cap] = await Promise.all([api.capital(), reloadSales && current ? loadSales(sel) : Promise.resolve()])
             post = cap
           } catch {
-            // Credit landed on the server, but we couldn't read the new balance: never release an unreconciled
-            // pre-credit snapshot over it, and invalidate all mounted editors until refreshHeader() lands.
-            invalidateCapital('Sales credited — reloading holdings…')
-            return
+            invalidateCapital(reloadFailMsg)
+            return r
           }
           if (isCurrent()) {
             useStatus.setState(st => (st.capitalWrites === writesBeforeRead
@@ -303,10 +342,8 @@ export default function StashView({ league }) {
               else discard()
             }
             refreshHeader()
-            if (!auto) toast(salesToast(r))
+            onLanded?.(r, true)
           } else {
-            // Unmounted or league switched while fetch ran: publish the server's credit (and commit any held
-            // edits from this or any other mount rebased onto it) BEFORE clearing salesFetching.
             let committed = false
             let expectedWrites = writesBeforeRead
             if (capitalDirty.size) {
@@ -325,45 +362,278 @@ export default function StashView({ league }) {
             refreshHeader()
           }
         } else {
-          if (current) await loadSales(sel)
-          if (isCurrent()) {
-            if (!auto) toast(salesToast(r))
-          } else {
-            await commitDetachedEdits()
-          }
+          if (reloadSales && current) await loadSales(sel)
+          if (isCurrent()) onLanded?.(r, false)
+          else await commitDetachedEdits()
         }
       } else {
-        if (current) {
-          if (!auto) toast(r.error === 'rate' ? `Trade site rate limit — try again in ${r.retryAfter || 60}s` : r.error === 'auth' ? 'Connect your PoE session first (Settings → Accounts)' : `Fetch failed: ${r.error}`, false)
-        } else {
-          await commitDetachedEdits()
-        }
+        if (current) onLanded?.(r, false)
+        else await commitDetachedEdits()
       }
+      return r
     } finally {
       if (acquiredFetch) useStatus.setState({ salesFetching: false })
-      if (activeRefresh.current === token) {
-        activeRefresh.current = null
-        if (mountedRef.current) setBusy(false)
-      }
+      if (activeRefresh.current === token) activeRefresh.current = null
       if (acquiredFetch && !activeRefresh.current && !useStatus.getState().capitalStale) release()
     }
   }
+
+  const refresh = async (auto = false) => {
+    if (!isDesktop || !sel || activeRefresh.current || useStatus.getState().salesFetching) return
+    if (auto && Date.now() - (lastFetchAt.get(sel) || 0) < POLL_MS) return   // too soon — serve the ledger
+    setBusy(true)
+    try {
+      await landHoldings(
+        async () => {
+          lastFetchAt.set(sel, Date.now())
+          const r = await window.poe2desktop.sales.fetch(sel)
+          if (mountedRef.current) setLastFetch({ at: Date.now(), ...r })
+          return r
+        },
+        {
+          auto,
+          reloadSales: true,
+          failMsg: 'Sales fetch failed — reloading holdings…',
+          reloadFailMsg: 'Sales credited — reloading holdings…',
+          isChanged: (r) => (r.credited || 0) > 0 || Object.values(r.added || {}).some(v => v > 0),
+          onLanded: (r) => {
+            if (r.ok) {
+              if (!auto) toast(salesToast(r))
+            } else if (!auto) {
+              toast(r.error === 'rate' ? `Trade site rate limit — try again in ${r.retryAfter || 60}s` : r.error === 'auth' ? 'Connect your PoE session first (Settings → Accounts)' : `Fetch failed: ${r.error}`, false)
+            }
+          },
+        },
+      )
+    } finally {
+      if (mountedRef.current) setBusy(false)
+    }
+  }
+
+  const undoTabSync = (previous) => {
+    if (!previous || !Object.keys(previous).length || !qtyRef.current) return
+    const cur = { ...qtyRef.current }
+    for (const [k, v] of Object.entries(previous)) {
+      if (v == null || v <= 0) {
+        recordPendingEdit(capitalDirty, k, { kind: 'remove' })
+        delete cur[k]
+      } else {
+        const s = String(v)
+        recordPendingEdit(capitalDirty, k, { kind: 'count', value: s })
+        cur[k] = s
+      }
+    }
+    setQty(cur)
+    save(cur)
+  }
+
+  const syncTabRef = useRef(null)
+  const scheduleTabCheck = (ms) => {
+    if (tabTimerRef.current) { clearTimeout(tabTimerRef.current); tabTimerRef.current = null }
+    if (ms == null || !mountedRef.current) return
+    tabTimerRef.current = setTimeout(() => {
+      if (document.visibilityState !== 'hidden') syncTabRef.current?.({ auto: true, force: false })
+      else scheduleTabCheck(ms)
+    }, ms)
+  }
+
+  const notifyTabApplied = (r, didChange, auto) => {
+    if (!didChange || r.state !== 'ok') return
+    const replaced = Object.values(r.previous || {}).some((v) => v != null)
+    if (replaced) {
+      undoToast('stash-tab-sync', `Counts updated from ${r.tab}`, () => undoTabSync(r.previous))
+    } else if (!auto) {
+      const n = Object.keys(r.changed || {}).length
+      toast(`Synced ${n} ${n === 1 ? 'currency' : 'currencies'} from ${r.tab}`)
+    }
+  }
+
+  const syncTab = async ({ auto = false, force = false, discover = false } = {}) => {
+    if (!canTabSync || !sel) return null
+    // Never hit /my-account automatically or via ⟳ when the user has never connected a PoE session.
+    if (!discover && !status?.session?.connected && !effectiveTab) return null
+    if (auto) {
+      const wait = tabRemainingWait(sel, effectiveTab?.at || null)
+      if (wait?.defer) {
+        if (mountedRef.current) setTabStatus(wait.status)
+        if (wait.delay != null) scheduleTabCheck(wait.delay)
+        return null
+      }
+    }
+    const gen = ++tabGen
+    const isStill = () => mountedRef.current && tabGen === gen && selRef.current === sel
+    // Step 1: slow network read OUTSIDE any editor hold (user edits and quit-flush stay free).
+    let look
+    try {
+      look = await window.poe2desktop.currencyTab.look({ league: sel })
+    } catch (e) {
+      look = { ok: false, error: String(e?.message || e) }
+    }
+    if (!isStill()) return look
+    if (look?.error === 'cancelled') {
+      if (!discover) scheduleTabCheck(60_000)
+      return look
+    }
+
+    if (!look?.ok) {
+      const st = look?.error === 'auth' ? 'auth' : look?.error === 'rate' ? 'rate' : 'error'
+      const nextMs = nextReadIn(look)
+      recordTabCheck(sel, nextMs, st)
+      setTabStatus(st)
+      if (!discover) scheduleTabCheck(nextMs)
+      if (!auto && !discover && st !== 'auth') {
+        toast(st === 'rate' ? `Trade site rate limit — try again in ${look.retryAfter || 60}s` : `Currency tab sync failed: ${look?.error || 'error'}`, false)
+      }
+      return look
+    }
+
+    if (!look.ready) {
+      const st = look.state || 'none'
+      const nextMs = nextReadIn(look)
+      recordTabCheck(sel, nextMs, st)
+      if (!discover) {
+        setTabStatus(st)
+        scheduleTabCheck(nextMs)
+      }
+      return look
+    }
+
+    // Step 2: fast loopback apply inside the serialized landHoldings critical section.
+    const applied = await landHoldings(
+      async () => {
+        const res = await window.poe2desktop.currencyTab.apply({ league: sel, force })
+        if (!res?.ok && res?.unknownCommit) throw new Error(res.error || 'unknown commit')
+        return res
+      },
+      {
+        auto,
+        failMsg: 'Currency tab sync failed — reloading holdings…',
+        reloadFailMsg: 'Currency tab synced — reloading holdings…',
+        isChanged: (r) => r.state === 'ok' && Object.keys(r.changed || {}).length > 0,
+        onLanded: (r, didChange) => {
+          if (!r?.ok) return
+          const st = r.state || 'none'
+          const nextMs = nextReadIn(r)
+          recordTabCheck(sel, nextMs, st)
+          setTabStatus(st)
+          if (st === 'ok' && r.tab && r.at) setTabInfo({ name: r.tab, at: r.at })
+          if (!discover) scheduleTabCheck(nextMs)
+          notifyTabApplied(r, didChange, auto)
+        },
+      },
+    )
+    if (isStill() && !applied?.ok) {
+      if (!discover) scheduleTabCheck(TAB_POLL_MS)
+      if (!auto && !discover && applied !== null) toast(`Currency tab sync failed: ${applied?.error || 'error'}`, false)
+    }
+    return applied
+  }
+  useLayoutEffect(() => { syncTabRef.current = syncTab })
+
+  const startDiscover = () => {
+    if (!canTabSync || !sel) return
+    clearTabTimers()
+    setTabStatus('looking')
+    const leagueAtStart = sel
+    let attempt = 0
+    const step = async () => {
+      if (!mountedRef.current || selRef.current !== leagueAtStart) return
+      attempt++
+      const res = await syncTab({ auto: false, force: false, discover: true })
+      if (!mountedRef.current || selRef.current !== leagueAtStart) return
+      if (res?.state === 'ok') {
+        scheduleTabCheck(nextReadIn(res))
+        return
+      }
+      if (res?.state === 'shared' || res?.state === 'crowded' || res?.error === 'auth') {
+        setTabStatus(res.error === 'auth' ? 'auth' : res.state)
+        return
+      }
+      if (attempt < DISCOVER_MAX_TRIES) {
+        discoverTimerRef.current = setTimeout(step, DISCOVER_POLL_MS)
+      } else {
+        setTabStatus('not-found')
+        recordTabCheck(leagueAtStart, null, 'not-found')
+      }
+    }
+    step()
+  }
+
+  const doConnect = async () => {
+    if (connecting) return
+    setConnecting(true)
+    try {
+      const res = await connectSessionWithToast(async () => {
+        await useStatus.getState().refresh()
+      })
+      if (res?.ok && mountedRef.current) {
+        tabCheckState.delete(sel)
+        await syncTab({ auto: false, force: false })
+      }
+    } finally {
+      if (mountedRef.current) setConnecting(false)
+    }
+  }
+
+  // Reconnecting via top bar or Merchant clears any stale auth stop so sync resumes immediately.
+  const isConnected = Boolean(status?.session?.connected)
+  const prevConnectedRef = useRef(isConnected)
+  useEffect(() => {
+    const wasConnected = prevConnectedRef.current
+    prevConnectedRef.current = isConnected
+    if (!wasConnected && isConnected && sel && canTabSync) {
+      if (tabCheckState.get(sel)?.status === 'auth') tabCheckState.delete(sel)
+      syncTabRef.current?.({ auto: false, force: false })
+    }
+  }, [isConnected, sel, canTabSync])
+
+  const dismissTip = () => {
+    writeTipDismissed()
+    setTipDismissed(true)
+  }
+
   const currentRefresh = useEffectEvent(() => refresh)
-  const refreshFromTick = useEffectEvent(() => refresh(false))
+  const currentSyncTab = useEffectEvent(() => syncTab)
+  const refreshFromTick = useEffectEvent(async () => {
+    await refresh(false)
+    await syncTab({ auto: false, force: true })
+  })
   // A 10-minute timer while mounted (= while the Stash tab is visible). Desktop only.
   useEffect(() => {
     if (!isDesktop || !sel) return
-    const run = currentRefresh()
-    run(true)
-    const t = setInterval(() => { if (document.visibilityState !== 'hidden') run(true) }, POLL_MS)
+    const runSales = currentRefresh()
+    runSales(true)
+    const t = setInterval(() => { if (document.visibilityState !== 'hidden') runSales(true) }, POLL_MS)
     return () => {
       clearInterval(t)
       activeRefresh.current = null
       setBusy(false)
     }
   }, [sel])
+  // Wait for capital metadata (carrying persisted tab.at) before automatic tab checks so reloads honor cooldown.
+  const hasCapitalData = Boolean(data)
+  useEffect(() => {
+    if (!isDesktop || !sel || !hasCapitalData) return
+    const runTab = currentSyncTab()
+    runTab({ auto: true, force: false })
+    return () => {
+      clearTabTimers()
+      tabGen++
+      if (hasCurrencyTab()) window.poe2desktop.currencyTab.cancel().catch(() => ignoredError('cancel currency tab sync'))
+    }
+  }, [sel, hasCapitalData])
   // Topbar ⟳ = this tab's own refresh (a manual one).
   useEffect(() => { if (tick !== tick0.current) { tick0.current = tick; refreshFromTick() } }, [tick])
+  const tabUi = useMemo(
+    () => tabNotice({
+      desktop: canTabSync,
+      connected: Boolean(status?.session?.connected),
+      tab: effectiveTab,
+      status: tabStatus,
+      dismissed: tipDismissed,
+    }),
+    [canTabSync, status?.session?.connected, effectiveTab, tabStatus, tipDismissed],
+  )
   const prices = sales.prices ?? status?.wealth_prices
   const stats = useMemo(() => salesStats(sales.rows, ref, prices), [sales.rows, ref, prices])
   const byName = useMemo(() => {
@@ -383,6 +653,7 @@ export default function StashView({ league }) {
       <div className="stash-head" ref={headRef}>
         <b>Stash</b>
         <span className="ws-chip" title="Follows the top-bar league; the sales ledger keeps every league">{sel || '—'}</span>
+        <CurrencyTabChip notice={tabUi} />
         {saveState && <span className="save-state">{saveState === 'saving' ? 'saving…' : 'saved ✓'}</span>}
         <div className="stash-addbar">
           <CurrencyPicker value={pick} placeholder="Add currency…" cmd="stash-add" options={currencies} onChange={id => setPick(id || '')} onClear={() => setPick('')} />
@@ -416,6 +687,14 @@ export default function StashView({ league }) {
           })}
         </div>
       </div>
+
+      <CurrencyTabStrip
+        notice={tabUi}
+        busy={connecting || tabStatus === 'looking'}
+        onConnect={doConnect}
+        onDiscover={startDiscover}
+        onDismiss={dismissTip}
+      />
 
       <div className="stash-body">
         <div className="stash-groups">

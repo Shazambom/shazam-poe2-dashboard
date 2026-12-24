@@ -168,9 +168,12 @@ Threading a new user setting all the way through (as `hub_count` did):
 
 ## Testing & validation
 
-- **The one test gate:** `./ops/run-tests.sh` (backend pytest, the feedback bot + opener pytest,
-  frontend + desktop `node --test`, the workspace fuzz, the style lint). The deploy scripts run it
-  first; run it yourself before every commit. Setup once: `python3.12 -m venv .venv-test && source
+- **The one test gate:** `./ops/run-tests.sh` (lint via `ops/lint.sh`, dependency audits via `ops/audit.sh`,
+  then every product test suite via `ops/tests.sh`). Never permanently ignore a CVE in `ops/audit.sh`
+  (owner, 2026-12-23): an unpatched upstream CVE must be actively acknowledged per run with
+  `AUDIT_ACK_UNPATCHED=<CVE-ID>`, and every audit run is appended to gitignored `ops/.audit-runs.log`
+  so the previous acknowledgement stays visible (`ops/lint/audit_check.py` refuses the ack once a fix
+  version ships). The deploy scripts run `ops/run-tests.sh` first; run it yourself before every commit. Setup once: `python3.12 -m venv .venv-test && source
   .venv-test/bin/activate && pip install -r backend/requirements.txt pytest Pillow hypothesis discord.py`.
   The opener fuzz runs ~70 examples per test in the gate; `cd ops/feedback-bot && pytest tests
   --hypothesis-profile=long` for a real soak (3000 each, ~90 s).
@@ -329,7 +332,7 @@ app, no new outbound call (the invite opens in the OS browser); nothing can bill
   `window.poe2desktop.dev.ee2Item({ raw, origin: 'ee2' })` pushes a fixture through the real consumer +
   utilityProcess worker (main refuses it when packaged). Fixtures: `desktop/test/fixtures/ee2/items/*.txt`.
   The CLI form: `node desktop/src/ee2-history/worker.js --stdin --league "Standard" < item.txt`.
-- **Telemetry markers** added: `ee2` (history-*), `ws` (workspace save/undo/flush), `sales`.
+- **Telemetry markers** added: `ee2` (history-*), `ws` (workspace save/undo/flush), `sales`, `curtab`.
 - **Stash tab** (since 2026-10-08 the Stash section — holdings first, then Arbitrage, Strat Calculator — replaces
   "Strategy"; Hold and Top movers (ex-"Positive movers" toggle) sit under Economy, Hold first; screen id `stash`, sub `stash`; was Trading › Sales, then Trading › Stash; the diag marker stays `sales`) — main fetches Merchant History under policy `trade-history`; the backend's `sales` table
   (user migration 5) is the ledger. Only `POST /api/sales/ingest` writes it.
@@ -344,6 +347,18 @@ app, no new outbound call (the invite opens in the OS browser); nothing can bill
   after this rule ships, sales older than that fetch are never credited (the app can't tell which ones the
   typed amount counts). Spending is never debited: the user's next count re-sets the line.
   Tests: `backend/tests/test_sales_credit.py`.
+- **Currency stash tab auto-sync (2026-12-23)** — `desktop/src/trade/currencytab.js` searches the signed-in account's
+  unpriced public currency items (`status: any`, `sale_type: unpriced`, `category: currency`) through the shared
+  `account.js` resolver and `budget.js` (`spare: 0.7`, sequential 10-item fetches, awaited `budget.observe()`, 5 min
+  resume cursor), and posts minimal `{stash, x, y, qty, max, name, base, frame, icon, at}` rows to
+  `POST /api/capital/tab`. `backend/app/currencytab.py` isolates qualifying Currency tabs (all `y == 0`, slot proof
+  `qty > max` or `x > 23`, at least 3 core Currency-group items via `Registry.groups()`, no same-name `(x, y)` collision)
+  and `db.capital_from_tab` upserts only seen currencies using hybrid `qty != prev.qty` tracking (`USER_KV` key
+  `currency_sync_state`) plus monotonic `capital_counted_at` + `_sales_after` so unseen currencies are never touched,
+  uncollected sales stay preserved, and manual edits stand until the tab stack changes or manual refresh (`force=True`)
+  runs. Tests: `backend/tests/test_currencytab.py`, `backend/tests/test_capital_from_tab.py`,
+  `desktop/test/currencytab.test.mjs`, `frontend/test/currency-tab.test.mjs`,
+  `frontend/test/lifecycle/stash-currency-tab.test.jsx`.
 - **Stash groups (2026-10-03)** — holdings group by the game's own Currency Exchange category:
   `currencies.Registry.groups()` reads gamedata's `gold_fees_meta` by metadata id and serves it as
   `group` on `/api/currencies`; an item the exchange doesn't list keeps the trade site's category. No

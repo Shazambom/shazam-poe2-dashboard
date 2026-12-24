@@ -1,23 +1,4 @@
 # The differences the next release intends, checked by ops/regression-diff.py inside
 # desktop/publish-github.sh. It is valid for ONE version, and every line must still match a reported
 # difference. Anything not listed blocks the release. Whole-line comments only.
-version: 0.3.26
-
-# Regime-mismatch retirement fold in digest._fold_rates and board._fold_series eliminates
-# liquid-market repricing lag (e.g. Aldur's Legacy +39% toward live trades), while the
-# synchronized-clock guard in routes._is_cross_speed_phantom drops cross-speed phantom loops.
-# Zero currencies drop to None, zero cards change source, and non-digest rows stay untouched.
-values   *: * -> * (*%)
-busiest  *: busiest * -> *; priced_by * -> *; top * -> *
-cards    *: change_pct * -> *; mid * -> *
-cards    *: change_pct * -> *; mid * -> *; pref_num * -> *; trend_num * -> *
-cards    *: change_pct * -> *
-cards    *: mid * -> *
-market   * (digest): * -> *
-hold     *: *
-loops    exchange-only loop changed: *
-pool     left: *
-pool     joined*: *
-pool     margin changed: *
-pool     score/rank shifts only (margins unchanged): *
-convert  *: *
+version: 0.3.27-beta.1
