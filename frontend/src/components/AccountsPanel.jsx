@@ -76,7 +76,7 @@ export default function AccountsPanel({ onChange }) {
       <h2>Account</h2>
       {sess?.connected ? (
         <p className="notice">Connected{sess.label ? ` · ${sess.label}` : ''} · set {ago(sess.set_at)} · last successful fetch {ago(sess.last_ok)}.
-          {' '}{sess.source !== 'env' && <button type="button" className="btn small" onClick={async () => { mirrorFor = ''; await api.disconnectSession(); clearMerchantShopCache(); await load(); onChange?.() }}>Disconnect</button>}
+          {' '}{sess.source !== 'env' && <button type="button" className="btn small" onClick={async () => { mirrorFor = ''; await api.disconnectSession(); await window.poe2desktop?.disconnectSession?.().catch(() => ignoredError('disconnect trade session')); clearMerchantShopCache(); await load(); onChange?.() }}>Disconnect</button>}
         </p>
       ) : desktop ? (
         <>

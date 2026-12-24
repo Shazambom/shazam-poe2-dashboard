@@ -2,8 +2,9 @@
 // once from app.whenReady. All trade traffic stays in main (Cloudflare/session); the
 // renderer only sends intents and receives pings/state.
 'use strict'
+const path = require('node:path')
 const { ignored } = require('../ignored.js')
-const { ipcMain } = require('electron')
+const { app, ipcMain } = require('electron')
 const { installCloudflareCookieFix } = require('./proxy.js')
 const engine = require('./engine.js')
 
@@ -35,8 +36,12 @@ function registerTrade(getWin, getBackendUrl) {
   })
   ipcMain.handle('sales:fetch', (_e, p) => salesFetch(p?.league).catch(e => ({ ok: false, error: String(e && e.message || e) })))
   // Shared session account resolver for Stash -> Merchant and Stash -> Currency tab sync.
-  const { makeAccountResolver } = require('./account.js')
-  const accountResolver = makeAccountResolver({ request: (r) => require('./proxy.js').poeRequest(r) })
+  const { makeAccountResolver, makeFileAccountStore } = require('./account.js')
+  const accountResolver = makeAccountResolver({
+    request: (r) => require('./proxy.js').poeRequest(r),
+    store: makeFileAccountStore(path.join(app.getPath('userData'), 'trade-account.json')),
+    hasTradeSession: () => require('./proxy.js').hasTrustedTradeSession(),
+  })
   // Stash → Merchant: active Instant Buyout shop listings + inline floor checks under spare: 0.5 headroom.
   const { makeMerchantFetcher, makeMerchantPricer } = require('./merchant.js')
   const merchantFetch = makeMerchantFetcher({

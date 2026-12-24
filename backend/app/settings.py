@@ -47,6 +47,9 @@ DEFAULTS: dict = {
     # Stash: the currency net worth is shown in, a trade id (exalted, chaos, divine, hinekoras-lock, mirror);
     # None = the wealth rule picks (frontend lib/wealth.js stashUnit).
     "stash_unit": None,
+    # Stash: extra public tab names to auto-sync alongside the 8 invisible default specialty tabs
+    # (Currency, Breach, Delirium, Abyss, Fragments, Ritual, Expedition, Essence).
+    "stash_sync_tabs": [],
     # Gold fee model. Per-unit fees come from the game's CurrencyExchange table
     # (GoldPurchaseFee), fetched automatically. `per_unit` is only for manual
     # overrides; `per_ref_unit` is the fallback for items missing from the table.
@@ -368,6 +371,24 @@ def stash_counted(s: dict, currency: str) -> bool:
     """Whether a holding is liquid: the user's Stash switch, else the default."""
     v = (s.get("stash_counted") or {}).get(currency)
     return STASH_COUNTED_BY_DEFAULT if v is None else bool(v)
+
+
+def stash_sync_tabs(s: dict) -> list[str]:
+    """Cleaned, case-insensitively deduplicated extra public stash tab names to auto-sync."""
+    raw = s.get("stash_sync_tabs")
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        name = str(item or "").strip()
+        if not name:
+            continue
+        key = name.casefold()
+        if key not in seen:
+            seen.add(key)
+            out.append(name)
+    return out
 
 
 def hub_count(s: dict) -> int:

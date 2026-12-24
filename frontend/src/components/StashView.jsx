@@ -156,6 +156,13 @@ export default function StashView({ league }) {
   const liquid = syncing ? null : liquidNetWorth(rows, choices, dflt)
   const icons = data?.group_icons || {}
   const unitChoice = useStatus(s => s.settings?.stash_unit) ?? null
+  const storedCustomTabs = useStatus(s => s.settings?.stash_sync_tabs)
+  const [lastStoredTabs, setLastStoredTabs] = useState(storedCustomTabs)
+  const [customTabs, setCustomTabs] = useState(() => storedCustomTabs || [])
+  if (storedCustomTabs !== lastStoredTabs) {
+    setLastStoredTabs(storedCustomTabs)
+    if (storedCustomTabs) setCustomTabs(storedCustomTabs)
+  }
   const pairUnit = stashUnit(total, data?.reference ?? 'exalted', status?.wealth_prices, unitChoice)   // both figures, one scale
   const chooseUnit = (u) => useStatus.getState().saveSettings({ stash_unit: u }).catch(() => toast('Could not save that choice', false))
   const ref = data?.reference ?? 'exalted'
@@ -212,6 +219,8 @@ export default function StashView({ league }) {
   const [sales, setSales] = useState({ rows: [], leagues: [] })
   const [open, setOpen] = useState(null)
   const [busy, setBusy] = useState(false)
+  const [tabBusy, setTabBusy] = useState(false)
+  const tabBusyCountRef = useRef(0)
   const [lastFetch, setLastFetch] = useState(null)
   const mountedRef = useRef(true)
   const selRef = useRef(sel)
@@ -439,16 +448,65 @@ export default function StashView({ league }) {
 
   const notifyTabApplied = (r, didChange, auto) => {
     if (!didChange || r.state !== 'ok') return
+    const tabList = Array.isArray(r.tabs) && r.tabs.length ? r.tabs : [r.tab]
+    const sourceLabel = tabList.length > 1 ? `${tabList.length} stash tabs` : tabList[0]
     const replaced = Object.values(r.previous || {}).some((v) => v != null)
     if (replaced) {
-      undoToast('stash-tab-sync', `Counts updated from ${r.tab}`, () => undoTabSync(r.previous))
+      undoToast('stash-tab-sync', `Counts updated from ${sourceLabel}`, () => undoTabSync(r.previous))
     } else if (!auto) {
       const n = Object.keys(r.changed || {}).length
-      toast(`Synced ${n} ${n === 1 ? 'currency' : 'currencies'} from ${r.tab}`)
+      toast(`Synced ${n} ${n === 1 ? 'currency' : 'currencies'} from ${sourceLabel}`)
     }
   }
 
-  const syncTab = async ({ auto = false, force = false, discover = false } = {}) => {
+  const applyTabSnapshot = async ({ auto = false, force = false, discover = false, reuse = false } = {}) => {
+    const applied = await landHoldings(
+      async () => {
+        const res = await window.poe2desktop.currencyTab.apply({ league: sel, force, reuse })
+        if (!res?.ok && res?.unknownCommit) throw new Error(res.error || 'unknown commit')
+        return res
+      },
+      {
+        auto,
+        failMsg: 'Stash tab sync failed — reloading holdings…',
+        reloadFailMsg: 'Stash tabs synced — reloading holdings…',
+        isChanged: (r) => r.state === 'ok' && Object.keys(r.changed || {}).length > 0,
+        onLanded: (r, didChange) => {
+          if (!r?.ok) return
+          const st = r.state || 'none'
+          if (reuse) {
+            if (st === 'ok' && r.tab && r.at) {
+              const wait = tabAutoCooldown({ syncedAt: r.at })
+              const delay = wait?.delay ?? TAB_POLL_MS
+              recordTabCheck(sel, delay, st)
+              setTabStatus(st)
+              setTabInfo({ name: r.tab, tabs: r.tabs || [r.tab], at: r.at })
+              if (!discover) scheduleTabCheck(delay)
+            } else {
+              const nextMs = nextReadIn(r)
+              recordTabCheck(sel, nextMs, st)
+              setTabStatus(st)
+              if (st === 'none' || st === 'shared') { setTabInfo(null); refreshHeader() }
+              if (!discover) scheduleTabCheck(nextMs)
+            }
+            notifyTabApplied(r, didChange, auto)
+            return
+          }
+          const nextMs = nextReadIn(r)
+          recordTabCheck(sel, nextMs, st)
+          setTabStatus(st)
+          if (st === 'ok' && r.tab && r.at) {
+            setTabInfo({ name: r.tab, tabs: r.tabs || [r.tab], at: r.at })
+          }
+          if (!discover) scheduleTabCheck(nextMs)
+          notifyTabApplied(r, didChange, auto)
+        },
+      },
+    )
+    return applied
+  }
+
+  const syncTab = async ({ auto = false, force = false, discover = false, full = false } = {}) => {
     if (!canTabSync || !sel) return null
     // Never hit /my-account automatically or via ⟳ when the user has never connected a PoE session.
     if (!discover && !status?.session?.connected && !effectiveTab) return null
@@ -465,7 +523,7 @@ export default function StashView({ league }) {
     // Step 1: slow network read OUTSIDE any editor hold (user edits and quit-flush stay free).
     let look
     try {
-      look = await window.poe2desktop.currencyTab.look({ league: sel })
+      look = await window.poe2desktop.currencyTab.look({ league: sel, full })
     } catch (e) {
       look = { ok: false, error: String(e?.message || e) }
     }
@@ -482,7 +540,7 @@ export default function StashView({ league }) {
       setTabStatus(st)
       if (!discover) scheduleTabCheck(nextMs)
       if (!auto && !discover && st !== 'auth') {
-        toast(st === 'rate' ? `Trade site rate limit — try again in ${look.retryAfter || 60}s` : `Currency tab sync failed: ${look?.error || 'error'}`, false)
+        toast(st === 'rate' ? `Trade site rate limit — try again in ${look.retryAfter || 60}s` : `Stash tab sync failed: ${look?.error || 'error'}`, false)
       }
       return look
     }
@@ -499,36 +557,35 @@ export default function StashView({ league }) {
     }
 
     // Step 2: fast loopback apply inside the serialized landHoldings critical section.
-    const applied = await landHoldings(
-      async () => {
-        const res = await window.poe2desktop.currencyTab.apply({ league: sel, force })
-        if (!res?.ok && res?.unknownCommit) throw new Error(res.error || 'unknown commit')
-        return res
-      },
-      {
-        auto,
-        failMsg: 'Currency tab sync failed — reloading holdings…',
-        reloadFailMsg: 'Currency tab synced — reloading holdings…',
-        isChanged: (r) => r.state === 'ok' && Object.keys(r.changed || {}).length > 0,
-        onLanded: (r, didChange) => {
-          if (!r?.ok) return
-          const st = r.state || 'none'
-          const nextMs = nextReadIn(r)
-          recordTabCheck(sel, nextMs, st)
-          setTabStatus(st)
-          if (st === 'ok' && r.tab && r.at) setTabInfo({ name: r.tab, at: r.at })
-          if (!discover) scheduleTabCheck(nextMs)
-          notifyTabApplied(r, didChange, auto)
-        },
-      },
-    )
+    const applied = await applyTabSnapshot({ auto, force, discover, reuse: false })
     if (isStill() && !applied?.ok) {
       if (!discover) scheduleTabCheck(TAB_POLL_MS)
-      if (!auto && !discover && applied !== null) toast(`Currency tab sync failed: ${applied?.error || 'error'}`, false)
+      if (!auto && !discover && applied !== null) toast(`Stash tab sync failed: ${applied?.error || 'error'}`, false)
     }
     return applied
   }
   useLayoutEffect(() => { syncTabRef.current = syncTab })
+
+  const updateCustomTabs = async (nextTabs) => {
+    setCustomTabs(nextTabs)
+    try {
+      await useStatus.getState().saveSettings({ stash_sync_tabs: nextTabs })
+    } catch {
+      if (mountedRef.current) setCustomTabs(useStatus.getState().settings?.stash_sync_tabs || [])
+      toast('Could not save tracked tab names', false)
+      return
+    }
+    if (!canTabSync || !sel || tabStatus === 'auth') return
+    tabCheckState.delete(sel)
+    // Prefer 0-request reapply against the cached main-process snapshot; fall back to a live look only if expired.
+    const reused = await applyTabSnapshot({ auto: false, force: false, discover: false, reuse: true })
+    if (reused?.ok) return
+    if (reused?.error === 'expired') {
+      if (status?.session?.connected) await syncTab({ auto: false, force: false, full: false })
+    } else if (reused !== null) {
+      toast(`Stash tab sync failed: ${reused?.error || 'error'}`, false)
+    }
+  }
 
   const startDiscover = () => {
     if (!canTabSync || !sel) return
@@ -594,10 +651,18 @@ export default function StashView({ league }) {
 
   const currentRefresh = useEffectEvent(() => refresh)
   const currentSyncTab = useEffectEvent(() => syncTab)
-  const refreshFromTick = useEffectEvent(async () => {
-    await refresh(false)
-    await syncTab({ auto: false, force: true })
-  })
+  const refreshAll = async () => {
+    tabBusyCountRef.current += 1
+    setTabBusy(true)
+    try {
+      await refresh(false)
+      await syncTab({ auto: false, force: true, full: false })
+    } finally {
+      tabBusyCountRef.current = Math.max(0, tabBusyCountRef.current - 1)
+      if (mountedRef.current && tabBusyCountRef.current === 0) setTabBusy(false)
+    }
+  }
+  const refreshFromTick = useEffectEvent(refreshAll)
   // A 10-minute timer while mounted (= while the Stash tab is visible). Desktop only.
   useEffect(() => {
     if (!isDesktop || !sel) return
@@ -653,7 +718,14 @@ export default function StashView({ league }) {
       <div className="stash-head" ref={headRef}>
         <b>Stash</b>
         <span className="ws-chip" title="Follows the top-bar league; the sales ledger keeps every league">{sel || '—'}</span>
-        <CurrencyTabChip notice={tabUi} />
+        <CurrencyTabChip
+          notice={tabUi}
+          status={tabStatus}
+          desktop={canTabSync}
+          connected={Boolean(status?.session?.connected)}
+          customTabs={customTabs}
+          onChangeTabs={updateCustomTabs}
+        />
         {saveState && <span className="save-state">{saveState === 'saving' ? 'saving…' : 'saved ✓'}</span>}
         <div className="stash-addbar">
           <CurrencyPicker value={pick} placeholder="Add currency…" cmd="stash-add" options={currencies} onChange={id => setPick(id || '')} onClear={() => setPick('')} />
@@ -742,7 +814,7 @@ export default function StashView({ league }) {
             <span className="ws-chip" title="Sales in the last 24 h / 7 d">{stats.today} today · {stats.week} this week</span>
             <span className="spacer" />
             {lastFetch && <span className="muted sales-last">{lastFetch.ok ? `fetched ${relativeTime(new Date(lastFetch.at).toISOString())}` : lastFetch.error === 'rate' ? 'rate limited' : lastFetch.error === 'auth' ? 'no session' : 'fetch failed'}</span>}
-            {isDesktop && <RefreshButton busy={busy} onClick={() => refresh(false)} title="Fetch the trade site's Merchant History now" />}
+            {isDesktop && <RefreshButton busy={busy || tabBusy} onClick={refreshAll} title="Refresh sales history and stash tabs" />}
           </div>
           {stats.totals.length > 0 && (
             <div className="hint stash-sales-total">total {stats.totals.map((t, i) => (

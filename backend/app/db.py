@@ -772,7 +772,7 @@ def sales_count(league: str | None = None) -> int:
 
 
 COUNTED_AT = "capital_counted_at"  # {currency: when the user last set it, "*": when counting began}
-CURRENCY_SYNC_STATE = "currency_sync_state"  # {by_league: {league: {tab_name, synced_at, slots: {cur: qty}}}}
+CURRENCY_SYNC_STATE = "currency_sync_state"  # {last_league, by_league: {league: {tab_name, tabs, synced_at, slots: {cur: qty}}}}
 
 
 def _now_iso() -> str:
@@ -838,24 +838,36 @@ def set_capital(entries: dict[str, float], counted: list[str] | tuple = ()) -> N
 
 def capital_from_tab(
     league: str,
-    tab_name: str,
+    tab_name: str | None,
     counts: dict[str, tuple[int | float, str | None]],
     *,
+    tabs: list[str] | None = None,
+    preserve_synced_at: bool = False,
     skew_s: float = 0.0,
     force: bool = False,
     now_dt: datetime | None = None,
 ) -> dict[str, Any]:
     """Merge a complete Currency stash tab observation into `capital` in one atomic transaction.
 
-    Structurally never deletes or modifies currencies absent from `counts`. Tracks per-currency last
-    seen tab quantities in `currency_sync_state` (`USER_KV`) and advances `capital_counted_at`
-    monotonically so:
+    Structurally never deletes or modifies currencies absent from `counts`. When `tab_name` is
+    None or empty, clears stored sync metadata for `league` without touching `capital` or
+    `capital_counted_at`. Tracks per-currency last seen tab quantities in `currency_sync_state`
+    (`USER_KV`) and advances `capital_counted_at` monotonically so:
       - first sync stamps `now` (never resurrects historical Merchant sales);
       - unchanged stacks skip overwrites (preserving uncollected sales and manual recounts);
       - changed stacks advance cutoff to `min(now, max(floor, indexed - skew_s))` and add sales
         strictly after `indexed - skew_s` (order-independent with `sales_ingest`, zero double-count);
       - `force=True` snaps to the tab without ever backdating `capital_counted_at`.
     """
+    if not tab_name:
+        if league:
+            with tx() as c:
+                state = _kv_read(c, CURRENCY_SYNC_STATE) or {}
+                by_lg = state.get("by_league")
+                if isinstance(by_lg, dict) and league in by_lg:
+                    del by_lg[league]
+                    _kv_write(c, CURRENCY_SYNC_STATE, state)
+        return {"tab": None, "tabs": [], "at": None, "changed": {}, "previous": {}}
     now = now_dt or datetime.now(UTC)
     now_iso = now.isoformat()
     changed: dict[str, float] = {}
@@ -918,19 +930,33 @@ def capital_from_tab(
 
         # Prune unseen currencies from `slots` only (never from `capital` or `capital_counted_at`)
         # so a currency that leaves the tab and returns later re-syncs cleanly.
+        tab_list = [str(t) for t in (tabs or [tab_name]) if str(t).strip()] or [
+            tab_name
+        ]
+        prev_synced = (by_lg.get(league) or {}).get("synced_at")
+        synced_at = (
+            str(prev_synced) if (preserve_synced_at and prev_synced) else now_iso
+        )
         state["last_league"] = league
         by_lg[league] = {
             "tab_name": tab_name,
-            "synced_at": now_iso,
+            "tabs": tab_list,
+            "synced_at": synced_at,
             "slots": {k: float(v[0]) for k, v in counts.items() if float(v[0]) > 0},
         }
         _kv_write(c, COUNTED_AT, stamps)
         _kv_write(c, CURRENCY_SYNC_STATE, state)
-    return {"tab": tab_name, "at": now_iso, "changed": changed, "previous": previous}
+    return {
+        "tab": tab_name,
+        "tabs": tab_list,
+        "at": synced_at,
+        "changed": changed,
+        "previous": previous,
+    }
 
 
-def currency_sync_meta(league: str) -> dict[str, str] | None:
-    """Last successful Currency tab sync summary `{name, at}` for `league`, or None."""
+def currency_sync_meta(league: str) -> dict[str, Any] | None:
+    """Last successful stash tab sync summary `{name, tabs, at}` for `league`, or None."""
     if not league:
         return None
     state = kv_get(CURRENCY_SYNC_STATE) or {}
@@ -941,7 +967,14 @@ def currency_sync_meta(league: str) -> dict[str, str] | None:
         or not entry.get("synced_at")
     ):
         return None
-    return {"name": str(entry["tab_name"]), "at": str(entry["synced_at"])}
+    name = str(entry["tab_name"])
+    raw_tabs = entry.get("tabs")
+    tabs = (
+        [str(t) for t in raw_tabs if str(t).strip()]
+        if isinstance(raw_tabs, list) and raw_tabs
+        else [name]
+    )
+    return {"name": name, "tabs": tabs, "at": str(entry["synced_at"])}
 
 
 def _sale_time(t: Any) -> datetime | None:

@@ -1,4 +1,4 @@
-// Pure state & schedule logic for Public Currency Stash Tab auto-sync (StashView).
+// Pure state & schedule logic for public specialty + custom stash tab auto-sync (StashView).
 export const TAB_POLL_MS = 10 * 60 * 1000
 export const DISCOVER_POLL_MS = 60 * 1000
 export const DISCOVER_MAX_TRIES = 5
@@ -9,17 +9,17 @@ const STRIP_BY_STATUS = {
   'not-found': {
     action: 'discover',
     actionLabel: 'Look again',
-    text: "Couldn't find a public Currency stash tab yet. Check it is set to Public with no price.",
+    text: "Couldn't find any public Currency or league stash tabs yet. Check they are set to Public with no price.",
   },
   shared: {
     action: 'discover',
     actionLabel: 'Look again',
-    text: 'Give your Currency stash tab a name no other public tab uses.',
+    text: 'Give each public specialty stash tab a name no other public tab uses.',
   },
   crowded: {
     action: 'discover',
     actionLabel: 'Look again',
-    text: 'Too many public unpriced currency items to isolate your Currency stash tab. Make other unpriced tabs private.',
+    text: 'Too many public unpriced stackable items to sync automatically. Make other unpriced tabs private.',
   },
 }
 
@@ -30,9 +30,47 @@ function noneStrip(tab) {
     action: 'discover',
     actionLabel: "I've made it public",
     text: tab?.name
-      ? "Your premium Currency stash tab isn't public. To enable auto-sync, set it to public in game (no price)."
-      : "To enable auto-sync, set your premium Currency stash tab to public in game (no price). Other players can see what's in it.",
+      ? "Your premium Currency or league stash tabs aren't public. To enable auto-sync, set them to public in game (no price)."
+      : "To enable auto-sync, set your premium Currency or league stash tabs to public in game (no price). Other players can see what's in them.",
   }
+}
+
+export function cleanCustomTabs(list) {
+  if (!Array.isArray(list)) return []
+  const out = []
+  const seen = new Set()
+  for (const raw of list) {
+    const name = String(raw ?? '').trim()
+    if (!name) continue
+    const key = name.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(name)
+  }
+  return out
+}
+
+export function addCustomTab(list, raw) {
+  const clean = cleanCustomTabs(list)
+  const name = String(raw ?? '').trim()
+  if (!name) return clean
+  const key = name.toLowerCase()
+  if (clean.some((t) => t.toLowerCase() === key)) return clean
+  return [...clean, name]
+}
+
+export function removeCustomTab(list, target) {
+  const key = String(target ?? '').trim().toLowerCase()
+  return cleanCustomTabs(list).filter((t) => t.toLowerCase() !== key)
+}
+
+// Single owner of whether the header "Tracked tabs" chip/manager may render.
+// Hidden outside desktop, on expired-auth strips, and while an explicit discovery check is running.
+export function canManageTabs({ desktop = false, connected = false, notice = null, status = 'idle', customTabs = [] } = {}) {
+  if (!desktop) return false
+  if (status === 'auth' || status === 'looking') return false
+  if (notice?.kind === 'chip') return true
+  return Boolean(connected || cleanCustomTabs(customTabs).length > 0)
 }
 
 // Decide what StashView should show: a header chip, a setup/error strip, or nothing (never both).
@@ -48,8 +86,8 @@ export function tabNotice({ desktop = false, connected = false, tab = null, stat
       action: 'connect',
       actionLabel: 'Connect PoE account',
       text: tab
-        ? 'PoE session expired. Reconnect to resume Currency tab sync.'
-        : 'Connect your PoE account to auto-sync your Currency tab.',
+        ? 'PoE session expired. Reconnect to resume stash tab sync.'
+        : 'Connect your PoE account to auto-sync your stash tabs.',
     }
   }
 
@@ -58,7 +96,7 @@ export function tabNotice({ desktop = false, connected = false, tab = null, stat
       kind: 'strip',
       busy: true,
       dismissible: false,
-      text: 'Looking for your Currency tab. PoE2 can take a couple of minutes to list it.',
+      text: 'Looking for your public stash tabs. PoE2 can take a couple of minutes to list them.',
     }
   }
 
@@ -67,13 +105,17 @@ export function tabNotice({ desktop = false, connected = false, tab = null, stat
   const problem = STRIP_BY_STATUS[status]
   if (problem) return dismissed ? null : { kind: 'strip', dismissible: true, ...problem }
 
-  // Once a Currency tab has synced and is not reported private/broken, show only the header chip.
+  // Once at least one tab has synced and is not reported private/broken, show only the header chip.
   if (tab && tab.name && tab.at) {
     const parsed = Date.parse(tab.at)
     const stale = status === 'rate' || !Number.isFinite(parsed) || (now - parsed) >= STALE_MS
+    const tabs = Array.isArray(tab.tabs) && tab.tabs.length ? tab.tabs : [tab.name]
+    const label = tabs.length === 1 ? tabs[0] : `${tabs.length} tabs`
     return {
       kind: 'chip',
       name: tab.name,
+      tabs,
+      label,
       at: tab.at,
       stale,
       busy: status === 'rate',
@@ -86,7 +128,7 @@ export function tabNotice({ desktop = false, connected = false, tab = null, stat
     dismissible: true,
     action: 'connect',
     actionLabel: 'Connect PoE account',
-    text: 'Connect your PoE account to auto-sync your Currency tab.',
+    text: 'Connect your PoE account to auto-sync your stash tabs.',
   }
 }
 

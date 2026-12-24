@@ -396,3 +396,120 @@ def test_force_refresh_on_unchanged_stack_preserves_credited_uncollected_sales()
         now_dt=t0 + timedelta(minutes=6),
     )
     assert db.get_capital()["exalted"] == 150.0
+
+
+def test_currency_sync_meta_persists_multiple_tabs_and_stays_compatible_with_legacy_single_tab():
+    t0 = datetime(2026, 12, 24, 18, 0, tzinfo=UTC)
+    res = db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"exalted": (100, _iso(t0))},
+        tabs=["Vault", "23", "Delirium"],
+        now_dt=t0,
+    )
+    assert res["tabs"] == ["Vault", "23", "Delirium"]
+    meta = db.currency_sync_meta(LEAGUE)
+    assert meta == {
+        "name": "Vault",
+        "tabs": ["Vault", "23", "Delirium"],
+        "at": t0.isoformat(),
+    }
+
+    # Legacy v0.3.27 stored entry (tab_name only, no tabs list) still hydrates cleanly
+    db.kv_set(
+        SYNC_KEY,
+        {
+            "last_league": LEAGUE,
+            "by_league": {
+                LEAGUE: {"tab_name": "Vault", "synced_at": t0.isoformat(), "slots": {}}
+            },
+        },
+    )
+    legacy = db.currency_sync_meta(LEAGUE)
+    assert legacy == {"name": "Vault", "tabs": ["Vault"], "at": t0.isoformat()}
+
+
+def test_http_endpoint_uses_saved_stash_sync_tabs_setting_outside_graph_cache():
+    from app import main, settings
+
+    assert settings.DEFAULTS["stash_sync_tabs"] == []
+    assert "stash_sync_tabs" in main.SETTINGS_OUTSIDE_THE_GRAPH
+
+    t0 = datetime.now(UTC) - timedelta(minutes=5)
+    reg = currencies.registry
+    orig_groups = reg.groups
+    orig_ids = dict(reg.by_id)
+    orig_tabs = settings.get_settings().get("stash_sync_tabs", [])
+    try:
+        for tid, nm in [
+            ("exalted", "Exalted Orb"),
+            ("chaos", "Chaos Orb"),
+        ]:
+            reg.by_id.setdefault(tid, currencies.Currency(tid, nm))
+        reg._stems_n = -1
+        fake_groups = {"exalted": "Currency", "chaos": "Currency"}
+        dump_rows = [
+            {
+                "stash": "Dump",
+                "x": 0,
+                "y": 4,
+                "name": "Chaos Orb",
+                "base": "Chaos Orb",
+                "frame": 5,
+                "qty": 15,
+                "max": 20,
+                "at": _iso(t0),
+                "icon": None,
+            }
+        ]
+        body = {
+            "league": LEAGUE,
+            "rows": dump_rows,
+            "force": False,
+            "server_time": None,
+        }
+
+        with (
+            patch.object(reg, "groups", return_value=fake_groups),
+            patch.object(arbitrage, "invalidate_caches") as inv,
+        ):
+            # Without custom tab configured, Dump is ignored (none)
+            settings.save_settings({"stash_sync_tabs": []})
+            r0 = client.post("/api/capital/tab", json=body)
+            assert r0.status_code == 200
+            assert r0.json()["state"] == "none"
+
+            # Saving stash_sync_tabs via PUT /api/settings does NOT invalidate route/graph caches
+            rp = client.put(
+                "/api/settings", json={"patch": {"stash_sync_tabs": ["Dump"]}}
+            )
+            assert rp.status_code == 200
+            assert rp.json()["stash_sync_tabs"] == ["Dump"]
+            assert inv.call_count == 0
+
+            # Now POST /api/capital/tab syncs Dump and surfaces tabs=['Dump']
+            r1 = client.post("/api/capital/tab", json=body)
+            assert r1.status_code == 200
+            d1 = r1.json()
+            assert d1["state"] == "ok"
+            assert d1["tabs"] == ["Dump"]
+            assert d1["auto_tabs"] == []
+            assert d1["changed"] == {"chaos": 15.0}
+
+            # Cached reapply (reapply=True) must preserve original synced_at instead of advancing to now
+            first_at = d1["at"]
+            r2 = client.post("/api/capital/tab", json={**body, "reapply": True})
+            assert r2.status_code == 200
+            assert r2.json()["at"] == first_at
+
+            # Removing the last custom tab + reapply=True clears stale sync metadata
+            settings.save_settings({"stash_sync_tabs": []})
+            r3 = client.post("/api/capital/tab", json={**body, "reapply": True})
+            assert r3.status_code == 200
+            assert r3.json()["state"] == "none"
+            assert db.currency_sync_meta(LEAGUE) is None
+    finally:
+        settings.save_settings({"stash_sync_tabs": orig_tabs})
+        reg.by_id = orig_ids
+        reg._stems_n = -1
+        reg.groups = orig_groups

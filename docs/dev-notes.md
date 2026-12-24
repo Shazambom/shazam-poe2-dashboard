@@ -347,17 +347,24 @@ app, no new outbound call (the invite opens in the OS browser); nothing can bill
   after this rule ships, sales older than that fetch are never credited (the app can't tell which ones the
   typed amount counts). Spending is never debited: the user's next count re-sets the line.
   Tests: `backend/tests/test_sales_credit.py`.
-- **Currency stash tab auto-sync (2026-12-23)** — `desktop/src/trade/currencytab.js` searches the signed-in account's
-  unpriced public currency items (`status: any`, `sale_type: unpriced`, `category: currency`) through the shared
-  `account.js` resolver and `budget.js` (`spare: 0.7`, sequential 10-item fetches, awaited `budget.observe()`, 5 min
-  resume cursor), and posts minimal `{stash, x, y, qty, max, name, base, frame, icon, at}` rows to
-  `POST /api/capital/tab`. `backend/app/currencytab.py` isolates qualifying Currency tabs (all `y == 0`, slot proof
-  `qty > max` or `x > 23`, at least 3 core Currency-group items via `Registry.groups()`, no same-name `(x, y)` collision)
-  and `db.capital_from_tab` upserts only seen currencies using hybrid `qty != prev.qty` tracking (`USER_KV` key
-  `currency_sync_state`) plus monotonic `capital_counted_at` + `_sales_after` so unseen currencies are never touched,
-  uncollected sales stay preserved, and manual edits stand until the tab stack changes or manual refresh (`force=True`)
-  runs. Tests: `backend/tests/test_currencytab.py`, `backend/tests/test_capital_from_tab.py`,
-  `desktop/test/currencytab.test.mjs`, `frontend/test/currency-tab.test.mjs`,
+- **Public stash tab auto-sync (2026-12-23; expanded 2026-12-24)** — `desktop/src/trade/currencytab.js` searches the
+  signed-in account's unpriced public stackable items (`status: any`, `sale_type: unpriced`, `misc_filters.stack_size >= 1`,
+  no category filter — captures currency and stacked fragments/boss keys in one query space while excluding gear,
+  tablets, and waystones) through the shared `account.js` resolver (which persists the resolved account handle to
+  `userData/trade-account.json` and trusts it via `proxy.hasTrustedTradeSession()` when `www.pathofexile.com`'s
+  session-scoped cookie drops on restart, resetting on connect/disconnect/401) and `budget.js` (`spare: 0.7`, `MAX_TAB_IDS = 300`,
+  50-id PoE2 page cap via `sort: stack_size` keyset pagination interleaved with 10-item fetches, incremental
+  `indexed: desc` 1-search+1-fetch steady-state polling with deletion ID-diff cache reuse, 5 min resume cursor, and
+  0-request cached snapshot reapply on custom tab edits), and posts minimal `{stash, x, y, qty, max, name, base, frame, icon, at}`
+  rows to `POST /api/capital/tab`. `backend/app/currencytab.py` auto-detects the 8 invisible default premium specialty
+  tabs (Currency, Breach, Delirium, Abyss, Fragments, Ritual, Expedition, Essences via `slot_proof` `qty > max` or
+  `y == 0 and x > 23` plus game-derived `Registry.groups()`, supporting 2D specialty layouts and `frameType: 0` boss
+  keys) and merges any user-named extra tabs from settings `stash_sync_tabs` (`SETTINGS_OUTSIDE_THE_GRAPH`).
+  `db.capital_from_tab` upserts only seen currencies using hybrid `qty != prev.qty` tracking (`USER_KV` key
+  `currency_sync_state`, storing `tabs` alongside `tab_name`) plus monotonic `capital_counted_at` + `_sales_after` so
+  unseen currencies are never touched, uncollected sales stay preserved, and manual edits stand until the tab stack
+  changes or manual refresh (`force=True`) runs. Tests: `backend/tests/test_currencytab.py`,
+  `backend/tests/test_capital_from_tab.py`, `desktop/test/currencytab.test.mjs`, `frontend/test/currency-tab.test.mjs`,
   `frontend/test/lifecycle/stash-currency-tab.test.jsx`.
 - **Stash groups (2026-10-03)** — holdings group by the game's own Currency Exchange category:
   `currencies.Registry.groups()` reads gamedata's `gold_fees_meta` by metadata id and serves it as

@@ -1,6 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { tabNotice, nextReadIn, tabAutoCooldown, TAB_POLL_MS, DISCOVER_MAX_TRIES, STALE_MS } from '../src/lib/currencyTab.js'
+import {
+  tabNotice,
+  canManageTabs,
+  nextReadIn,
+  tabAutoCooldown,
+  addCustomTab,
+  removeCustomTab,
+  TAB_POLL_MS,
+  DISCOVER_MAX_TRIES,
+  STALE_MS,
+} from '../src/lib/currencyTab.js'
 
 const NOW = Date.parse('2026-12-23T22:20:00Z')
 const RECENT = '2026-12-23T22:18:00Z'
@@ -17,7 +27,7 @@ test('tabNotice renders setup strip with privacy note when no public tab is foun
   assert.equal(n.action, 'discover')
   assert.equal(n.actionLabel, "I've made it public")
   assert.equal(n.dismissible, true)
-  assert.match(n.text, /premium Currency stash tab/i)
+  assert.match(n.text, /Currency or league stash tabs/i)
   assert.match(n.text, /other players can see/i)
   assert.doesNotMatch(n.text, /Other tabs stay manual/i)
 
@@ -51,11 +61,18 @@ test('tabNotice handles looking, notFound, shared, crowded, and auth states', ()
 })
 
 test('tabNotice retires strip once synced and renders fresh or stale chip with tab name', () => {
-  const ok = tabNotice({ desktop: true, connected: true, tab: { name: 'Vault', at: RECENT }, status: 'ok', dismissed: false }, NOW)
+  const ok = tabNotice({ desktop: true, connected: true, tab: { name: 'Vault', tabs: ['Vault'], at: RECENT }, status: 'ok', dismissed: false }, NOW)
   assert.equal(ok.kind, 'chip')
   assert.equal(ok.name, 'Vault')
+  assert.deepEqual(ok.tabs, ['Vault'])
+  assert.equal(ok.label, 'Vault')
   assert.equal(ok.stale, false)
   assert.equal(ok.busy, false)
+
+  const multi = tabNotice({ desktop: true, connected: true, tab: { name: 'Vault', tabs: ['Vault', '23', 'Delirium'], at: RECENT }, status: 'ok', dismissed: false }, NOW)
+  assert.equal(multi.kind, 'chip')
+  assert.deepEqual(multi.tabs, ['Vault', '23', 'Delirium'])
+  assert.equal(multi.label, '3 tabs')
 
   const stale = tabNotice({ desktop: true, connected: true, tab: { name: 'Vault', at: OLD }, status: 'ok' }, NOW)
   assert.equal(stale.kind, 'chip')
@@ -68,6 +85,14 @@ test('tabNotice retires strip once synced and renders fresh or stale chip with t
   assert.equal(rate.busy, true)
 })
 
+test('addCustomTab and removeCustomTab trim, dedupe case-insensitively, and preserve order', () => {
+  assert.deepEqual(addCustomTab([], '  Dump  '), ['Dump'])
+  assert.deepEqual(addCustomTab(['Dump'], 'dump'), ['Dump'])
+  assert.deepEqual(addCustomTab(['Dump'], '   '), ['Dump'])
+  assert.deepEqual(addCustomTab(['Dump'], 'Runes'), ['Dump', 'Runes'])
+  assert.deepEqual(removeCustomTab(['Dump', 'Runes'], 'dump'), ['Runes'])
+})
+
 test('tabNotice replaces synced chip with private/setup strip when a previously synced tab is made private', () => {
   const priv = tabNotice({ desktop: true, connected: true, tab: { name: 'Vault', at: RECENT }, status: 'none', dismissed: false }, NOW)
   assert.equal(priv.kind, 'strip')
@@ -75,7 +100,7 @@ test('tabNotice replaces synced chip with private/setup strip when a previously 
   assert.equal(priv.actionLabel, "I've made it public")
   assert.equal(priv.dismissible, true)
   assert.doesNotMatch(priv.text, /Vault/)
-  assert.match(priv.text, /premium Currency stash tab isn't public/i)
+  assert.match(priv.text, /Currency or league stash tabs aren't public/i)
   assert.match(priv.text, /auto-sync/i)
 
   const looking = tabNotice({ desktop: true, connected: true, tab: { name: 'Vault', at: RECENT }, status: 'looking', dismissed: false }, NOW)
@@ -115,4 +140,13 @@ test('tabAutoCooldown honors persisted syncedAt across reloads and in-memory pre
   // In-memory terminal check -> defers without polling again in the same session
   const terminal = tabAutoCooldown({ prevCheck: { at: NOW - 10_000, nextMs: null, status: 'none' } }, NOW)
   assert.deepEqual(terminal, { defer: true, status: 'none', delay: null })
+})
+
+test('canManageTabs hides manager outside desktop and during auth/looking states', () => {
+  assert.equal(canManageTabs({ desktop: false, connected: true }), false)
+  assert.equal(canManageTabs({ desktop: true, connected: true, status: 'auth', customTabs: ['Dump'] }), false)
+  assert.equal(canManageTabs({ desktop: true, connected: true, status: 'looking', customTabs: ['Dump'] }), false)
+  assert.equal(canManageTabs({ desktop: true, connected: true, status: 'none' }), true)
+  assert.equal(canManageTabs({ desktop: true, connected: false, status: 'idle', customTabs: ['Dump'] }), true)
+  assert.equal(canManageTabs({ desktop: true, connected: false, status: 'idle', customTabs: [] }), false)
 })

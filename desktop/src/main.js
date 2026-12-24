@@ -369,6 +369,11 @@ ipcMain.handle('poe-connect', async () => {
   return r
 })
 
+ipcMain.handle('poe-disconnect', () => {
+  sessionChanged()
+  return { ok: true }
+})
+
 // Notify the Workspace to evict inactive cached <webview> tabs and reload only the active one (paced),
 // avoiding a simultaneous multi-tab burst against GGG's trade-search rate limit after reconnect.
 function reloadTradeWebviews() {

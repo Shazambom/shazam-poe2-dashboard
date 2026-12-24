@@ -8,6 +8,7 @@ const sub = (ch) => (cb) => { const h = (_e, p) => cb(p); ipcRenderer.on(ch, h);
 // one-click connect (see AccountsPanel.jsx).
 contextBridge.exposeInMainWorld('poe2desktop', {
   connectSession: () => ipcRenderer.invoke('poe-connect'),
+  disconnectSession: () => ipcRenderer.invoke('poe-disconnect'),
   getVersion: () => ipcRenderer.invoke('app-version'),
   // Open the PoE login in the user's real browser (where Cloudflare + Steam work),
   // then they paste POESESSID back. Avoids embedding auth in the app.

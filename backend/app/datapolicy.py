@@ -21,7 +21,7 @@ USER_KV = frozenset(
         "signals_ack",  # which fired signals the user has dismissed
         "strat_calc",  # Strategy → Strat Calculator: the session timer, loot and costs
         "capital_counted_at",  # when the user last set each holding (a sale before it is already counted)
-        "currency_sync_state",  # last public Currency stash tab sync state per league (tab name, synced_at, slot qtys)
+        "currency_sync_state",  # last public stash tab sync state per league (tab_name, tabs, synced_at, slot qtys)
     }
 )
 

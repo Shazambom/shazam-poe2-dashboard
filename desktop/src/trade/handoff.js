@@ -100,8 +100,9 @@ function makeHandoff({ hasSession, openPage, now = Date.now, log = () => {} }) {
   const refused = () => { ok = false; doubt = true }
   // The user signed in (or out): hand over again at the next request, whatever was learnt before.
   const reset = () => { gen++; ok = false; doubt = false; lastTry = -Infinity; lastNo = -Infinity; lastOpen = -Infinity }
+  const isTrusted = () => !doubt
 
-  return { ensure, refused, reset }
+  return { ensure, refused, reset, isTrusted }
 }
 
 // --- how a handoff page ends ---------------------------------------------------------------------------

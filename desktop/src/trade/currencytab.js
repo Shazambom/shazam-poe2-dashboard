@@ -1,7 +1,9 @@
-// Stash -> Currency tab auto-sync: reads the player's public unpriced currency listings through
-// their logged-in session under the shared rate budget at spare: 0.7 (leaving >=1 slot free for
-// live search on every window), keeps complete sanitized rows in main memory, and posts them
-// loopback to POST /api/capital/tab inside StashView's short apply critical section.
+// Stash -> public specialty + custom tab auto-sync: reads the player's public unpriced stackable
+// listings through their logged-in session under the shared rate budget at spare: 0.7 (leaving >=1
+// slot free for live search on every window), uses stack_size keyset pagination (50-id PoE2 cap)
+// with incremental indexed-desc delta polling and deletion ID-diff reuse, keeps complete sanitized
+// rows in main memory, and posts them loopback to POST /api/capital/tab inside StashView's short
+// apply critical section.
 'use strict'
 const { backendFetch } = require('../local-backend.js')
 const { budgeted } = require('./budget.js')
@@ -16,21 +18,40 @@ const {
 const { TRADE_BASE, TRADE_API, FETCH_MAX } = require('./urls.js')
 
 const TAB_SPARE = 0.7              // measured: 0.5 starves live pings ~3.8s on 6:4:10; 0.7 leaves 0.0s
-const MAX_TAB_IDS = 200            // desc (100) U asc (100); >200 refuses as 'crowded' rather than guessing
-const READ_DEADLINE_MS = 120_000   // max wall time spent waiting on our own budget per look
+const PAGE_MAX = 50                // measured live on pathofexile2.com: search returns at most 50 ids
+const MAX_TAB_IDS = 300            // exact 30-fetch burst ceiling of 100:300:300 at spare: 0.7
+const MAX_SEARCH_CALLS = 16        // hard cap on searches per look
+const READ_DEADLINE_MS = 180_000   // max wall time waiting on our own budget per look
 const WAIT_CAP_MS = 10_000
 const CURSOR_TTL_MS = 5 * 60_000
+const SNAPSHOT_REUSE_MS = 15 * 60_000
+const FULL_SYNC_MS = 3 * 60 * 60_000
+const DELTA_OVERLAP_MS = 60_000
 const MAX_CURSORS = 4
 const CURRENCY_FRAME = 5
+const NORMAL_FRAME = 0
+
+/** @type {import('./budget.js').Budgeted} */
+const INCOMPLETE = Object.freeze({ ok: false, error: 'incomplete' })
 
 // The ONE sanctioned query builder omitting INSTANT_BUYOUT: unpriced public stash items are
-// never securable. Pinned by desktop/test/currencytab.test.mjs.
-function tabQuery(account, dir = 'desc') {
+// never securable. Uses misc_filters.stack_size >= 1 (no category filter) to capture currency
+// and stacked fragments/boss keys in one query space while excluding gear, tablets, and waystones.
+// Pinned by desktop/test/currencytab.test.mjs.
+function tabQuery(account, opts = {}) {
+  const { sortBy = 'indexed', dir = 'desc', stackMin = 1, stackMax = null } =
+    typeof opts === 'string' ? { dir: opts } : (opts || {})
+  const stackSize = { min: Math.max(1, Math.trunc(Number(stackMin) || 1)) }
+  if (stackMax != null && Number.isFinite(Number(stackMax))) {
+    stackSize.max = Math.max(stackSize.min, Math.trunc(Number(stackMax)))
+  }
+  const sortKey = sortBy === 'stack_size' ? 'stack_size' : 'indexed'
+  const sortDir = dir === 'asc' ? 'asc' : 'desc'
   return {
     query: {
       status: { option: 'any' },
       filters: {
-        type_filters: { filters: { category: { option: 'currency' } } },
+        misc_filters: { filters: { stack_size: stackSize } },
         trade_filters: {
           filters: {
             account: { input: account },
@@ -39,18 +60,20 @@ function tabQuery(account, dir = 'desc') {
         },
       },
     },
-    sort: { indexed: dir === 'asc' ? 'asc' : 'desc' },
+    sort: { [sortKey]: sortDir },
   }
 }
 
 const str = (v) => (typeof v === 'string' ? v.trim() : '')
 
-function validCurrencyItem(x) {
+function validExchangeItem(x) {
   if (!x || x.gone === true) return false
   const ls = x.listing
   const it = x.item
   if (!ls || !it || ls.price != null) return false
-  if (it.frameType !== CURRENCY_FRAME || str(it.name) || it.identified === false) return false
+  if ((it.frameType !== CURRENCY_FRAME && it.frameType !== NORMAL_FRAME) || str(it.name) || it.identified === false) {
+    return false
+  }
   return !(Array.isArray(it.sockets) && it.sockets.length > 0)
 }
 
@@ -64,12 +87,13 @@ function validStashCoords(stashObj) {
 
 function itemQuantities(it) {
   const max = Number.isFinite(Number(it.maxStackSize)) ? Math.max(0, Math.trunc(Number(it.maxStackSize))) : 0
+  if (it.frameType !== CURRENCY_FRAME && max <= 0) return null
   const qty = Number.isFinite(Number(it.stackSize)) ? Math.trunc(Number(it.stackSize)) : (max > 0 ? 1 : 0)
   return qty > 0 ? { qty, max } : null
 }
 
 function projectTabRow(x) {
-  if (!validCurrencyItem(x)) return null
+  if (!validExchangeItem(x)) return null
   const coords = validStashCoords(x.listing.stash)
   const counts = itemQuantities(x.item)
   if (!coords || !counts) return null
@@ -81,13 +105,13 @@ function projectTabRow(x) {
     ...counts,
     name: typeLine || baseType,
     base: baseType,
-    frame: CURRENCY_FRAME,
+    frame: x.item.frameType,
     icon: str(x.item.icon) || null,
     at: str(x.listing.indexed) || null,
   }
 }
 
-// Keep ONLY minimal currency fields for backend tab isolation; strip account, whisper, tokens, mods.
+// Keep ONLY minimal currency/fragment fields for backend tab isolation; strip account, whisper, tokens, mods.
 function projectTabRows(json, expectedIds = []) {
   const raw = Array.isArray(json?.result) ? json.result : null
   if (!raw) return { rows: [], mapped: [], missingIds: [...expectedIds] }
@@ -113,6 +137,24 @@ function advanceIso(iso, elapsedMs) {
   if (!iso) return null
   const baseMs = Date.parse(iso)
   return Number.isFinite(baseMs) ? new Date(baseMs + Math.max(0, elapsedMs)).toISOString() : iso
+}
+
+function maxIndexedMsOf(rowsById) {
+  let maxMs = 0
+  for (const row of rowsById.values()) {
+    const ms = row?.at ? Date.parse(row.at) : NaN
+    if (Number.isFinite(ms) && ms > maxMs) maxMs = ms
+  }
+  return maxMs
+}
+
+function minBatchIndexedMs(mapped) {
+  let minMs = Infinity
+  for (const row of mapped) {
+    const ms = row?.at ? Date.parse(row.at) : NaN
+    if (Number.isFinite(ms) && ms < minMs) minMs = ms
+  }
+  return minMs
 }
 
 // Wrap budget so every acquire awaits the previous observe() promise before judging headroom.
@@ -147,6 +189,39 @@ async function defaultPostBackend(url, body) {
   return r.json()
 }
 
+function nextPendingBatch(ids, rowsById, rootSearchId) {
+  const batch = []
+  for (const id of ids) {
+    if (rowsById.has(id)) continue
+    batch.push(id)
+    if (batch.length >= FETCH_MAX) break
+  }
+  return batch.length ? { searchId: rootSearchId, ids: batch } : null
+}
+
+function addPageIds(cur, ids) {
+  for (const id of ids) cur.ids.add(id)
+}
+
+function findCachedPivot(ids, rowsById, knownRows) {
+  for (let i = ids.length - 1; i >= 0; i--) {
+    const id = ids[i]
+    if (!rowsById.has(id) && !knownRows?.has(id)) return null
+    const row = rowsById.get(id) || knownRows?.get(id)
+    if (row?.qty > 0) return row.qty
+  }
+  return null
+}
+
+function isRangeNarrowed(lo, hi, pLo, pHi) {
+  if (pLo == null || pHi == null || pLo > pHi) return false
+  return pLo > lo || hi == null || pHi < hi
+}
+
+function validSearchId(id) {
+  return Boolean(id) && SEARCH_ID.test(String(id))
+}
+
 /**
  * @param {{
  *   request: (req: any) => Promise<any>,
@@ -175,165 +250,427 @@ function makeCurrencyTabReader({
   const bDeps = { request, budget: orderedBudget, ready }
   let drop = new AbortController()
   let sessionGen = 1
-  const inFlight = new Map()   // league -> Promise
-  const cursors = new Map()    // `${league}|${acctLower}` -> { searchId, ids, total, rowsById, date, at }
-  const completed = new Map()  // league -> { rows, serverTime, total, at, gen }
+  const inFlight = new Map()  // league -> { promise, full }
+  const cursors = new Map()   // `${league}|${acctLower}` -> { ids, rootSearchId, total, rowsById, date, at }
+  const snapshots = new Map() // `${league}|${acctLower}` -> { rowsById, total, maxIndexedMs, date, fullAt, at, gen }
+  const completed = new Map() // league -> { rows, serverTime, total, at, gen, consumed }
 
-  function pruneMap(map, t) {
-    for (const [k, v] of map) if (t - v.at > CURSOR_TTL_MS) map.delete(k)
+  function pruneMap(map, t, ttl = CURSOR_TTL_MS) {
+    for (const [k, v] of map) if (t - v.at > ttl) map.delete(k)
     while (map.size > MAX_CURSORS) map.delete(map.keys().next().value)
   }
 
-  async function budgetedLoop(policy, req, signal, deadline) {
+  function clearLeagueCache(lg, cursorKey) {
+    completed.delete(lg)
+    if (cursorKey) {
+      cursors.delete(cursorKey)
+      snapshots.delete(cursorKey)
+    }
+  }
+
+  function noteAuthFailure(cursorKey) {
+    account.reset()
+    if (cursorKey) {
+      cursors.delete(cursorKey)
+      snapshots.delete(cursorKey)
+    }
+  }
+
+  function checkRootTotal(total, lg, cursorKey) {
+    if (total === 0) {
+      clearLeagueCache(lg, cursorKey)
+      log('look status=200 total=0 state=none')
+      return { ok: true, ready: false, state: 'none', total: 0 }
+    }
+    if (total > MAX_TAB_IDS) {
+      clearLeagueCache(lg, cursorKey)
+      log(`look status=200 total=${total} state=crowded`)
+      return { ok: true, ready: false, state: 'crowded', total }
+    }
+    return null
+  }
+
+  async function waitLocalRate(r, signal, deadline, onLocalWait) {
+    if (onLocalWait) {
+      const w = await onLocalWait()
+      if (signal.aborted) return CANCELLED
+      if (w?.err) return w.err
+      if (w?.worked) return null
+    }
+    const remaining = deadline - now()
+    if (remaining <= 0) return r
+    const ms = Math.min(WAIT_CAP_MS, remaining, Math.max(250, (Number(r.retryAfter) || 2) * 1000))
+    await wait(ms, signal)
+    return signal.aborted ? CANCELLED : null
+  }
+
+  async function budgetedLoop(policy, req, signal, deadline, onLocalWait = null) {
     for (;;) {
       if (signal.aborted) return CANCELLED
       const r = await budgeted(bDeps, policy, req, { spare: TAB_SPARE })
       if (signal.aborted) return CANCELLED
       // Only wait out refusals from our own local budget (status == null). Never retry a real 429.
       if (!r.ok && r.error === 'rate' && r.status == null) {
-        const remaining = deadline - now()
-        if (remaining <= 0) return r
-        const ms = Math.min(WAIT_CAP_MS, remaining, Math.max(250, (Number(r.retryAfter) || 2) * 1000))
-        await wait(ms, signal)
-        if (signal.aborted) return CANCELLED
+        const stop = await waitLocalRate(r, signal, deadline, onLocalWait)
+        if (stop) return stop
         continue
       }
       return r
     }
   }
 
-  async function searchPage(acct, dir, home, searchPath, signal, deadline) {
+  async function runSearch(acct, qOpts, ctx, onLocalWait = null) {
+    if (ctx.searchState.count >= MAX_SEARCH_CALLS) return INCOMPLETE
+    ctx.searchState.count++
     const res = await budgetedLoop(SEARCH_POLICY, {
-      method: 'POST', path: searchPath, body: tabQuery(acct, dir), referer: home,
-    }, signal, deadline)
+      method: 'POST', path: ctx.searchPath, body: tabQuery(acct, qOpts), referer: ctx.home,
+    }, ctx.signal, ctx.deadline, onLocalWait)
     if (!res.ok) {
-      if (res.error === 'auth') account.reset()
-      log(`look status=${res.status ?? res.error} step=search-${dir}`)
+      if (res.error === 'auth') noteAuthFailure(ctx.cursorKey)
+      log(`look status=${res.status ?? res.error} step=search`)
     }
     return res
   }
 
-  async function startSearch(lg, acct, home, searchPath, signal, deadline) {
-    const s1 = await searchPage(acct, 'desc', home, searchPath, signal, deadline)
-    if (!s1.ok) return { done: s1 }
-    const p1 = searchIdsOf(s1.data)
-    if (p1.total === 0) {
-      completed.delete(lg)
-      log('look status=200 total=0 state=none')
-      return { done: { ok: true, ready: false, state: 'none', total: 0 } }
-    }
-    if (p1.total > MAX_TAB_IDS) {
-      completed.delete(lg)
-      log(`look status=200 total=${p1.total} state=crowded`)
-      return { done: { ok: true, ready: false, state: 'crowded', total: p1.total } }
-    }
-    if (!p1.searchId || !SEARCH_ID.test(String(p1.searchId))) {
-      return { done: { ok: false, error: 'incomplete' } }
-    }
-    const ids = [...p1.ids]
-    let dateHeader = s1.date || null
-    if (p1.total > ids.length) {
-      const s2 = await searchPage(acct, 'asc', home, searchPath, signal, deadline)
-      if (!s2.ok) return { done: s2 }
-      const seen = new Set(ids)
-      for (const id of searchIdsOf(s2.data).ids) if (!seen.has(id)) { seen.add(id); ids.push(id) }
-      dateHeader = s2.date || dateHeader
-    }
-    if (ids.length !== p1.total) {
-      log(`look incomplete unique=${ids.length} total=${p1.total}`)
-      return { done: { ok: false, error: 'incomplete' } }
-    }
-    return { cur: { searchId: p1.searchId, ids, total: p1.total, rowsById: new Map(), date: dateHeader, at: now() } }
+  function handleFetchFailure(f, allowLocalWait, cursorKey) {
+    if (!allowLocalWait && f.error === 'rate' && f.status == null) return { skipped: true }
+    if (f.error === 'auth') noteAuthFailure(cursorKey)
+    else if (f.status === 400 || f.status === 404) cursors.delete(cursorKey)
+    return { err: f }
   }
 
-  async function fetchRemaining(cur, cursorKey, home, signal, startGen, deadline) {
-    const pendingIds = cur.ids.filter((id) => !cur.rowsById.has(id))
-    for (let i = 0; i < pendingIds.length; i += FETCH_MAX) {
-      if (signal.aborted || sessionGen !== startGen) return CANCELLED
-      const batch = pendingIds.slice(i, i + FETCH_MAX)
-      const f = await budgetedLoop(FETCH_POLICY, {
-        method: 'GET',
-        path: `${TRADE_API}/fetch/${batch.join(',')}?query=${cur.searchId}&realm=poe2`,
-        referer: `${home}/${cur.searchId}`,
-      }, signal, deadline)
-      if (!f.ok) {
-        if (f.error === 'auth') { account.reset(); cursors.delete(cursorKey) }
-        else if (f.status === 400 || f.status === 404) cursors.delete(cursorKey)
-        log(`look status=${f.status ?? f.error} step=fetch fetched=${cur.rowsById.size}/${cur.total}`)
-        return f
+  async function fetchOneBatch(batch, searchId, rowsById, ctx, allowLocalWait = true) {
+    if (ctx.signal.aborted || sessionGen !== ctx.startGen) return { err: CANCELLED }
+    const req = {
+      method: 'GET',
+      path: `${TRADE_API}/fetch/${batch.join(',')}?query=${searchId}&realm=poe2`,
+      referer: `${ctx.home}/${searchId}`,
+    }
+    const f = allowLocalWait
+      ? await budgetedLoop(FETCH_POLICY, req, ctx.signal, ctx.deadline)
+      : await budgeted(bDeps, FETCH_POLICY, req, { spare: TAB_SPARE })
+    if (ctx.signal.aborted || sessionGen !== ctx.startGen) return { err: CANCELLED }
+    if (!f.ok) return handleFetchFailure(f, allowLocalWait, ctx.cursorKey)
+    const { mapped, missingIds } = projectTabRows(f.data, batch)
+    if (missingIds.length > 0) {
+      cursors.delete(ctx.cursorKey)
+      return { err: INCOMPLETE }
+    }
+    for (let j = 0; j < batch.length; j++) rowsById.set(batch[j], mapped[j] || null)
+    return { date: f.date || null, mapped }
+  }
+
+  async function fetchPending(cur, ctx) {
+    for (;;) {
+      const next = nextPendingBatch(cur.ids, cur.rowsById, cur.rootSearchId)
+      if (!next) return null
+      const res = await fetchOneBatch(next.ids, next.searchId, cur.rowsById, ctx, true)
+      if (res.err) {
+        log(`look status=${res.err.status ?? res.err.error} step=fetch fetched=${cur.rowsById.size}/${cur.total}`)
+        return res.err
       }
-      const { mapped, missingIds } = projectTabRows(f.data, batch)
-      if (missingIds.length > 0) {
-        cursors.delete(cursorKey)
-        log(`look incomplete missing=${missingIds.length}`)
-        return { ok: false, error: 'incomplete' }
-      }
-      for (let j = 0; j < batch.length; j++) cur.rowsById.set(batch[j], mapped[j] || null)
-      if (f.date) cur.date = f.date
+      if (res.date) cur.date = res.date
       cur.at = now()
     }
-    return null
   }
 
-  async function runLook(lg, signal, startGen) {
+  async function resolvePivot(ids, searchId, cur, knownRows, ctx) {
+    if (!ids.length) return { pivot: null }
+    const cached = findCachedPivot(ids, cur.rowsById, knownRows)
+    if (cached != null) return { pivot: cached }
+    const tailBatch = ids.slice(-FETCH_MAX).filter((id) => !cur.rowsById.has(id) && !knownRows?.has(id))
+    if (tailBatch.length) {
+      const r = await fetchOneBatch(tailBatch, searchId, cur.rowsById, ctx, true)
+      if (r.err) return { err: r.err }
+      if (r.date) cur.date = r.date
+      cur.at = now()
+    }
+    return { pivot: findCachedPivot(ids, cur.rowsById, knownRows) }
+  }
+
+  function makeCooldownDrainer(ctx) {
+    if (ctx.knownRows) return null
+    return async () => {
+      const next = nextPendingBatch(ctx.cur.ids, ctx.cur.rowsById, ctx.cur.rootSearchId)
+      if (!next) return { worked: false }
+      const r = await fetchOneBatch(next.ids, next.searchId, ctx.cur.rowsById, ctx, false)
+      if (r.err) return { err: r.err }
+      if (r.skipped) return { worked: false }
+      if (r.date) ctx.cur.date = r.date
+      ctx.cur.at = now()
+      return { worked: true }
+    }
+  }
+
+  async function searchBucketSide(lo, hi, dir, ctx, onCooldown, reusedPage = null) {
+    if (reusedPage) return { page: reusedPage }
+    // When lo === hi every matching item has identical stack_size, so sort by indexed to cover up to 100 ties.
+    const sortBy = hi != null && lo === hi ? 'indexed' : 'stack_size'
+    const res = await runSearch(
+      ctx.acct,
+      { sortBy, dir, stackMin: lo, stackMax: hi },
+      ctx, onCooldown,
+    )
+    if (!res.ok) return { done: res }
+    if (res.date) ctx.cur.date = res.date
+    return { page: searchIdsOf(res.data) }
+  }
+
+  async function splitSubRange(lo, hi, pLo, pHi, pDesc, pAsc, ctx) {
+    if (isRangeNarrowed(lo, hi, pLo, pHi)) {
+      const canReuse = pLo < pHi
+      const reuseDesc = canReuse && hi != null && pHi === hi ? pDesc : null
+      const reuseAsc = canReuse && pLo === lo ? pAsc : null
+      return enumerateRange(pLo, pHi, false, ctx, { desc: reuseDesc, asc: reuseAsc })
+    }
+    if (hi != null && lo >= hi) return { done: INCOMPLETE }
+    const mid = hi != null ? Math.floor((lo + hi) / 2) : Math.max(lo + 1, (pLo || lo) * 2)
+    const left = await enumerateRange(lo, mid, false, ctx)
+    if (left.done) return left
+    return enumerateRange(mid + 1, hi, false, ctx)
+  }
+
+  function recordDescRoot(pDesc, isRoot, cur, lg, cursorKey) {
+    if (isRoot) {
+      const term = checkRootTotal(pDesc.total, lg, cursorKey)
+      if (term) return { done: term }
+      cur.total = pDesc.total
+    }
+    if (pDesc.total === 0) return { skip: true }
+    if (!validSearchId(pDesc.searchId)) return { done: INCOMPLETE }
+    if (isRoot && !cur.rootSearchId) cur.rootSearchId = pDesc.searchId
+    addPageIds(cur, pDesc.ids)
+    return { skip: pDesc.ids.length >= pDesc.total || (cur.total > 0 && cur.ids.size >= cur.total) }
+  }
+
+  function recordAscPage(pAsc, pDesc, _isRoot, cur) {
+    if (!validSearchId(pAsc.searchId)) return { done: INCOMPLETE }
+    addPageIds(cur, pAsc.ids)
+    const bucketSeen = new Set([...pDesc.ids, ...pAsc.ids])
+    const bucketTotal = Math.min(pDesc.total, pAsc.total)
+    return { skip: bucketSeen.size >= bucketTotal || (cur.total > 0 && cur.ids.size >= cur.total) }
+  }
+
+  // Enumerate all IDs in [lo, hi] using keyset stack_size pagination (<=4 searches for 147 items).
+  async function enumerateRange(lo, hi, isRoot, ctx, reused = null) {
+    const { cur, knownRows, lg, cursorKey } = ctx
+    const onCooldown = makeCooldownDrainer(ctx)
+
+    const desc = await searchBucketSide(lo, hi, 'desc', ctx, onCooldown, reused?.desc || null)
+    if (desc.done) return desc
+    const pDesc = desc.page
+    const dStep = recordDescRoot(pDesc, isRoot, cur, lg, cursorKey)
+    if (dStep.done) return { done: dStep.done }
+    if (dStep.skip) return { ok: true }
+
+    const asc = await searchBucketSide(lo, hi, 'asc', ctx, onCooldown, reused?.asc || null)
+    if (asc.done) return asc
+    const pAsc = asc.page
+    const aStep = recordAscPage(pAsc, pDesc, isRoot, cur)
+    if (aStep.done) return { done: aStep.done }
+    if (aStep.skip) return { ok: true }
+
+    const hiRes = await resolvePivot(pDesc.ids, pDesc.searchId, cur, knownRows, ctx)
+    if (hiRes.err) return { done: hiRes.err }
+    const loRes = await resolvePivot(pAsc.ids, pAsc.searchId, cur, knownRows, ctx)
+    if (loRes.err) return { done: loRes.err }
+    return splitSubRange(lo, hi, loRes.pivot, hiRes.pivot, pDesc, pAsc, ctx)
+  }
+
+  function finishReady(lg, cursorKey, rowsById, orderedIds, dateHeader, startGen, fullAt) {
+    const allRows = orderedIds.map((id) => rowsById.get(id)).filter(Boolean)
+    const t = now()
+    const total = orderedIds.length
+    const payload = { rows: allRows, serverTime: toIsoDate(dateHeader), total, at: t, gen: startGen, consumed: false }
+    cursors.delete(cursorKey)
+    completed.set(lg, payload)
+    snapshots.set(cursorKey, {
+      rowsById: new Map(orderedIds.map((id) => [id, rowsById.get(id) ?? null])),
+      total,
+      maxIndexedMs: maxIndexedMsOf(rowsById),
+      date: dateHeader,
+      fullAt,
+      at: t,
+      gen: startGen,
+    })
+    log(`look status=200 total=${total} rows=${allRows.length}`)
+    return { ok: true, ready: true, state: 'ready', total, count: allRows.length }
+  }
+
+  async function fetchFreshPrefix(p1, snap, dateIn, ctx) {
+    const freshRowsById = new Map()
+    let dateHeader = dateIn
+    const cutoffMs = snap.maxIndexedMs - DELTA_OVERLAP_MS
+    for (let i = 0; i < p1.ids.length; i += FETCH_MAX) {
+      const batch = p1.ids.slice(i, i + FETCH_MAX)
+      const r = await fetchOneBatch(batch, p1.searchId, freshRowsById, ctx, true)
+      if (r.err) return { err: r.err }
+      if (r.date) dateHeader = r.date
+      if (freshRowsById.size >= p1.total || minBatchIndexedMs(r.mapped) < cutoffMs) {
+        return { freshRowsById, dateHeader, complete: true }
+      }
+    }
+    return { freshRowsById, dateHeader, complete: false }
+  }
+
+  async function reconcileDeleted(p1, snap, freshRowsById, dateHeader, ctx) {
+    const knownRows = new Map(snap.rowsById)
+    for (const [id, row] of freshRowsById) knownRows.set(id, row)
+    const diffCur = { ids: new Set(), rootSearchId: null, total: p1.total, rowsById: new Map(), date: dateHeader, at: now() }
+    if (p1.total <= PAGE_MAX && p1.ids.length === p1.total) {
+      diffCur.rootSearchId = p1.searchId
+      addPageIds(diffCur, p1.ids)
+    } else {
+      const enumRes = await enumerateRange(1, null, true, { ...ctx, cur: diffCur, knownRows })
+      if (enumRes.done) return { done: enumRes.done }
+      if (diffCur.ids.size < diffCur.total) return { done: INCOMPLETE }
+    }
+    for (const id of diffCur.ids) {
+      if (diffCur.rowsById.has(id)) continue
+      if (freshRowsById.has(id)) diffCur.rowsById.set(id, freshRowsById.get(id))
+      else if (snap.rowsById.has(id)) diffCur.rowsById.set(id, snap.rowsById.get(id))
+    }
+    cursors.set(ctx.cursorKey, diffCur)
+    const fetchErr = await fetchPending(diffCur, ctx)
+    if (fetchErr) return { done: fetchErr }
+    return {
+      done: finishReady(
+        ctx.lg, ctx.cursorKey, diffCur.rowsById, [...diffCur.ids],
+        diffCur.date || dateHeader, ctx.startGen, snap.fullAt,
+      ),
+    }
+  }
+
+  async function tryIncremental(snap, ctx) {
+    const s1 = await runSearch(ctx.acct, { sortBy: 'indexed', dir: 'desc', stackMin: 1 }, ctx)
+    if (!s1.ok) return { done: s1 }
+    const p1 = searchIdsOf(s1.data)
+    const term = checkRootTotal(p1.total, ctx.lg, ctx.cursorKey)
+    if (term) return { done: term }
+    if (!validSearchId(p1.searchId)) return { fallback: new Map() }
+
+    const pref = await fetchFreshPrefix(p1, snap, s1.date || snap.date, ctx)
+    if (pref.err) return { done: pref.err }
+    if (!pref.complete) return { fallback: pref.freshRowsById }
+
+    let newIds = 0
+    for (const id of pref.freshRowsById.keys()) if (!snap.rowsById.has(id)) newIds++
+    const deleted = snap.total + newIds - p1.total
+    if (deleted < 0) return { fallback: pref.freshRowsById }
+    if (deleted === 0) {
+      const merged = new Map(snap.rowsById)
+      for (const [id, row] of pref.freshRowsById) merged.set(id, row)
+      return { done: finishReady(ctx.lg, ctx.cursorKey, merged, [...merged.keys()], pref.dateHeader, ctx.startGen, snap.fullAt) }
+    }
+    return reconcileDeleted(p1, snap, pref.freshRowsById, pref.dateHeader, ctx)
+  }
+
+  function freshSnapshotFor(cursorKey, startGen) {
+    const snap = snapshots.get(cursorKey)
+    if (!snap || snap.gen !== startGen || snap.maxIndexedMs <= 0) return null
+    return now() - snap.fullAt < FULL_SYNC_MS ? snap : null
+  }
+
+  async function buildFullCursor(ctx, seededRows) {
+    const cur = {
+      ids: new Set(),
+      rootSearchId: null,
+      total: 0,
+      rowsById: new Map(seededRows || undefined),
+      date: null,
+      at: now(),
+    }
+    const enumRes = await enumerateRange(1, null, true, { ...ctx, cur, knownRows: null, searchState: { count: 0 } })
+    if (enumRes.done) return { done: enumRes.done }
+    if (cur.ids.size < cur.total) {
+      log(`look incomplete unique=${cur.ids.size} total=${cur.total}`)
+      return { done: INCOMPLETE }
+    }
+    cursors.set(ctx.cursorKey, cur)
+    return { cur }
+  }
+
+  async function resolveCursor(ctx, full) {
+    const existing = full ? null : cursors.get(ctx.cursorKey)
+    if (existing) return { cur: existing }
+    let seededRows = null
+    const snap = full ? null : freshSnapshotFor(ctx.cursorKey, ctx.startGen)
+    if (snap) {
+      const inc = await tryIncremental(snap, ctx)
+      if (inc.done) return { done: inc.done }
+      seededRows = inc.fallback || null
+    }
+    return buildFullCursor(ctx, seededRows)
+  }
+
+  async function runLook(lg, signal, startGen, full = false) {
     const acctRes = await account.resolve(signal)
     if (!acctRes.ok) return acctRes
     if (signal.aborted || sessionGen !== startGen) return CANCELLED
     const acct = acctRes.account
     const cursorKey = `${lg}|${acct.toLowerCase()}`
-    const home = `${TRADE_BASE}/search/poe2/${encodeURIComponent(lg)}`
-    const searchPath = `${TRADE_API}/search/poe2/${encodeURIComponent(lg)}`
-    const deadline = now() + READ_DEADLINE_MS
-
-    pruneMap(cursors, now())
-    let cur = cursors.get(cursorKey) || null
-    if (!cur) {
-      const started = await startSearch(lg, acct, home, searchPath, signal, deadline)
-      if (started.done) return started.done
-      cur = started.cur
-      cursors.set(cursorKey, cur)
+    const ctx = {
+      lg, acct, cursorKey, signal, startGen,
+      home: `${TRADE_BASE}/search/poe2/${encodeURIComponent(lg)}`,
+      searchPath: `${TRADE_API}/search/poe2/${encodeURIComponent(lg)}`,
+      deadline: now() + READ_DEADLINE_MS,
+      searchState: { count: 0 },
     }
+    pruneMap(cursors, now())
+    pruneMap(snapshots, now(), FULL_SYNC_MS)
+    pruneMap(completed, now(), SNAPSHOT_REUSE_MS)
 
-    const fetchErr = await fetchRemaining(cur, cursorKey, home, signal, startGen, deadline)
+    const resolved = await resolveCursor(ctx, full)
+    if (resolved.done) return resolved.done
+    const cur = resolved.cur
+    const fetchErr = await fetchPending(cur, ctx)
     if (fetchErr) return fetchErr
     if (signal.aborted || sessionGen !== startGen) return CANCELLED
-
-    const allRows = cur.ids.map((id) => cur.rowsById.get(id)).filter(Boolean)
-    cursors.delete(cursorKey)
-    completed.set(lg, {
-      rows: allRows,
-      serverTime: toIsoDate(cur.date),
-      total: cur.total,
-      at: now(),
-      gen: startGen,
-    })
-    log(`look status=200 total=${cur.total} currency_rows=${allRows.length}`)
-    return { ok: true, ready: true, state: 'ready', total: cur.total, count: allRows.length }
+    return finishReady(lg, cursorKey, cur.rowsById, [...cur.ids], cur.date, startGen, now())
   }
 
-  /** @param {{ league?: string }} [p] */
+  /** @param {{ league?: string, full?: boolean }} [p] */
   function look(p = {}) {
     const lg = str(p.league)
     if (!lg) return Promise.resolve({ ok: false, error: 'bad request' })
-    if (inFlight.has(lg)) return inFlight.get(lg)
+    const full = Boolean(p.full)
     const signal = drop.signal
     const startGen = sessionGen
-    const req = runLook(lg, signal, startGen).finally(() => {
-      if (inFlight.get(lg) === req) inFlight.delete(lg)
+    const active = inFlight.get(lg)
+    if (active) {
+      if (!full || active.full) return active.promise
+      return active.promise.then((r) => {
+        if (signal.aborted || sessionGen !== startGen) return CANCELLED
+        if (!r?.ok && (r?.error === 'auth' || r?.error === 'rate')) return r
+        return look({ league: lg, full: true })
+      })
+    }
+    const entry = { full, promise: null }
+    entry.promise = runLook(lg, signal, startGen, full).finally(() => {
+      if (inFlight.get(lg) === entry) inFlight.delete(lg)
     })
-    inFlight.set(lg, req)
-    return req
+    inFlight.set(lg, entry)
+    return entry.promise
   }
 
-  /** @param {{ league?: string, force?: boolean }} [p] */
+  function takeKept(lg, reuse) {
+    const kept = completed.get(lg)
+    const ttl = reuse ? SNAPSHOT_REUSE_MS : CURSOR_TTL_MS
+    if (!kept || kept.gen !== sessionGen || now() - kept.at > ttl) {
+      completed.delete(lg)
+      return null
+    }
+    if (!reuse && kept.consumed) return null
+    return kept
+  }
+
+  /** @param {{ league?: string, force?: boolean, reuse?: boolean }} [p] */
   async function apply(p = {}) {
     const lg = str(p.league)
     if (!lg) return { ok: false, error: 'bad request' }
-    const kept = completed.get(lg)
-    if (!kept || kept.gen !== sessionGen || now() - kept.at > CURSOR_TTL_MS) {
-      completed.delete(lg)
-      return { ok: false, error: 'expired' }
-    }
+    const reuse = Boolean(p.reuse)
+    const kept = takeKept(lg, reuse)
+    if (!kept) return { ok: false, error: 'expired' }
     try {
       // Advance the site Date captured at look time by elapsed time to apply so renderer wait does not inflate skew.
       const data = await postBackend(`${backendUrl()}/api/capital/tab`, {
@@ -341,8 +678,9 @@ function makeCurrencyTabReader({
         rows: kept.rows,
         server_time: advanceIso(kept.serverTime, now() - kept.at),
         force: Boolean(p.force),
+        reapply: reuse,
       })
-      completed.delete(lg)
+      if (!reuse) kept.consumed = true
       log(`apply state=${data?.state || 'ok'} changed=${Object.keys(data?.changed || {}).length}`)
       return { ok: true, ...data }
     } catch (e) {
@@ -361,6 +699,7 @@ function makeCurrencyTabReader({
     sessionGen++
     cancel()
     cursors.clear()
+    snapshots.clear()
     completed.clear()
     account.reset()
   }

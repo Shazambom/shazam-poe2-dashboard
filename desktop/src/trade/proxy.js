@@ -119,6 +119,8 @@ const ensureTradeSession = (opts) => handoff.ensure(opts)
 const resetTradeSession = () => handoff.reset()
 // The trade site refused this session (a request or the live socket): hand it over again before the next request.
 const tradeSessionRefused = () => handoff.refused()
+// Whether the trade site cookie is present AND not currently doubted by handoff (respects handoff.refused()).
+const hasTrustedTradeSession = async () => handoff.isTrusted() && await hasTradeSession()
 
 // Perform a request through the user's session. `path` is an absolute path like "/api/trade/search/poe2/Standard";
 // a trade-API path goes to the trade site, after the sign-in handoff. Returns { status, headers, body }.
@@ -136,4 +138,4 @@ function poeJson(resp) {
   try { return JSON.parse(resp.body) } catch { return null }
 }
 
-module.exports = { installCloudflareCookieFix, poeRequest, poeJson, cookieHeader, userAgent, ensureTradeSession, resetTradeSession, tradeSessionRefused }
+module.exports = { installCloudflareCookieFix, poeRequest, poeJson, cookieHeader, userAgent, ensureTradeSession, hasTrustedTradeSession, resetTradeSession, tradeSessionRefused }

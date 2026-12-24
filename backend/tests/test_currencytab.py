@@ -50,6 +50,38 @@ def _make_registry() -> tuple[currencies.Registry, dict[str, str]]:
             "perfect-essence-of-enhancement", "Perfect Essence of Enhancement"
         ),
         "kolrs-hunt": currencies.Currency("kolrs-hunt", "Kolr's Hunt"),
+        "flesh-catalyst": currencies.Currency("flesh-catalyst", "Flesh Catalyst"),
+        "refined-flesh-catalyst": currencies.Currency(
+            "refined-flesh-catalyst", "Refined Flesh Catalyst"
+        ),
+        "diluted-liquid-greed": currencies.Currency(
+            "diluted-liquid-greed", "Diluted Liquid Greed"
+        ),
+        "verisium": currencies.Currency("verisium", "Verisium"),
+        "black-scythe-artifact": currencies.Currency(
+            "black-scythe-artifact", "Black Scythe Artifact"
+        ),
+        "preserved-jawbone": currencies.Currency(
+            "preserved-jawbone", "Preserved Jawbone"
+        ),
+        "head-of-the-king": currencies.Currency("head-of-the-king", "Head of the King"),
+        "call-of-the-shadows": currencies.Currency(
+            "call-of-the-shadows", "Call of the Shadows"
+        ),
+        "breach-splinter": currencies.Currency("breach-splinter", "Breach Splinter"),
+        "simulacrum-splinter": currencies.Currency(
+            "simulacrum-splinter", "Simulacrum Splinter"
+        ),
+        "omen-of-greater-exaltation": currencies.Currency(
+            "omen-of-greater-exaltation", "Omen of Greater Exaltation"
+        ),
+        "omen-of-recombination": currencies.Currency(
+            "omen-of-recombination", "Omen of Recombination"
+        ),
+        "iron-rune": currencies.Currency("iron-rune", "Iron Rune"),
+        "soul-core-of-azcapa": currencies.Currency(
+            "soul-core-of-azcapa", "Soul Core of Azcapa"
+        ),
         "dup-a": currencies.Currency(
             "dup-a", "Twin Orb", icon=_cdn_icon("2DItems/Currency/TwinA")
         ),
@@ -69,6 +101,20 @@ def _make_registry() -> tuple[currencies.Registry, dict[str, str]]:
         "omen-of-whittling": "Ritual",
         "perfect-essence-of-enhancement": "Essences",
         "kolrs-hunt": "Expedition",
+        "flesh-catalyst": "Breach",
+        "refined-flesh-catalyst": "Breach",
+        "diluted-liquid-greed": "Delirium",
+        "verisium": "Expedition",
+        "black-scythe-artifact": "StackableCurrency",
+        "preserved-jawbone": "Abyss",
+        "head-of-the-king": "Ritual",
+        "call-of-the-shadows": "Fragments",
+        "breach-splinter": "Breach",
+        "simulacrum-splinter": "Delirium",
+        "omen-of-greater-exaltation": "Ritual",
+        "omen-of-recombination": "Omen",
+        "iron-rune": "Runes",
+        "soul-core-of-azcapa": "Soul Cores",
         "dup-a": "Currency",
         "dup-b": "Currency",
     }
@@ -189,16 +235,170 @@ def test_top_row_only_dump_tab_with_no_slot_proof_is_rejected():
 
 
 def test_overstacked_essence_tab_with_one_crafting_slot_orb_is_rejected():
+    """Behaviour updated: Essence is now one of the 8 invisible default specialty tabs."""
     reg, groups = _make_registry()
     essence_tab = [
-        _row(
-            "Essences", "Perfect Essence of Enhancement", 150, x=30, y=0, max_stack=10
-        ),
-        _row("Essences", "Chaos Orb", 1, x=25, y=0, max_stack=20),
+        _row("23", "Perfect Essence of Enhancement", 150, x=30, y=0, max_stack=10),
+        _row("23", "Chaos Orb", 1, x=25, y=0, max_stack=20),
     ]
     res = currencytab.observe_rows(essence_tab, reg, groups)
-    assert res["state"] == "none"
-    assert res["counts"] == {}
+    assert res["state"] == "ok"
+    assert res["tabs"] == ["23"]
+    assert res["auto_tabs"] == ["23"]
+    assert res["counts"]["perfect-essence-of-enhancement"][0] == 150
+    assert res["counts"]["chaos"][0] == 1
+
+
+def test_overstacked_socketables_runes_tab_is_ignored_unless_named():
+    reg, groups = _make_registry()
+    runes_tab = [
+        _row("Runes", "Iron Rune", 45, x=1, y=0, max_stack=10),
+        _row("Runes", "Soul Core of Azcapa", 12, x=30, y=0, max_stack=10),
+    ]
+    alone = currencytab.observe_rows(runes_tab, reg, groups)
+    assert alone["state"] == "none"
+    assert alone["counts"] == {}
+
+    named = currencytab.observe_rows(runes_tab, reg, groups, custom_tabs=["  runes  "])
+    assert named["state"] == "ok"
+    assert named["tabs"] == ["Runes"]
+    assert named["auto_tabs"] == []
+    assert named["counts"]["iron-rune"][0] == 45
+    assert named["counts"]["soul-core-of-azcapa"][0] == 12
+
+
+def test_all_eight_default_specialty_tabs_auto_detect_including_2d_and_frame0_boss_keys():
+    reg, groups = _make_registry()
+    rows = _vault_rows() + [
+        # Essence (1D, wide x + overstack)
+        _row("23", "Perfect Essence of Enhancement", 21, x=49, y=0, max_stack=10),
+        # Breach (2D y=0..1, overstack)
+        _row("27", "Flesh Catalyst", 52, x=0, y=0, max_stack=20),
+        _row("27", "Refined Flesh Catalyst", 7, x=0, y=1, max_stack=20),
+        # Delirium (1D, wide x without overstack)
+        _row("Delirium", "Diluted Liquid Greed", 5, x=49, y=0, max_stack=10),
+        # Expedition (2D y=0..1, overstack + StackableCurrency fallback artifact)
+        _row("25", "Verisium", 5597, x=0, y=0, max_stack=1000),
+        _row("25", "Black Scythe Artifact", 12, x=4, y=1, max_stack=1000),
+        # Abyss (2D y=0..1, overstack)
+        _row("28", "Preserved Jawbone", 50, x=1, y=1, max_stack=20),
+        # Fragments (2D y=1..2, frameType=0 Head of the King 4/1 + frameType=5 splinters/fragments)
+        _row("24", "Breach Splinter", 1731, x=0, y=1, max_stack=300, frame=5),
+        _row("24", "Simulacrum Splinter", 7, x=1, y=1, max_stack=300, frame=5),
+        _row("24", "Head of the King", 4, x=4, y=2, max_stack=1, frame=0),
+        _row("24", "Call of the Shadows", 12, x=14, y=2, max_stack=5, frame=5),
+        # Ritual (1D, wide x + overstack + Omen fallback)
+        _row("26", "Omen of Greater Exaltation", 37, x=8, y=0, max_stack=10),
+        _row("26", "Omen of Recombination", 1, x=36, y=0, max_stack=10),
+    ]
+    res = currencytab.observe_rows(rows, reg, groups)
+    assert res["state"] == "ok"
+    assert set(res["tabs"]) == {"Vault", "23", "27", "Delirium", "25", "28", "24", "26"}
+    assert set(res["auto_tabs"]) == {
+        "Vault",
+        "23",
+        "27",
+        "Delirium",
+        "25",
+        "28",
+        "24",
+        "26",
+    }
+    assert res["counts"]["exalted"][0] == 248
+    assert (
+        res["counts"]["perfect-essence-of-enhancement"][0] == 23
+    )  # 2 in Vault + 21 in 23
+    assert res["counts"]["flesh-catalyst"][0] == 52
+    assert res["counts"]["refined-flesh-catalyst"][0] == 7
+    assert res["counts"]["diluted-liquid-greed"][0] == 5
+    assert res["counts"]["verisium"][0] == 5597
+    assert res["counts"]["black-scythe-artifact"][0] == 12
+    assert res["counts"]["preserved-jawbone"][0] == 50
+    assert res["counts"]["breach-splinter"][0] == 1731
+    assert res["counts"]["simulacrum-splinter"][0] == 7
+    assert res["counts"]["head-of-the-king"][0] == 4
+    assert res["counts"]["call-of-the-shadows"][0] == 12
+    assert res["counts"]["omen-of-greater-exaltation"][0] == 37
+    assert res["counts"]["omen-of-recombination"][0] == 1
+
+
+def test_custom_tab_names_sync_2d_dump_tab_sum_without_double_counting_and_ignore_gear():
+    reg, groups = _make_registry()
+    dump = [
+        _row(
+            "Dump", "Chaos Orb", 15, x=0, y=0, max_stack=20, at="2026-12-23T22:20:00Z"
+        ),
+        _row("Dump", "Chaos Orb", 5, x=1, y=5, max_stack=20, at="2026-12-23T22:12:00Z"),
+        _row("Dump", "Head of the King", 1, x=2, y=3, max_stack=1, frame=0),
+        # Non-exchange items must never enter counts even in a named custom tab
+        _row(
+            "Dump",
+            "Wrath Heart",
+            1,
+            x=3,
+            y=3,
+            max_stack=0,
+            frame=2,
+            base="Lunar Amulet",
+        ),
+        _row(
+            "Dump",
+            "Lunar Amulet",
+            1,
+            x=4,
+            y=3,
+            max_stack=0,
+            frame=0,
+            base="Lunar Amulet",
+        ),
+        _row("Dump", "Inscribed Ultimatum", 1, x=5, y=3, max_stack=0, frame=5),
+    ]
+    # Passing "vault" (already auto-detected) and "dump" must not double-count Vault
+    res = currencytab.observe_rows(
+        _vault_rows() + dump, reg, groups, custom_tabs=["  dump ", "VAULT"]
+    )
+    assert res["state"] == "ok"
+    assert set(res["tabs"]) == {"Vault", "Dump"}
+    assert res["auto_tabs"] == ["Vault"]
+    assert res["counts"]["chaos"] == (71, "2026-12-23T22:20:00Z")  # 51 + 15 + 5
+    assert res["counts"]["exalted"][0] == 248  # not doubled!
+    assert res["counts"]["head-of-the-king"][0] == 1
+    assert all("amulet" not in k and "ultimatum" not in k for k in res["counts"])
+
+
+def test_colliding_auto_tab_is_skipped_when_other_clean_specialty_tabs_exist():
+    reg, groups = _make_registry()
+    rows = _vault_rows() + [
+        # Colliding Essence tab (duplicate (x, y) slot)
+        _row("23", "Perfect Essence of Enhancement", 21, x=49, y=0, max_stack=10),
+        _row("23", "Perfect Essence of Enhancement", 5, x=49, y=0, max_stack=10),
+    ]
+    res = currencytab.observe_rows(rows, reg, groups)
+    assert res["state"] == "ok"
+    assert res["tabs"] == ["Vault"]
+    assert res["skipped_shared"] == ["23"]
+    assert (
+        res["counts"]["perfect-essence-of-enhancement"][0] == 2
+    )  # only Vault's 2, not colliding 23
+
+
+def test_colliding_1d_essence_or_delirium_tab_with_2d_normal_tab_returns_shared():
+    reg, groups = _make_registry()
+    essence_collision = [
+        _row("23", "Perfect Essence of Enhancement", 21, x=49, y=0, max_stack=10),
+        _row("23", "Chaos Orb", 10, x=0, y=5, max_stack=20),
+    ]
+    res1 = currencytab.observe_rows(essence_collision, reg, groups)
+    assert res1["state"] == "shared"
+    assert res1["counts"] == {}
+
+    delirium_collision = [
+        _row("Delirium", "Diluted Liquid Greed", 5, x=49, y=0, max_stack=10),
+        _row("Delirium", "Chaos Orb", 10, x=1, y=5, max_stack=20),
+    ]
+    res2 = currencytab.observe_rows(delirium_collision, reg, groups)
+    assert res2["state"] == "shared"
+    assert res2["counts"] == {}
 
 
 def test_two_tabs_sharing_same_name_returns_shared_and_writes_nothing():
@@ -309,4 +509,16 @@ def test_empty_registry_returns_busy_not_none():
     reg._stems_n = -1
     res = currencytab.observe_rows(_vault_rows(), reg, {})
     assert res["state"] == "busy"
+    assert res["counts"] == {}
+
+
+def test_sparse_currency_tab_colliding_with_2d_tab_is_flagged_shared():
+    reg, groups = _make_registry()
+    rows = [
+        _row("Stash", "Exalted Orb", 50, x=6, y=0, max_stack=20),
+        _row("Stash", "Chaos Orb", 10, x=0, y=5, max_stack=20),
+    ]
+    res = currencytab.observe_rows(rows, reg, groups)
+    assert res["state"] == "shared"
+    assert res["skipped_shared"] == ["Stash"]
     assert res["counts"] == {}
