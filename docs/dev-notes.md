@@ -360,10 +360,14 @@ app, no new outbound call (the invite opens in the OS browser); nothing can bill
   tabs (Currency, Breach, Delirium, Abyss, Fragments, Ritual, Expedition, Essences via `slot_proof` `qty > max` or
   `y == 0 and x > 23` plus game-derived `Registry.groups()`, supporting 2D specialty layouts and `frameType: 0` boss
   keys) and merges any user-named extra tabs from settings `stash_sync_tabs` (`SETTINGS_OUTSIDE_THE_GRAPH`).
-  `db.capital_from_tab` upserts only seen currencies using hybrid `qty != prev.qty` tracking (`USER_KV` key
-  `currency_sync_state`, storing `tabs` alongside `tab_name`) plus monotonic `capital_counted_at` + `_sales_after` so
-  unseen currencies are never touched, uncollected sales stay preserved, and manual edits stand until the tab stack
-  changes or manual refresh (`force=True`) runs. Tests: `backend/tests/test_currencytab.py`,
+  `db.capital_from_tab` upserts seen currencies and clears absent ones only when either (1) the item disappeared from
+  still-synced source tab(s) (`slot_tabs` / `detached` in `USER_KV` key `currency_sync_state`) or (2) it belongs to a
+  covered stackable specialty subcategory in `currencytab._SUBGROUP_TABS` (matched against `gold_fees_meta` via
+  `Registry.group_meta`, excluding `Metadata/Items/SoulCores/` socketables such as Abyssal Eyes and Raven-Touched Shard),
+  never touching user-managed items (Lineage support gems, uncut gems, runes, soul cores, idols, waystones, unstackable
+  logbooks/reliquary keys, or items from tabs made private/collided/removed). Monotonic `capital_counted_at`, per-currency
+  `managed_since`, and range-indexed `_sales_after_many` preserve uncollected Merchant sales in either ingest/tab order
+  even when a tab stack hits zero or returns from zero. Tests: `backend/tests/test_currencytab.py`,
   `backend/tests/test_capital_from_tab.py`, `desktop/test/currencytab.test.mjs`, `frontend/test/currency-tab.test.mjs`,
   `frontend/test/lifecycle/stash-currency-tab.test.jsx`.
 - **Stash groups (2026-10-03)** — holdings group by the game's own Currency Exchange category:

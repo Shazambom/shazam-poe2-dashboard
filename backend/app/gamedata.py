@@ -340,19 +340,34 @@ _fees_cache: tuple | None = None
 _cats_cache: tuple | None = None
 
 
-def categories() -> dict[str, str]:
-    """{metadata id: the game's Currency Exchange category} — the one reader of the table's categories."""
+def _cat_maps() -> tuple[dict[str, str], dict[str, str]]:
+    """Populate both `{meta: category}` and `{meta: subcategory}` in one pass per `tx_gen`."""
     global _cats_cache
     ver = (str(db.MARKET_DB_PATH), db.tx_gen())
     if _cats_cache and _cats_cache[0] == ver:
         return _cats_cache[1]
-    res = {
-        meta: e["category"]
-        for meta, e in (db.kv_get("gold_fees_meta", {}) or {}).items()
-        if isinstance(e, dict) and e.get("category")
-    }
+    cats: dict[str, str] = {}
+    subcats: dict[str, str] = {}
+    for meta, e in (db.kv_get("gold_fees_meta", {}) or {}).items():
+        if not isinstance(e, dict):
+            continue
+        if e.get("category"):
+            cats[meta] = e["category"]
+        if e.get("subcategory"):
+            subcats[meta] = e["subcategory"]
+    res = (cats, subcats)
     _cats_cache = (ver, res)
     return res
+
+
+def categories() -> dict[str, str]:
+    """{metadata id: the game's Currency Exchange category} — the one reader of the table's categories."""
+    return _cat_maps()[0]
+
+
+def subcategories() -> dict[str, str]:
+    """{metadata id: the game's Currency Exchange subcategory} — distinguishes stackable specialty items from unstackables."""
+    return _cat_maps()[1]
 
 
 def fees() -> dict:

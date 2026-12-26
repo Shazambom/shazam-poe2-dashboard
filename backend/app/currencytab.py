@@ -44,6 +44,62 @@ DEFAULT_SPECIALTY_GROUPS = frozenset(
     }
 )
 
+# Canonical specialty tab kinds eligible to vote for `tab_kind` and own absent-item clearing.
+# Trade-site fallback labels (`StackableCurrency`, `Omen`) stay in `DEFAULT_SPECIALTY_GROUPS` so
+# tabs holding them still auto-sync their seen items, but they never vote to claim a tab kind.
+_CANONICAL_SPECIALTY_KINDS = frozenset(
+    {
+        "Currency",
+        "Breach",
+        "Delirium",
+        "Abyss",
+        "Fragments",
+        "Ritual",
+        "Expedition",
+        "Essences",
+    }
+)
+
+# Metadata path prefixes that belong to the opt-in Socketables stash tab (Runes, Soul Cores,
+# Abyssal Eyes, Raven-Touched Shard, etc.) even when GGG files them under a league category.
+_EXCLUDED_META_PREFIXES = ("Metadata/Items/SoulCores/",)
+
+# Strictly stackable Currency Exchange `(category, subcategory) -> required specialty tab kind(s)`.
+# A currency is `managed` (safe to zero when absent) only once EVERY listed tab kind is actively
+# synced. Single-tab entries also identify their tab kind during voting; multi-tab entries abstain.
+# Explicitly omits unstackable subcategories (`Reliquary Keys`, `Expedition` logbooks),
+# socketables (`Abyssal Eyes`, `Runes`, `Soul Cores`, `Idols`), and non-specialty groups (`Gems` /
+# Lineage support gems, `Uncut Gems`, `Waystones`, `Atziri's Temple`, `Conquerors`).
+_SUBGROUP_TABS: dict[tuple[str, str], frozenset[str]] = {
+    ("Delirium", "Liquid Emotions"): frozenset({"Delirium"}),
+    ("Ritual", "Omens"): frozenset({"Ritual"}),
+    ("Ritual", "Special Omens"): frozenset({"Ritual"}),
+    ("Ritual", "Ritual"): frozenset({"Ritual"}),
+    ("Breach", "Catalysts"): frozenset({"Breach"}),
+    ("Abyss", "Abyssal Bones"): frozenset({"Abyss"}),
+    ("Fragments", "Pinnacle Fragments"): frozenset({"Fragments"}),
+    ("Fragments", "Ultimatum Fragments"): frozenset({"Fragments"}),
+    ("Expedition", "Alloys"): frozenset({"Expedition"}),
+    ("Expedition", "Fluxes"): frozenset({"Expedition"}),
+    ("Expedition", "Starlit Ore"): frozenset({"Expedition"}),
+    ("Expedition", "Verisium"): frozenset({"Expedition"}),
+    # Cross-tab stackables that live in two specialty tabs (or in Fragments):
+    ("Abyss", "Omens"): frozenset({"Abyss", "Ritual"}),
+    ("Expedition", "Omens"): frozenset({"Expedition", "Ritual"}),
+    ("Delirium", "Delirium"): frozenset({"Delirium", "Fragments"}),
+    ("Breach", "Breach"): frozenset({"Breach", "Fragments"}),
+    ("Ritual", "Pinnacle Fragments"): frozenset({"Fragments"}),
+    ("Breach", "Pinnacle Fragments"): frozenset({"Fragments"}),
+    ("Abyss", "Pinnacle Fragments"): frozenset({"Fragments"}),
+}
+
+
+def _is_excluded_meta(cur: object | None) -> bool:
+    return any(
+        str(m).startswith(_EXCLUDED_META_PREFIXES)
+        for m in (getattr(cur, "metadata_ids", ()) or ())
+    )
+
 
 def _icon_art(icon: str | None) -> str | None:
     """Extract GGG's game art path from either a relative `/gen/image/...` path or a full CDN URL."""
@@ -135,6 +191,7 @@ def _analyze_tab(
     reg: Registry,
     groups: dict[str, str],
     home: str,
+    subgroups: dict[str, str] | None = None,
 ) -> dict:
     has_y_gt_0 = False
     has_overstack = False
@@ -145,6 +202,7 @@ def _analyze_tab(
     specialty_ids: set[str] = set()
     seen_groups: set[str] = set()
     flat_row_groups: set[str] = set()
+    kind_tids: dict[str, set[str]] = {}
     overstack_2d = False
     counts: dict[str, tuple[int, str | None]] = {}
     unnamed: set[str] = set()
@@ -175,6 +233,16 @@ def _analyze_tab(
                     home_ids.add(tid)
                 if grp in DEFAULT_SPECIALTY_GROUPS:
                     specialty_ids.add(tid)
+                    if not _is_excluded_meta(reg.by_id.get(tid)):
+                        if grp in (home, "Essences"):
+                            kind_tids.setdefault(grp, set()).add(tid)
+                        elif subgroups is not None:
+                            sub = subgroups.get(tid)
+                            need = _SUBGROUP_TABS.get((grp, sub)) if sub else None
+                            if need and len(need) == 1:
+                                kind_tids.setdefault(next(iter(need)), set()).add(tid)
+                        elif grp in _CANONICAL_SPECIALTY_KINDS:
+                            kind_tids.setdefault(grp, set()).add(tid)
             prev_qty, prev_at = counts.get(tid, (0, None))
             counts[tid] = (prev_qty + qty, _newer_iso(prev_at, at))
         else:
@@ -201,13 +269,86 @@ def _analyze_tab(
     mapped_n = len(counts)
     slot_proof = has_overstack or has_wide_x
     specialty_majority = len(specialty_ids) > 0 and len(specialty_ids) * 2 >= mapped_n
+    tab_kind = _pick_tab_kind(
+        kind_tids,
+        home,
+        is_currency_tab=is_currency_tab,
+        has_y_gt_0=has_y_gt_0,
+        home_count=len(home_ids),
+        non_home_total=(mapped_n - len(home_ids)) + len(unnamed),
+    )
 
     return {
         "shared": shared,
         "home_count": len(home_ids),
         "auto_ok": slot_proof and specialty_majority,
+        "tab_kind": tab_kind,
         "counts": counts,
         "unnamed": unnamed,
+    }
+
+
+def _pick_tab_kind(
+    kind_tids: dict[str, set[str]],
+    home: str,
+    *,
+    is_currency_tab: bool,
+    has_y_gt_0: bool,
+    home_count: int,
+    non_home_total: int,
+) -> str | None:
+    """Identify the single specialty tab kind, failing closed (`None`) on ambiguity.
+
+    - Currency (`home`) is strictly 1D (`not has_y_gt_0`) and qualifies only with >= `MIN_HOME_ITEMS`
+      core Currency items or when every mapped item in the tab is a Currency item (`non_home_total == 0`).
+      That stops a Fragments/Breach/Socketables tab holding 1 crafting-slot orb + abstaining items
+      from claiming the private Currency tab.
+    - Non-`home` specialty kinds must strictly win among non-`home` kinds, and on a 1D tab must
+      also strictly outnumber `home_count` so a sparse 1D Currency tab with 1-2 orbs + a flex-slot
+      specialty item never claims a private specialty tab.
+    """
+    if is_currency_tab and not has_y_gt_0:
+        return home
+    if not has_y_gt_0 and home_count > 0 and non_home_total == 0:
+        return home
+    non_home = {k: len(v) for k, v in kind_tids.items() if k != home}
+    if not non_home:
+        return None
+    top = max(non_home.values())
+    winners = [k for k, n in non_home.items() if n == top]
+    if len(winners) != 1:
+        return None
+    if not has_y_gt_0 and top <= home_count:
+        return None
+    return winners[0]
+
+
+def _is_managed(grp: str, sub: str | None, home: str, synced_kinds: set[str]) -> bool:
+    if grp in (home, "Essences"):
+        return grp in synced_kinds
+    if not sub:
+        return False
+    need = _SUBGROUP_TABS.get((grp, sub))
+    return bool(need) and need.issubset(synced_kinds)
+
+
+def _managed_ids(
+    synced_kinds: set[str],
+    reg: Registry,
+    groups: dict[str, str],
+    home: str,
+    subgroups: dict[str, str] | None,
+) -> set[str]:
+    """Currency IDs belonging to an actively synced specialty tab (safe to zero when absent)."""
+    if not synced_kinds:
+        return set()
+    subs = subgroups or {}
+    return {
+        tid
+        for tid, cur in reg.by_id.items()
+        if not _is_excluded_meta(cur)
+        and (grp := groups.get(tid))
+        and _is_managed(grp, subs.get(tid), home, synced_kinds)
     }
 
 
@@ -219,6 +360,8 @@ def _empty(state: str, skipped_shared: list[str] | None = None) -> dict:
         "auto_tabs": [],
         "skipped_shared": list(skipped_shared or ()),
         "counts": {},
+        "slot_tabs": {},
+        "managed": set(),
         "unnamed": [],
     }
 
@@ -238,16 +381,20 @@ def observe_rows(
     groups: dict[str, str],
     *,
     custom_tabs: list[str] | tuple[str, ...] | None = None,
+    subgroups: dict[str, str] | None = None,
+    include_managed: bool = True,
 ) -> dict:
     """Identify qualifying auto-detected specialty tab(s) plus user-named custom tabs.
 
-    Returns `{state, tab, tabs, auto_tabs, skipped_shared, counts, unnamed}` where:
+    Returns `{state, tab, tabs, auto_tabs, skipped_shared, counts, slot_tabs, managed, unnamed}`:
       - `state`: `'ok' | 'none' | 'shared' | 'busy'`
       - `tab`: primary tab name (`tabs[0]`, kept for backwards compatibility)
       - `tabs`: ordered list of all synced tab names (Currency tab first)
       - `auto_tabs`: subset of `tabs` that qualified via invisible specialty-tab auto-detection
       - `skipped_shared`: auto-detected tab names skipped due to same-name collision
       - `counts`: `{trade_id: (qty, newest_indexed_iso)}`
+      - `slot_tabs`: `{trade_id: sorted_tab_names}` where each currency was observed
+      - `managed`: set of trade ids covered by currently synced specialty tabs
       - `unnamed`: sorted unique display names from qualifying tab(s) absent from the registry
     """
     home = _home_group(groups) if (reg.by_id and groups) else None
@@ -255,13 +402,11 @@ def observe_rows(
         return _empty("busy")
 
     custom_keys = _custom_tab_keys(custom_tabs)
-    qualifying: list[
-        tuple[int, int, str, bool, dict[str, tuple[int, str | None]], set[str]]
-    ] = []
+    qualifying: list[tuple[str, bool, dict]] = []
     skipped_shared: list[str] = []
 
     for stash_name, tab_rows in _group_exchange_rows(rows).items():
-        info = _analyze_tab(tab_rows, reg, groups, home)
+        info = _analyze_tab(tab_rows, reg, groups, home, subgroups=subgroups)
         is_custom = stash_name.casefold() in custom_keys
         is_auto = info["auto_ok"] and not info["shared"]
 
@@ -270,33 +415,29 @@ def observe_rows(
             continue
 
         if (is_auto or is_custom) and info["counts"]:
-            qualifying.append(
-                (
-                    info["home_count"],
-                    len(info["counts"]),
-                    stash_name,
-                    is_auto,
-                    info["counts"],
-                    info["unnamed"],
-                )
-            )
+            qualifying.append((stash_name, is_auto, info))
 
     if not qualifying:
         return _empty("shared" if skipped_shared else "none", sorted(skipped_shared))
 
-    qualifying.sort(key=lambda t: (-t[0], -t[1], t[2]))
+    qualifying.sort(key=lambda t: (-t[2]["home_count"], -len(t[2]["counts"]), t[0]))
     merged: dict[str, tuple[int, str | None]] = {}
+    slot_tabs: dict[str, set[str]] = {}
+    synced_kinds: set[str] = set()
     all_unnamed: set[str] = set()
     tab_names: list[str] = []
     auto_names: list[str] = []
-    for _, _, sname, is_auto, counts, unnamed in qualifying:
+    for sname, is_auto, info in qualifying:
         tab_names.append(sname)
         if is_auto:
             auto_names.append(sname)
-        all_unnamed.update(unnamed)
-        for tid, (qty, at) in counts.items():
+            if info["tab_kind"]:
+                synced_kinds.add(info["tab_kind"])
+        all_unnamed.update(info["unnamed"])
+        for tid, (qty, at) in info["counts"].items():
             prev_qty, prev_at = merged.get(tid, (0, None))
             merged[tid] = (prev_qty + qty, _newer_iso(prev_at, at))
+            slot_tabs.setdefault(tid, set()).add(sname)
 
     return {
         "state": "ok",
@@ -305,5 +446,11 @@ def observe_rows(
         "auto_tabs": auto_names,
         "skipped_shared": sorted(skipped_shared),
         "counts": merged,
+        "slot_tabs": {tid: sorted(tset) for tid, tset in slot_tabs.items()},
+        "managed": (
+            _managed_ids(synced_kinds, reg, groups, home, subgroups)
+            if include_managed
+            else set()
+        ),
         "unnamed": sorted(all_unnamed),
     }

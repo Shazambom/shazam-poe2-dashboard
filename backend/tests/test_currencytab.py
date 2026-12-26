@@ -522,3 +522,258 @@ def test_sparse_currency_tab_colliding_with_2d_tab_is_flagged_shared():
     assert res["state"] == "shared"
     assert res["skipped_shared"] == ["Stash"]
     assert res["counts"] == {}
+
+
+def _add_items(
+    reg: currencies.Registry,
+    groups: dict[str, str],
+    subgroups: dict[str, str],
+    specs: list[tuple[str, str, str, str]],
+) -> None:
+    for tid, name, grp, sub in specs:
+        reg.by_id.setdefault(tid, currencies.Currency(tid, name))
+        groups[tid] = grp
+        subgroups[tid] = sub
+    reg._stems_n = -1
+
+
+def test_observe_rows_tracks_slot_tabs_and_managed_specialty_ids_excluding_unstackables_and_gems():
+    reg, groups = _make_registry()
+    subgroups = {"exalted": "Currency", "divine": "Currency", "chaos": "Currency"}
+    _add_items(
+        reg,
+        groups,
+        subgroups,
+        [
+            ("mirror", "Mirror of Kalandra", "Currency", "Currency"),
+            ("atziris-communion", "Atziri's Communion", "Gems", "Lineage Support Gems"),
+            ("expedition-logbook", "Expedition Logbook", "Expedition", "Expedition"),
+            ("celestial-alloy", "Celestial Alloy", "Expedition", "Alloys"),
+            (
+                "xeshts-reliquary-key",
+                "Xesht's Reliquary Key",
+                "Fragments",
+                "Reliquary Keys",
+            ),
+            (
+                "faded-crisis-fragment",
+                "Faded Crisis Fragment",
+                "Fragments",
+                "Pinnacle Fragments",
+            ),
+            ("idol-of-ralakesh", "Idol of Ralakesh", "Idols", "Idols"),
+            ("architects-orb", "Architect's Orb", "Atziri's Temple", "Currency"),
+            ("breach-splinter", "Breach Splinter", "Breach", "Breach"),
+            ("breachstone", "Breachstone", "Breach", "Breach"),
+            ("omen-of-abyssal-echoes", "Omen of Abyssal Echoes", "Abyss", "Omens"),
+            ("ancient-jawbone", "Ancient Jawbone", "Abyss", "Abyssal Bones"),
+            ("simulacrum", "Simulacrum", "Delirium", "Delirium"),
+            ("distilled-ire", "Distilled Ire", "Delirium", "Liquid Emotions"),
+        ],
+    )
+    # Currency tab + Expedition tab + Fragments tab public; ONE stray Breach Splinter in Currency tab
+    rows = _vault_rows() + [
+        _row("Vault", "Breach Splinter", 5, x=54, y=0, max_stack=300),
+        _row("ExpTab", "Celestial Alloy", 25, x=0, y=1, max_stack=20),
+        _row("FragTab", "Faded Crisis Fragment", 15, x=0, y=1, max_stack=10),
+    ]
+    res = currencytab.observe_rows(rows, reg, groups, subgroups=subgroups)
+    assert res["state"] == "ok"
+    assert res["slot_tabs"]["exalted"] == ["Vault"]
+    assert res["slot_tabs"]["celestial-alloy"] == ["ExpTab"]
+    assert res["slot_tabs"]["faded-crisis-fragment"] == ["FragTab"]
+
+    managed = res["managed"]
+    # Covered specialty items (including absent Mirror of Kalandra) are managed
+    assert "mirror" in managed
+    assert "celestial-alloy" in managed
+    assert "faded-crisis-fragment" in managed
+    # Stray Breach Splinter inside Vault must NOT make Breach specialty tab managed
+    assert "breachstone" not in managed
+    assert "ancient-jawbone" not in managed
+    assert "omen-of-abyssal-echoes" not in managed
+    # User-managed / unstackable items are NEVER managed
+    assert "atziris-communion" not in managed
+    assert "expedition-logbook" not in managed
+    assert "xeshts-reliquary-key" not in managed
+    assert "idol-of-ralakesh" not in managed
+    assert "architects-orb" not in managed
+
+
+def test_sparse_specialty_tab_with_crafting_orb_and_cross_tab_fragments_never_claim_private_tabs():
+    reg, groups = _make_registry()
+    subgroups = {"exalted": "Currency"}
+    _add_items(
+        reg,
+        groups,
+        subgroups,
+        [
+            ("mirror", "Mirror of Kalandra", "Currency", "Currency"),
+            ("breach-splinter", "Breach Splinter", "Breach", "Breach"),
+            ("breachstone", "Breachstone", "Breach", "Breach"),
+            ("flesh-catalyst", "Flesh Catalyst", "Breach", "Catalysts"),
+            ("aldurs-saga", "Aldur's Saga", "Expedition", "Omens"),
+            ("celestial-alloy", "Celestial Alloy", "Expedition", "Alloys"),
+        ],
+    )
+    # 1-item Breach tab with 1 Exalted Orb in crafting slot (no Currency or Fragments tab public!)
+    rows_breach = [
+        _row("BreachTab", "Flesh Catalyst", 25, x=0, y=1, max_stack=20),
+        _row("BreachTab", "Exalted Orb", 5, x=0, y=0, max_stack=20),
+    ]
+    res_b = currencytab.observe_rows(rows_breach, reg, groups, subgroups=subgroups)
+    assert res_b["state"] == "ok"
+    assert "flesh-catalyst" in res_b["managed"]
+    # Must NOT claim private Currency tab or cross-tab Breachstone (lives in Fragments too)
+    assert "mirror" not in res_b["managed"]
+    assert "breachstone" not in res_b["managed"]
+
+    # Expedition tab alone must NOT claim Expedition Omens (also live in Ritual tab)
+    rows_exp = [_row("ExpTab", "Celestial Alloy", 25, x=0, y=1, max_stack=20)]
+    res_e = currencytab.observe_rows(rows_exp, reg, groups, subgroups=subgroups)
+    assert "celestial-alloy" in res_e["managed"]
+    assert "aldurs-saga" not in res_e["managed"]
+
+    # Fragments tab holding only Breach Splinter + Breachstone must NOT claim private Breach Catalysts
+    rows_frag = [
+        _row("FragTab", "Breach Splinter", 500, x=0, y=1, max_stack=300),
+        _row("FragTab", "Breachstone", 15, x=1, y=1, max_stack=10),
+    ]
+    res_f = currencytab.observe_rows(rows_frag, reg, groups, subgroups=subgroups)
+    assert "flesh-catalyst" not in res_f["managed"]
+
+
+def test_socketables_under_league_categories_are_never_managed():
+    reg, groups = _make_registry()
+    subgroups: dict[str, str] = {}
+    _add_items(
+        reg,
+        groups,
+        subgroups,
+        [
+            ("preserved-jawbone", "Preserved Jawbone", "Abyss", "Abyssal Bones"),
+            ("amanamus-gaze", "Amanamu's Gaze", "Abyss", "Abyssal Eyes"),
+            (
+                "diluted-liquid-greed",
+                "Diluted Liquid Greed",
+                "Delirium",
+                "Liquid Emotions",
+            ),
+            ("simulacrum", "Simulacrum", "Delirium", "Delirium"),
+            ("raven-touched-shard", "Raven-Touched Shard", "Delirium", "Delirium"),
+            (
+                "call-of-the-shadows",
+                "Call of the Shadows",
+                "Fragments",
+                "Pinnacle Fragments",
+            ),
+        ],
+    )
+    reg.by_id["amanamus-gaze"].metadata_ids = ["Metadata/Items/SoulCores/AmanamusGaze"]
+    reg.by_id["raven-touched-shard"].metadata_ids = [
+        "Metadata/Items/SoulCores/AugmentAnoint"
+    ]
+    rows = [
+        _row("AbyssTab", "Preserved Jawbone", 50, x=1, y=1, max_stack=20),
+        _row("DeliriumTab", "Diluted Liquid Greed", 50, x=49, y=0, max_stack=10),
+        _row("FragTab", "Call of the Shadows", 12, x=14, y=2, max_stack=5),
+    ]
+    res = currencytab.observe_rows(rows, reg, groups, subgroups=subgroups)
+    assert res["state"] == "ok"
+    assert "preserved-jawbone" in res["managed"]
+    assert "simulacrum" in res["managed"]
+    # Socketables live in the opt-in Socketables tab and must NEVER be wiped as managed.
+    assert "amanamus-gaze" not in res["managed"]
+    assert "raven-touched-shard" not in res["managed"]
+    # include_managed=False skips computing managed ids (cached reapply path).
+    reapply_res = currencytab.observe_rows(
+        rows, reg, groups, subgroups=subgroups, include_managed=False
+    )
+    assert reapply_res["managed"] == set()
+
+
+def test_sparse_currency_abstaining_fragments_and_fallback_classes_fail_closed_on_tab_kind():
+    reg, groups = _make_registry()
+    subgroups = {
+        "exalted": "Currency",
+        "divine": "Currency",
+        "omen-of-whittling": "Omens",
+        "omen-of-greater-exaltation": "Omens",
+        "breach-splinter": "Breach",
+        "simulacrum-splinter": "Delirium",
+    }
+    _add_items(
+        reg,
+        groups,
+        subgroups,
+        [
+            ("mirror", "Mirror of Kalandra", "Currency", "Currency"),
+            ("celestial-alloy", "Celestial Alloy", "Expedition", "Alloys"),
+        ],
+    )
+
+    # C2: Sparse 1D Currency tab (2 orbs + 1 flex-slot Omen) must NOT claim private Ritual tab
+    sparse_cur = [
+        _row("Vault", "Exalted Orb", 50, x=6, y=0, max_stack=20),
+        _row("Vault", "Divine Orb", 15, x=7, y=0, max_stack=10),
+        _row("Vault", "Omen of Whittling", 5, x=40, y=0, max_stack=10),
+    ]
+    res_c2 = currencytab.observe_rows(sparse_cur, reg, groups, subgroups=subgroups)
+    assert res_c2["state"] == "ok"
+    assert "omen-of-greater-exaltation" not in res_c2["managed"]
+    assert "mirror" not in res_c2["managed"]
+
+    # C3: Tab with abstaining cross-tab splinters + 1 crafting-slot Exalted Orb must NOT claim Currency
+    frag_with_ex = [
+        _row("FragTab", "Breach Splinter", 500, x=0, y=0, max_stack=300),
+        _row("FragTab", "Simulacrum Splinter", 400, x=1, y=0, max_stack=300),
+        _row("FragTab", "Exalted Orb", 1, x=25, y=0, max_stack=20),
+    ]
+    res_c3 = currencytab.observe_rows(frag_with_ex, reg, groups, subgroups=subgroups)
+    assert res_c3["state"] == "ok"
+    assert "mirror" not in res_c3["managed"]
+
+    # C4: Generic RePoE fallback classes (`StackableCurrency`, `Omen`) auto-sync their items
+    # but never vote to claim private Expedition or Ritual tabs.
+    fallback_exp = [
+        _row("ArtTab", "Black Scythe Artifact", 2000, x=0, y=1, max_stack=1000)
+    ]
+    res_c4_exp = currencytab.observe_rows(
+        fallback_exp, reg, groups, subgroups=subgroups
+    )
+    assert res_c4_exp["state"] == "ok"
+    assert res_c4_exp["counts"]["black-scythe-artifact"][0] == 2000
+    assert "celestial-alloy" not in res_c4_exp["managed"]
+
+    fallback_omen = [
+        _row("OmenTab", "Omen of Recombination", 15, x=36, y=0, max_stack=10)
+    ]
+    res_c4_omen = currencytab.observe_rows(
+        fallback_omen, reg, groups, subgroups=subgroups
+    )
+    assert res_c4_omen["state"] == "ok"
+    assert res_c4_omen["counts"]["omen-of-recombination"][0] == 15
+    assert "omen-of-greater-exaltation" not in res_c4_omen["managed"]
+
+    # Unnamed new-league items + 1 crafting-slot Exalted Orb must NOT claim private Currency tab
+    unnamed_with_ex = [
+        _row("MysteryTab", "Future League Relic", 50, x=30, y=0, max_stack=20),
+        _row("MysteryTab", "Exalted Orb", 1, x=25, y=0, max_stack=20),
+    ]
+    res_unnamed = currencytab.observe_rows(
+        unnamed_with_ex, reg, groups, subgroups=subgroups
+    )
+    assert res_unnamed["state"] == "ok"
+    assert "mirror" not in res_unnamed["managed"]
+
+
+def test_registry_group_meta_resolves_category_and_subcategory_from_same_metadata_id():
+    reg = currencies.Registry()
+    c = currencies.Currency("dual", "Dual Item", category="Fallback")
+    c.metadata_ids = ["Metadata/A", "Metadata/B"]
+    reg.by_id = {"dual": c}
+    cats = {"Metadata/A": "Abyss"}
+    subs = {"Metadata/B": "WrongSub", "Metadata/A": "Abyssal Bones"}
+    grps, sbs = reg.group_meta(categories=cats, subcategories=subs)
+    assert grps == {"dual": "Abyss"}
+    assert sbs == {"dual": "Abyssal Bones"}

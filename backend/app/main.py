@@ -459,8 +459,14 @@ def post_capital_tab(body: CapitalTabBody):
     if not league:
         raise HTTPException(400, "league required")
     custom_tabs = stash_sync_tabs(get_settings())
+    groups, subgroups = registry.group_meta()
     obs = currencytab.observe_rows(
-        body.rows, registry, registry.groups(), custom_tabs=custom_tabs
+        body.rows,
+        registry,
+        groups,
+        custom_tabs=custom_tabs,
+        subgroups=subgroups,
+        include_managed=not body.reapply,
     )
     if obs["unnamed"]:
         devtelemetry.tlog("curtab", f"unnamed={','.join(obs['unnamed'][:10])}")
@@ -486,6 +492,8 @@ def post_capital_tab(body: CapitalTabBody):
         obs["tab"],
         obs["counts"],
         tabs=obs["tabs"],
+        slot_tabs=obs["slot_tabs"],
+        managed=None if body.reapply else obs["managed"],
         preserve_synced_at=body.reapply,
         skew_s=_clock_skew(body.server_time),
         force=body.force,

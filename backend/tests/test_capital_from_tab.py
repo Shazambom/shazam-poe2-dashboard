@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import itertools
 import sys
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -251,19 +252,30 @@ def test_currency_leaving_vault_is_untouched_and_resyncs_when_it_returns():
         LEAGUE,
         "Vault",
         {"divine": (10, _iso(t0)), "exalted": (200, _iso(t0))},
+        tabs=["Vault"],
+        slot_tabs={"divine": ["Vault"], "exalted": ["Vault"]},
         now_dt=t0,
     )
-    # Divine spent to 0 -> disappears from Vault; capital must keep 10 untouched
-    db.capital_from_tab(
-        LEAGUE, "Vault", {"exalted": (200, _iso(t0))}, now_dt=t0 + timedelta(minutes=5)
+    # Divine spent to 0 while Vault is still synced -> removed from capital with previous recorded
+    r_gone = db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"exalted": (200, _iso(t0))},
+        tabs=["Vault"],
+        slot_tabs={"exalted": ["Vault"]},
+        now_dt=t0 + timedelta(minutes=5),
     )
-    assert db.get_capital()["divine"] == 10.0
-    # User manually zeros divine to 0; later loots 10 divine back into Vault -> re-syncs to 10!
-    db.set_capital({"exalted": 200}, counted=["divine"])
+    assert "divine" not in db.get_capital()
+    assert r_gone["changed"]["divine"] == 0.0
+    assert r_gone["previous"]["divine"] == 10.0
+
+    # Later loots 10 divine back into Vault -> re-syncs cleanly to 10!
     db.capital_from_tab(
         LEAGUE,
         "Vault",
         {"divine": (10, _iso(t0 + timedelta(minutes=10))), "exalted": (200, _iso(t0))},
+        tabs=["Vault"],
+        slot_tabs={"divine": ["Vault"], "exalted": ["Vault"]},
         now_dt=t0 + timedelta(minutes=11),
     )
     assert db.get_capital()["divine"] == 10.0
@@ -294,42 +306,54 @@ def test_clock_skew_aligns_site_indexed_timestamp_to_pc_clock():
     assert db.get_capital()["divine"] == 130.0
 
 
-def test_http_endpoint_applies_tab_invalidates_only_on_change_and_surfaces_tab_on_capital():
-    t0 = datetime.now(UTC) - timedelta(minutes=5)
-    # Ensure registry has the test currencies and Currency group
+@contextmanager
+def _patched_registry(
+    items: list[tuple[str, str]],
+    groups: dict[str, str],
+    subgroups: dict[str, str] | None = None,
+):
     reg = currencies.registry
-    orig_groups = reg.groups
     orig_ids = dict(reg.by_id)
     try:
-        for tid, nm in [
-            ("exalted", "Exalted Orb"),
-            ("divine", "Divine Orb"),
-            ("chaos", "Chaos Orb"),
-        ]:
+        for tid, nm in items:
             reg.by_id.setdefault(tid, currencies.Currency(tid, nm))
         reg._stems_n = -1
-        fake_groups = {"exalted": "Currency", "divine": "Currency", "chaos": "Currency"}
-        body = _vault_payload(
-            {"exalted": (248, t0), "divine": (159, t0), "chaos": (51, t0)}
-        )
+        with patch.object(reg, "group_meta", return_value=(groups, subgroups or {})):
+            yield reg
+    finally:
+        reg.by_id = orig_ids
+        reg._stems_n = -1
 
-        with (
-            patch.object(reg, "groups", return_value=fake_groups),
-            patch.object(arbitrage, "invalidate_caches") as inv,
-        ):
-            r1 = client.post("/api/capital/tab", json=body)
-            assert r1.status_code == 200, r1.text
-            d1 = r1.json()
-            assert d1["state"] == "ok"
-            assert d1["tab"] == "Vault"
-            assert d1["changed"] == {"exalted": 248.0, "divine": 159.0, "chaos": 51.0}
-            assert inv.call_count == 1
 
-            # Second identical call changes nothing -> must NOT invalidate caches
-            r2 = client.post("/api/capital/tab", json=body)
-            assert r2.status_code == 200
-            assert r2.json()["changed"] == {}
-            assert inv.call_count == 1
+def test_http_endpoint_applies_tab_invalidates_only_on_change_and_surfaces_tab_on_capital():
+    t0 = datetime.now(UTC) - timedelta(minutes=5)
+    body = _vault_payload(
+        {"exalted": (248, t0), "divine": (159, t0), "chaos": (51, t0)}
+    )
+    with (
+        _patched_registry(
+            [
+                ("exalted", "Exalted Orb"),
+                ("divine", "Divine Orb"),
+                ("chaos", "Chaos Orb"),
+            ],
+            {"exalted": "Currency", "divine": "Currency", "chaos": "Currency"},
+        ),
+        patch.object(arbitrage, "invalidate_caches") as inv,
+    ):
+        r1 = client.post("/api/capital/tab", json=body)
+        assert r1.status_code == 200, r1.text
+        d1 = r1.json()
+        assert d1["state"] == "ok"
+        assert d1["tab"] == "Vault"
+        assert d1["changed"] == {"exalted": 248.0, "divine": 159.0, "chaos": 51.0}
+        assert inv.call_count == 1
+
+        # Second identical call changes nothing -> must NOT invalidate caches
+        r2 = client.post("/api/capital/tab", json=body)
+        assert r2.status_code == 200
+        assert r2.json()["changed"] == {}
+        assert inv.call_count == 1
 
         # GET /api/capital exposes synced tab metadata for the active league
         with patch(
@@ -341,10 +365,6 @@ def test_http_endpoint_applies_tab_invalidates_only_on_change_and_surfaces_tab_o
             cap_json = rc.json()
             assert cap_json["tab"]["name"] == "Vault"
             assert cap_json["tab"]["at"]
-    finally:
-        reg.by_id = orig_ids
-        reg._stems_n = -1
-        reg.groups = orig_groups
 
 
 def test_league_round_trip_reapplies_counts_over_global_capital():
@@ -436,41 +456,33 @@ def test_http_endpoint_uses_saved_stash_sync_tabs_setting_outside_graph_cache():
     assert "stash_sync_tabs" in main.SETTINGS_OUTSIDE_THE_GRAPH
 
     t0 = datetime.now(UTC) - timedelta(minutes=5)
-    reg = currencies.registry
-    orig_groups = reg.groups
-    orig_ids = dict(reg.by_id)
     orig_tabs = settings.get_settings().get("stash_sync_tabs", [])
-    try:
-        for tid, nm in [
-            ("exalted", "Exalted Orb"),
-            ("chaos", "Chaos Orb"),
-        ]:
-            reg.by_id.setdefault(tid, currencies.Currency(tid, nm))
-        reg._stems_n = -1
-        fake_groups = {"exalted": "Currency", "chaos": "Currency"}
-        dump_rows = [
-            {
-                "stash": "Dump",
-                "x": 0,
-                "y": 4,
-                "name": "Chaos Orb",
-                "base": "Chaos Orb",
-                "frame": 5,
-                "qty": 15,
-                "max": 20,
-                "at": _iso(t0),
-                "icon": None,
-            }
-        ]
-        body = {
-            "league": LEAGUE,
-            "rows": dump_rows,
-            "force": False,
-            "server_time": None,
+    dump_rows = [
+        {
+            "stash": "Dump",
+            "x": 0,
+            "y": 4,
+            "name": "Chaos Orb",
+            "base": "Chaos Orb",
+            "frame": 5,
+            "qty": 15,
+            "max": 20,
+            "at": _iso(t0),
+            "icon": None,
         }
-
+    ]
+    body = {
+        "league": LEAGUE,
+        "rows": dump_rows,
+        "force": False,
+        "server_time": None,
+    }
+    try:
         with (
-            patch.object(reg, "groups", return_value=fake_groups),
+            _patched_registry(
+                [("exalted", "Exalted Orb"), ("chaos", "Chaos Orb")],
+                {"exalted": "Currency", "chaos": "Currency"},
+            ),
             patch.object(arbitrage, "invalidate_caches") as inv,
         ):
             # Without custom tab configured, Dump is ignored (none)
@@ -510,6 +522,508 @@ def test_http_endpoint_uses_saved_stash_sync_tabs_setting_outside_graph_cache():
             assert db.currency_sync_meta(LEAGUE) is None
     finally:
         settings.save_settings({"stash_sync_tabs": orig_tabs})
-        reg.by_id = orig_ids
-        reg._stems_n = -1
-        reg.groups = orig_groups
+
+
+def test_disappeared_managed_items_clear_while_uncollected_sales_private_tabs_and_gems_survive():
+    t0 = datetime(2026, 12, 26, 1, 0, tzinfo=UTC)
+    # Pre-existing capital: stale Currency item, Lineage gem, unstackable logbook, custom-tab item
+    db.set_capital(
+        {
+            "perfect-orb-of-augmentation": 5,
+            "atziris-communion": 1,
+            "expedition-logbook": 4,
+            "chaos": 20,
+            "divine": 10,
+        }
+    )
+    with db.tx() as c:
+        db._kv_write(
+            c,
+            STAMPS,
+            {
+                "*": (t0 - timedelta(hours=1)).isoformat(),
+                "divine": t0.isoformat(),
+                "chaos": t0.isoformat(),
+                "perfect-orb-of-augmentation": (t0 - timedelta(minutes=30)).isoformat(),
+                "atziris-communion": (t0 - timedelta(minutes=30)).isoformat(),
+                "expedition-logbook": (t0 - timedelta(minutes=30)).isoformat(),
+            },
+        )
+
+    # Sync 1: Vault (Currency) has divine=10, exalted=100; Dump (custom) has chaos=20.
+    # `perfect-orb-of-augmentation` is in `managed` (Currency tab covered) and absent -> cleared!
+    # `atziris-communion` (Gems) and `expedition-logbook` (unstackable) are NOT in `managed` -> preserved!
+    managed = {"divine", "exalted", "chaos", "perfect-orb-of-augmentation"}
+    r1 = db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"divine": (10, _iso(t0)), "exalted": (100, _iso(t0)), "chaos": (20, _iso(t0))},
+        tabs=["Vault", "Dump"],
+        slot_tabs={"divine": ["Vault"], "exalted": ["Vault"], "chaos": ["Dump"]},
+        managed=managed,
+        now_dt=t0 + timedelta(minutes=1),
+    )
+    assert "perfect-orb-of-augmentation" not in db.get_capital()
+    assert r1["changed"]["perfect-orb-of-augmentation"] == 0.0
+    assert r1["previous"]["perfect-orb-of-augmentation"] == 5.0
+    assert db.get_capital()["atziris-communion"] == 1.0
+    assert db.get_capital()["expedition-logbook"] == 4.0
+
+    # User manually re-adds perfect-orb-of-augmentation=3 while public Currency tab still has 0:
+    # owner rule: public currency overrides it back to 0 on next sync!
+    db.set_capital(
+        {**db.get_capital(), "perfect-orb-of-augmentation": 3},
+        counted=["perfect-orb-of-augmentation"],
+    )
+    r_override = db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"divine": (10, _iso(t0)), "exalted": (100, _iso(t0)), "chaos": (20, _iso(t0))},
+        tabs=["Vault", "Dump"],
+        slot_tabs={"divine": ["Vault"], "exalted": ["Vault"], "chaos": ["Dump"]},
+        managed=managed,
+        now_dt=t0 + timedelta(minutes=2),
+    )
+    assert "perfect-orb-of-augmentation" not in db.get_capital()
+    assert r_override["previous"]["perfect-orb-of-augmentation"] == 3.0
+
+    # Uncollected Merchant sale of +7 divine arrives, then player spends all 10 divine from Vault!
+    # Tab count drops to 0, so capital must drop from 17 -> 7 (preserving the uncollected 7!).
+    sale_t = t0 + timedelta(minutes=5)
+    db.sales_ingest(LEAGUE, [_sale("s-uncol", 7, "divine", sale_t)])
+    assert db.get_capital()["divine"] == 17.0
+    r_spent = db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"exalted": (100, _iso(t0)), "chaos": (20, _iso(t0))},
+        tabs=["Vault", "Dump"],
+        slot_tabs={"exalted": ["Vault"], "chaos": ["Dump"]},
+        managed=managed,
+        now_dt=t0 + timedelta(minutes=6),
+    )
+    assert db.get_capital()["divine"] == 7.0
+    assert r_spent["changed"]["divine"] == 7.0
+    assert r_spent["previous"]["divine"] == 17.0
+
+    # When player later collects the 7 divine into Vault, zero double-count (stays 7)!
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {
+            "divine": (7, _iso(t0 + timedelta(minutes=8))),
+            "exalted": (100, _iso(t0)),
+            "chaos": (20, _iso(t0)),
+        },
+        tabs=["Vault", "Dump"],
+        slot_tabs={"divine": ["Vault"], "exalted": ["Vault"], "chaos": ["Dump"]},
+        managed=managed,
+        now_dt=t0 + timedelta(minutes=9),
+    )
+    assert db.get_capital()["divine"] == 7.0
+
+    # If Dump is removed (reapply=True passes managed=None and Dump is no longer in tabs),
+    # chaos from Dump is NOT wiped!
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"divine": (7, _iso(t0 + timedelta(minutes=8))), "exalted": (100, _iso(t0))},
+        tabs=["Vault"],
+        slot_tabs={"divine": ["Vault"], "exalted": ["Vault"]},
+        managed=None,
+        preserve_synced_at=True,
+        now_dt=t0 + timedelta(minutes=10),
+    )
+    assert db.get_capital()["chaos"] == 20.0
+    assert db.get_capital()["atziris-communion"] == 1.0
+    assert db.get_capital()["expedition-logbook"] == 4.0
+
+
+def test_legacy_state_without_slot_tabs_clears_only_when_all_previous_tabs_stay_synced():
+    t0 = datetime(2026, 12, 26, 1, 0, tzinfo=UTC)
+    db.set_capital({"exalted": 100, "divine": 10, "essence-of-horror": 3})
+    db.kv_set(
+        SYNC_KEY,
+        {
+            "last_league": LEAGUE,
+            "by_league": {
+                LEAGUE: {
+                    "tab_name": "Vault",
+                    "tabs": ["Vault", "EssTab"],
+                    "synced_at": t0.isoformat(),
+                    "slots": {
+                        "exalted": 100.0,
+                        "divine": 10.0,
+                        "essence-of-horror": 3.0,
+                    },
+                }
+            },
+        },
+    )
+    # EssTab is now missing (made private) -> neither divine nor essence-of-horror wiped via legacy fallback
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"exalted": (100, _iso(t0))},
+        tabs=["Vault"],
+        now_dt=t0 + timedelta(minutes=1),
+    )
+    assert db.get_capital()["essence-of-horror"] == 3.0
+    assert db.get_capital()["divine"] == 10.0
+
+    # Reset legacy state where both tabs stay synced -> absent essence-of-horror clears!
+    db.kv_set(
+        SYNC_KEY,
+        {
+            "last_league": LEAGUE,
+            "by_league": {
+                LEAGUE: {
+                    "tab_name": "Vault",
+                    "tabs": ["Vault", "EssTab"],
+                    "synced_at": t0.isoformat(),
+                    "slots": {"exalted": 100.0, "essence-of-horror": 3.0},
+                }
+            },
+        },
+    )
+    r = db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"exalted": (100, _iso(t0))},
+        tabs=["Vault", "EssTab"],
+        now_dt=t0 + timedelta(minutes=2),
+    )
+    assert "essence-of-horror" not in db.get_capital()
+    assert r["changed"]["essence-of-horror"] == 0.0
+    assert r["previous"]["essence-of-horror"] == 3.0
+
+
+def test_http_endpoint_clears_absent_currency_tab_item_but_preserves_lineage_gem_and_logbook():
+    t0 = datetime.now(UTC) - timedelta(minutes=5)
+    db.set_capital(
+        {
+            "mirror": 1,
+            "atziris-communion": 1,
+            "expedition-logbook": 4,
+            "exalted": 200,
+        }
+    )
+    body = _vault_payload(
+        {"exalted": (248, t0), "divine": (159, t0), "chaos": (51, t0)}
+    )
+    with _patched_registry(
+        [
+            ("exalted", "Exalted Orb"),
+            ("divine", "Divine Orb"),
+            ("chaos", "Chaos Orb"),
+            ("mirror", "Mirror of Kalandra"),
+            ("atziris-communion", "Atziri's Communion"),
+            ("expedition-logbook", "Expedition Logbook"),
+        ],
+        {
+            "exalted": "Currency",
+            "divine": "Currency",
+            "chaos": "Currency",
+            "mirror": "Currency",
+            "atziris-communion": "Gems",
+            "expedition-logbook": "Expedition",
+        },
+        {
+            "exalted": "Currency",
+            "divine": "Currency",
+            "chaos": "Currency",
+            "mirror": "Currency",
+            "atziris-communion": "Lineage Support Gems",
+            "expedition-logbook": "Expedition",
+        },
+    ):
+        r = client.post("/api/capital/tab", json=body)
+        assert r.status_code == 200, r.text
+        d = r.json()
+        assert d["state"] == "ok"
+        assert d["changed"]["mirror"] == 0.0
+        assert d["previous"]["mirror"] == 1.0
+        cap = db.get_capital()
+        assert "mirror" not in cap
+        assert cap["atziris-communion"] == 1.0
+        assert cap["expedition-logbook"] == 4.0
+
+
+def test_absent_managed_items_never_resurrect_historical_sales_and_zero_to_n_preserves_new_sales():
+    now = datetime(2026, 12, 26, 2, 0, tzinfo=UTC)
+    db.set_capital({"divine": 50}, counted=[])
+    with db.tx() as c:
+        db._kv_write(c, STAMPS, {"*": (now - timedelta(days=14)).isoformat()})
+    # Historical 3-day-old sale already in ledger
+    db.sales_ingest(
+        LEAGUE, [_sale("old-absent", 500, "divine", now - timedelta(days=3))]
+    )
+
+    # First sync: Vault has exalted=100, divine is ABSENT (managed). Must delete divine, NOT resurrect +500!
+    managed = {"divine", "exalted"}
+    r1 = db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"exalted": (100, _iso(now - timedelta(hours=1)))},
+        tabs=["Vault"],
+        slot_tabs={"exalted": ["Vault"]},
+        managed=managed,
+        now_dt=now,
+    )
+    assert "divine" not in db.get_capital()
+    assert r1["changed"]["divine"] == 0.0
+
+    # Later, player loots 7 divine into Vault at t+5m, and an uncollected +20 sale lands at t+7m!
+    # Returning from 0 -> 7 must preserve the +20 sale strictly after indexed (both orders -> 27).
+    t_dep = now + timedelta(minutes=5)
+    t_sale = now + timedelta(minutes=7)
+    db.sales_ingest(LEAGUE, [_sale("post-return", 20, "divine", t_sale)])
+    assert db.get_capital()["divine"] == 20.0
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"exalted": (100, _iso(now - timedelta(hours=1))), "divine": (7, _iso(t_dep))},
+        tabs=["Vault"],
+        slot_tabs={"exalted": ["Vault"], "divine": ["Vault"]},
+        managed=managed,
+        now_dt=now + timedelta(minutes=8),
+    )
+    assert db.get_capital()["divine"] == 27.0
+
+
+def test_departed_tab_holdings_survive_even_when_currency_stays_in_managed():
+    t0 = datetime(2026, 12, 26, 3, 0, tzinfo=UTC)
+    managed = {"exalted", "divine", "chaos"}
+    # Vault (Currency) has exalted=100; Vault 2 (second Currency tab) has divine=50; Dump has chaos=20.
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {
+            "exalted": (100, _iso(t0)),
+            "divine": (50, _iso(t0)),
+            "chaos": (20, _iso(t0)),
+        },
+        tabs=["Vault", "Vault 2", "Dump"],
+        slot_tabs={"exalted": ["Vault"], "divine": ["Vault 2"], "chaos": ["Dump"]},
+        managed=managed,
+        now_dt=t0,
+    )
+    assert db.get_capital() == {"exalted": 100.0, "divine": 50.0, "chaos": 20.0}
+
+    # Vault 2 goes private AND Dump is removed while Vault stays public -> divine & chaos MUST survive!
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"exalted": (100, _iso(t0))},
+        tabs=["Vault"],
+        slot_tabs={"exalted": ["Vault"]},
+        managed=managed,
+        now_dt=t0 + timedelta(minutes=1),
+    )
+    assert db.get_capital() == {"exalted": 100.0, "divine": 50.0, "chaos": 20.0}
+
+    # Next routine live poll 10m later (still only Vault public) must STILL preserve them!
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"exalted": (100, _iso(t0))},
+        tabs=["Vault"],
+        slot_tabs={"exalted": ["Vault"]},
+        managed=managed,
+        now_dt=t0 + timedelta(minutes=11),
+    )
+    assert db.get_capital() == {"exalted": 100.0, "divine": 50.0, "chaos": 20.0}
+
+    # Once player moves divine into Vault again, it re-attaches and syncs normally.
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"exalted": (100, _iso(t0)), "divine": (12, _iso(t0 + timedelta(minutes=15)))},
+        tabs=["Vault"],
+        slot_tabs={"exalted": ["Vault"], "divine": ["Vault"]},
+        managed=managed,
+        now_dt=t0 + timedelta(minutes=16),
+    )
+    assert db.get_capital()["divine"] == 12.0
+
+
+def test_newly_public_second_specialty_tab_suppresses_historical_sales_and_preserves_late_ingested_sales():
+    now = datetime(2026, 12, 26, 4, 0, tzinfo=UTC)
+    db.set_capital({"flesh-catalyst": 5}, counted=[])
+    with db.tx() as c:
+        db._kv_write(c, STAMPS, {"*": (now - timedelta(days=14)).isoformat()})
+    db.sales_ingest(
+        LEAGUE, [_sale("old-cat", 500, "flesh-catalyst", now - timedelta(days=3))]
+    )
+
+    # Sync 1: only Vault (Currency) is public
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"exalted": (100, _iso(now - timedelta(hours=1)))},
+        tabs=["Vault"],
+        slot_tabs={"exalted": ["Vault"]},
+        managed={"exalted", "divine"},
+        now_dt=now,
+    )
+
+    # Sync 2: player makes BreachTab public for the FIRST time (absent flesh-catalyst must NOT resurrect +500!)
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"exalted": (100, _iso(now - timedelta(hours=1)))},
+        tabs=["Vault", "BreachTab"],
+        slot_tabs={"exalted": ["Vault"]},
+        managed={"exalted", "divine", "flesh-catalyst"},
+        now_dt=now + timedelta(minutes=1),
+    )
+    assert "flesh-catalyst" not in db.get_capital()
+
+    # C6b: An uncollected +7 divine sale happens at t+3m, an intermediate poll runs at t+4m before
+    # sales_ingest runs at t+5m, then another poll runs at t+6m -> +7 MUST survive!
+    t_sale = now + timedelta(minutes=3)
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"exalted": (100, _iso(now - timedelta(hours=1)))},
+        tabs=["Vault", "BreachTab"],
+        slot_tabs={"exalted": ["Vault"]},
+        managed={"exalted", "divine", "flesh-catalyst"},
+        now_dt=now + timedelta(minutes=4),
+    )
+    db.sales_ingest(LEAGUE, [_sale("late-div", 7, "divine", t_sale)])
+    assert db.get_capital()["divine"] == 7.0
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"exalted": (100, _iso(now - timedelta(hours=1)))},
+        tabs=["Vault", "BreachTab"],
+        slot_tabs={"exalted": ["Vault"]},
+        managed={"exalted", "divine", "flesh-catalyst"},
+        now_dt=now + timedelta(minutes=6),
+    )
+    assert db.get_capital()["divine"] == 7.0
+
+
+def test_absent_zero_clear_is_order_independent_with_sales_ingest():
+    t0 = datetime(2026, 12, 26, 5, 0, tzinfo=UTC)
+    managed = {"exalted", "divine"}
+    results = []
+    for order in ("sales_first", "tab_first"):
+        setup_function()
+        with db.tx() as c:
+            db._kv_write(c, STAMPS, {"*": (t0 - timedelta(days=2)).isoformat()})
+        db.capital_from_tab(
+            LEAGUE,
+            "Vault",
+            {"exalted": (100, _iso(t0)), "divine": (10, _iso(t0))},
+            tabs=["Vault"],
+            slot_tabs={"exalted": ["Vault"], "divine": ["Vault"]},
+            managed=managed,
+            now_dt=t0,
+        )
+        sale_row = _sale("s-ord", 7, "divine", t0 + timedelta(minutes=5))
+        if order == "sales_first":
+            db.sales_ingest(LEAGUE, [sale_row])
+            db.capital_from_tab(
+                LEAGUE,
+                "Vault",
+                {"exalted": (100, _iso(t0))},
+                tabs=["Vault"],
+                slot_tabs={"exalted": ["Vault"]},
+                managed=managed,
+                now_dt=t0 + timedelta(minutes=6),
+            )
+        else:
+            db.capital_from_tab(
+                LEAGUE,
+                "Vault",
+                {"exalted": (100, _iso(t0))},
+                tabs=["Vault"],
+                slot_tabs={"exalted": ["Vault"]},
+                managed=managed,
+                now_dt=t0 + timedelta(minutes=6),
+            )
+            db.sales_ingest(LEAGUE, [sale_row])
+        results.append((order, db.get_capital().get("divine")))
+    assert results == [("sales_first", 7.0), ("tab_first", 7.0)]
+
+
+def test_zero_to_n_deposit_preserves_uncollected_sales_from_zero_start_and_across_indexing_lag():
+    t0 = datetime(2026, 12, 26, 6, 0, tzinfo=UTC)
+    managed = {"exalted", "divine"}
+    with db.tx() as c:
+        db._kv_write(c, STAMPS, {"*": (t0 - timedelta(days=2)).isoformat()})
+
+    # C8a: divine starts at 0 (absent from capital and stamps, covered by Vault)
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"exalted": (100, _iso(t0))},
+        tabs=["Vault"],
+        slot_tabs={"exalted": ["Vault"]},
+        managed=managed,
+        now_dt=t0,
+    )
+    assert "divine" not in (db.kv_get(STAMPS) or {})
+
+    # C8b: Player deposits 7 divine at t0+5m, an intermediate poll runs at t0+5m30s during GGG lag,
+    # an uncollected +20 sale lands at t0+7m, then Sync sees divine=(7, t0+5m) at t0+8m -> 27!
+    t_dep = t0 + timedelta(minutes=5)
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"exalted": (100, _iso(t0))},
+        tabs=["Vault"],
+        slot_tabs={"exalted": ["Vault"]},
+        managed=managed,
+        now_dt=t0 + timedelta(minutes=5, seconds=30),
+    )
+    db.sales_ingest(LEAGUE, [_sale("s-lag", 20, "divine", t0 + timedelta(minutes=7))])
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"exalted": (100, _iso(t0)), "divine": (7, _iso(t_dep))},
+        tabs=["Vault"],
+        slot_tabs={"exalted": ["Vault"], "divine": ["Vault"]},
+        managed=managed,
+        now_dt=t0 + timedelta(minutes=8),
+    )
+    assert db.get_capital()["divine"] == 27.0
+
+
+def test_newly_added_or_reenabled_tab_with_existing_stamp_never_resurrects_historical_sales():
+    t0 = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
+    # User previously manually counted iron-rune at t0 -> stamps["iron-rune"] = t0 exists!
+    db.set_capital({"exalted": 100, "iron-rune": 10}, counted=[])
+    with db.tx() as c:
+        db._kv_write(
+            c,
+            STAMPS,
+            {"*": (t0 - timedelta(days=5)).isoformat(), "iron-rune": t0.isoformat()},
+        )
+    # Vault syncs at t0 so prev_entry is truthy (only Currency managed)
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"exalted": (100, _iso(t0))},
+        tabs=["Vault"],
+        slot_tabs={"exalted": ["Vault"]},
+        managed={"exalted", "divine"},
+        now_dt=t0,
+    )
+    # Days later, an un-synced public Runes tab has iron-rune=15 indexed at t0+1d, and a +50 sale
+    # happened at t0+3d (long since collected and spent).
+    db.sales_ingest(
+        LEAGUE, [_sale("old-rune", 50, "iron-rune", t0 + timedelta(days=3))]
+    )
+    # User adds Runes to custom tabs at t0+5d: must set 15, NEVER resurrect +50 -> 65!
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"exalted": (100, _iso(t0)), "iron-rune": (15, _iso(t0 + timedelta(days=1)))},
+        tabs=["Vault", "Runes"],
+        slot_tabs={"exalted": ["Vault"], "iron-rune": ["Runes"]},
+        managed={"exalted", "divine"},
+        now_dt=t0 + timedelta(days=5),
+    )
+    assert db.get_capital()["iron-rune"] == 15.0

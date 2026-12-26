@@ -364,23 +364,58 @@ class Registry:
             cur = self.by_id.get(tid)
             return cur.name if cur else tid
 
+    def group_meta(
+        self,
+        categories: dict[str, str] | None = None,
+        subcategories: dict[str, str] | None = None,
+    ) -> tuple[dict[str, str], dict[str, str]]:
+        """Return `(groups, subgroups)` atomically from the same matched metadata id per currency.
+
+        `groups` maps each trade id to the game's own Currency Exchange category (else its trade-site
+        category); `subgroups` maps each trade id with a gamedata subcategory to that subcategory.
+        Never a hand-written list: the game decides what belongs to which mechanic.
+        """
+        if categories is None or subcategories is None:
+            from . import gamedata
+
+            if categories is None:
+                categories = gamedata.categories()
+            if subcategories is None:
+                subcategories = gamedata.subcategories()
+        with self._lock:
+            grps: dict[str, str] = {}
+            subs: dict[str, str] = {}
+            for c in self.by_id.values():
+                matched = next((m for m in c.metadata_ids if categories.get(m)), None)
+                grp = categories[matched] if matched else c.category
+                if grp:
+                    grps[c.id] = grp
+                sub = (
+                    subcategories.get(matched)
+                    if matched
+                    else next(
+                        (
+                            subcategories[m]
+                            for m in c.metadata_ids
+                            if subcategories.get(m)
+                        ),
+                        None,
+                    )
+                )
+                if sub:
+                    subs[c.id] = sub
+            return grps, subs
+
     def groups(self, categories: dict | None = None) -> dict[str, str]:
         """{trade id: Stash group} — the game's own Currency Exchange category for the item
         (gamedata.categories(), keyed by metadata id), else the trade site's category for an item the
         exchange doesn't list. Never a hand-written list: the game decides what belongs to which mechanic.
         `categories` ({metadata id: category}) is for tests."""
-        if categories is None:
-            from . import gamedata
+        return self.group_meta(categories=categories, subcategories={})[0]
 
-            categories = gamedata.categories()
-        with self._lock:
-            out = {}
-            for c in self.by_id.values():
-                game = next(
-                    (categories[m] for m in c.metadata_ids if categories.get(m)), None
-                )
-                out[c.id] = game or c.category
-            return out
+    def subgroups(self, subcategories: dict | None = None) -> dict[str, str]:
+        """{trade id: Currency Exchange subcategory} from gamedata (`gold_fees_meta`)."""
+        return self.group_meta(categories={}, subcategories=subcategories)[1]
 
     def to_json(self, categories: dict | None = None) -> dict:
         if categories is None:
