@@ -12,7 +12,7 @@ import { flatten } from '../lib/tree.js'
 import { salesStats, relativeTime, rarityOf } from '../lib/sales.js'
 import { holdingWorth } from '../lib/capital.js'
 import { CASH, addAmount, recordPendingEdit, countedFromEdits, capitalEntries, reconcileCapital, cleanQty, parseAmount, stashGroups, netWorth, liquidNetWorth, flipGroup, flipFold, isFolded, groupAccent, isCounted, stashMatches, salesToast, UNGROUPED } from '../lib/stash.js'
-import { DISCOVER_MAX_TRIES, DISCOVER_POLL_MS, TAB_POLL_MS, TIP_DISMISS_KEY, nextReadIn, tabAutoCooldown, tabNotice } from '../lib/currencyTab.js'
+import { DISCOVER_MAX_TRIES, DISCOVER_POLL_MS, TAB_POLL_MS, TIP_DISMISS_KEY, hiddenTabWait, nextReadIn, tabAutoCooldown, tabNotice } from '../lib/currencyTab.js'
 import { chartPoints, deltaTone, formatSigned, nextFallbackRange, readHistoryHours, shortTime, unitIndex, writeHistoryHours } from '../lib/stashHistory.js'
 import { activeTabCheck, enqueueHoldings, forgetTabCheck, lookCurrencyTab, recordTabCheck } from '../lib/stashTabSync.js'
 import { diag } from '../lib/diag.js'
@@ -280,6 +280,8 @@ export default function StashView({ league }) {
     setTrendOpen(false)
   }
   const effectiveTab = tabInfo || data?.tab || null
+  const effectiveTabRef = useRef(effectiveTab)
+  useLayoutEffect(() => { effectiveTabRef.current = effectiveTab })
 
   const chooseHistoryHours = useCallback((h) => {
     historyFallbackRef.current = sel
@@ -451,8 +453,17 @@ export default function StashView({ league }) {
     if (tabTimerRef.current) { clearTimeout(tabTimerRef.current); tabTimerRef.current = null }
     if (ms == null || !mountedRef.current) return
     tabTimerRef.current = setTimeout(() => {
-      if (document.visibilityState !== 'hidden') syncTabRef.current?.({ auto: true, force: false })
-      else scheduleTabCheck(ms)
+      if (document.visibilityState !== 'hidden') {
+        syncTabRef.current?.({ auto: true, force: false })
+        return
+      }
+      const waitMs = hiddenTabWait({
+        syncedAt: effectiveTabRef.current?.at || null,
+        prevCheck: activeTabCheck(selRef.current),
+        minDelay: ms,
+      })
+      if (waitMs <= 0) syncTabRef.current?.({ auto: true, force: false })
+      else scheduleTabCheck(waitMs)
     }, ms)
   }
 
@@ -665,13 +676,21 @@ export default function StashView({ league }) {
   }
   const refreshFromTick = useEffectEvent(refreshAll)
   // A 10-minute timer while mounted (= while the Stash tab is visible). Desktop only.
+  // Returning the window from hidden immediately catches up sales and stash tabs if their 10m cooldown elapsed.
   useEffect(() => {
     if (!isDesktop || !sel) return
     const runSales = currentRefresh()
     runSales(true)
     const t = setInterval(() => { if (document.visibilityState !== 'hidden') runSales(true) }, POLL_MS)
+    const onVis = () => {
+      if (document.visibilityState === 'hidden') return
+      runSales(true)
+      syncTabRef.current?.({ auto: true, force: false })
+    }
+    document.addEventListener('visibilitychange', onVis)
     return () => {
       clearInterval(t)
+      document.removeEventListener('visibilitychange', onVis)
       activeRefresh.current = null
       setBusy(false)
     }

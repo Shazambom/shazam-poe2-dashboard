@@ -164,15 +164,22 @@ export function tabAutoCooldown({ prevCheck = null, syncedAt = null } = {}, now 
   return null
 }
 
+function latestCheckAt({ syncedAt = null, prevCheck = null } = {}) {
+  const parsed = syncedAt ? Date.parse(syncedAt) : NaN
+  const syncMs = Number.isFinite(parsed) ? parsed : 0
+  const prevMs = prevCheck?.status === 'ok' && Number.isFinite(prevCheck?.at) ? prevCheck.at : 0
+  return Math.max(syncMs, prevMs)
+}
+
 // Delay until the next safe hourly background sync when the user is outside the Stash tab.
 export function bgSyncDelay({ connected = false, tabAt = null, prevCheck = null } = {}, now = Date.now()) {
   if (!connected || !tabAt) return null
   if (prevCheck && prevCheck.nextMs == null) return null
 
   let waitMs = BG_MIN_DELAY_MS
-  const parsed = Date.parse(tabAt)
-  if (Number.isFinite(parsed)) {
-    const left = BG_TAB_POLL_MS - (now - parsed)
+  const lastAt = latestCheckAt({ syncedAt: tabAt, prevCheck })
+  if (lastAt > 0) {
+    const left = BG_TAB_POLL_MS - (now - lastAt)
     if (left > waitMs) waitMs = left
   }
   if (prevCheck && prevCheck.nextMs != null) {
@@ -180,4 +187,13 @@ export function bgSyncDelay({ connected = false, tabAt = null, prevCheck = null 
     if (checkLeft > waitMs) waitMs = checkLeft
   }
   return waitMs
+}
+
+// While the window is hidden/minimized on Stash, fall back from 10m to the safe 1h cadence so
+// overnight and behind-game snapshots keep recording instead of pausing indefinitely.
+export function hiddenTabWait({ syncedAt = null, prevCheck = null, minDelay = 0 } = {}, now = Date.now()) {
+  const lastAt = latestCheckAt({ syncedAt, prevCheck })
+  if (lastAt <= 0) return 0
+  const left = BG_TAB_POLL_MS - (now - lastAt)
+  return left <= 0 ? 0 : Math.max(minDelay, left)
 }

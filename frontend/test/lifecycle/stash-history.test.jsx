@@ -265,4 +265,66 @@ describe('Stash Sync History UI and background sync lifecycle', () => {
     expect(useStatus.getState().capitalCreditRev).toBe(1)
     expect(useStatus.getState().salesFetching).toBe(false)
   })
+
+  it('continues hourly background sync while window is hidden and catches up on visibility restore', async () => {
+    vi.useFakeTimers()
+    const origVis = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+    const setVis = (v) => Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => v })
+    try {
+      setVis('hidden')
+      const twoHoursAgo = new Date(Date.now() - 2 * 3600_000).toISOString()
+      window.poe2desktop.currencyTab.look = vi.fn(async () => ({ ok: true, ready: true, state: 'ready', total: 10, count: 10 }))
+      window.poe2desktop.currencyTab.apply = vi.fn(async () => ({
+        ok: true, state: 'ok', tab: 'Vault', at: new Date().toISOString(), changed: {}, previous: {}, history: false,
+      }))
+
+      // Outside Stash while hidden -> hourly bg sync must still run (never stall overnight when minimized)
+      const { unmount } = render(<BgHarness tab="Board" league="HistTest" connected tabAt={twoHoursAgo} />)
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(window.poe2desktop.currencyTab.look).toHaveBeenCalledTimes(1)
+      expect(window.poe2desktop.currencyTab.apply).toHaveBeenCalledTimes(1)
+      unmount()
+
+      // Mounted StashView while hidden -> skips 10m ticks until 1h has elapsed, then runs hourly;
+      // restoring visibility after >=10m catches up immediately.
+      clearTabCheckState()
+      window.poe2desktop.currencyTab.look.mockClear()
+      window.poe2desktop.currencyTab.apply.mockClear()
+      const recentSyncedAt = new Date(Date.now() - 5 * 60_000).toISOString()
+      installApiMock({
+        '/api/status': () => ({
+          league: 'HistHidden',
+          reference: 'exalted',
+          wealth_prices: { exalted: 1, chaos: 10, divine: 400, 'hinekoras-lock': 40000, mirror: 400000 },
+          session: { connected: true },
+        }),
+        '/api/capital': () => capitalPayload(undefined, { name: 'Vault', at: recentSyncedAt }),
+        '/api/sales': () => ({ rows: [], leagues: [] }),
+        '/api/stash/history': () => historyByHours[24],
+      })
+      await useStatus.getState().refresh()
+      render(<StashView league="HistHidden" />)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(window.poe2desktop.currencyTab.look).not.toHaveBeenCalled()
+
+      // At +5m (10m after syncedAt) window is still hidden -> defers to 1h instead of polling every 10m
+      await vi.advanceTimersByTimeAsync(5 * 60_000 + 1000)
+      expect(window.poe2desktop.currencyTab.look).not.toHaveBeenCalled()
+
+      // At +55m (1h after syncedAt) still hidden -> hourly sync fires!
+      await vi.advanceTimersByTimeAsync(50 * 60_000 + 1000)
+      expect(window.poe2desktop.currencyTab.look).toHaveBeenCalledTimes(1)
+
+      // Advance 12m while hidden (under 1h -> no sync yet), then bring window to visible -> catches up immediately!
+      await vi.advanceTimersByTimeAsync(12 * 60_000)
+      expect(window.poe2desktop.currencyTab.look).toHaveBeenCalledTimes(1)
+      setVis('visible')
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(500)
+      expect(window.poe2desktop.currencyTab.look).toHaveBeenCalledTimes(2)
+    } finally {
+      if (origVis) Object.defineProperty(document, 'visibilityState', origVis)
+      else delete document.visibilityState
+    }
+  })
 })

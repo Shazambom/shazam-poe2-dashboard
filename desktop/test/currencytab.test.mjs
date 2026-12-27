@@ -212,6 +212,7 @@ test('tabQuery builds exact verified payload and is the only query builder omitt
  *   observeDelayMs?: number,
  *   backendResp?: Record<string, any>,
  *   clock?: { t: number },
+ *   log?: (line: string) => void,
  * }} [o]
  */
 function simHarness({
@@ -227,6 +228,7 @@ function simHarness({
   observeDelayMs = 0,
   backendResp = { state: 'ok', tab: 'Vault', tabs: ['Vault'], at: '2026-12-23T22:15:00Z', changed: { exalted: 248 }, previous: { exalted: 200 } },
   clock = { t: 1700000000000 },
+  log = () => {},
 } = {}) {
   let store = [...items]
   const acquires = []
@@ -332,6 +334,7 @@ function simHarness({
     account,
     backendUrl: () => 'http://127.0.0.1:8210',
     postBackend,
+    log,
     wait: async () => {},
     now: () => clock.t,
     ready: async () => 'ok',
@@ -676,4 +679,41 @@ test('keyset pagination handles reuseDesc narrowed bounds, >50 identical stack s
   assert.equal(rInc.error, 'cancelled')
   assert.equal(rFull.error, 'cancelled')
   assert.equal(upgradeSearches, 0)
+})
+
+test('telemetry log reports look mode (full/inc/del) and apply changed ids + hist flag', async () => {
+  const logs = []
+  const clock = { t: 1700000000000 }
+  const items = [
+    rawItem(ID(1), { x: 1, stackSize: 100, indexed: '2026-12-23T18:00:00Z' }),
+    rawItem(ID(2), { x: 2, stackSize: 50, indexed: '2026-12-23T18:01:00Z' }),
+  ]
+  const h = simHarness({
+    items,
+    clock,
+    log: (line) => logs.push(line),
+    backendResp: {
+      state: 'ok',
+      tab: 'Vault',
+      at: '2026-12-23T18:02:00Z',
+      changed: { divine: 0, 'omen-of-whittling': 3 },
+      previous: { divine: 50, 'omen-of-whittling': 2 },
+      history: true,
+    },
+  })
+  await h.sync.look({ league: 'CoW' })
+  await h.sync.apply({ league: 'CoW' })
+  assert.ok(logs.some((l) => /look status=200 total=2 rows=2 mode=full/.test(l)), `logs: ${logs.join('; ')}`)
+  assert.ok(logs.some((l) => /apply state=ok changed=2 ids=divine,omen-of-whittling hist=1/.test(l)), `logs: ${logs.join('; ')}`)
+
+  // Incremental unchanged poll logs mode=inc
+  clock.t += 10 * 60_000
+  await h.sync.look({ league: 'CoW' })
+  assert.ok(logs.some((l) => /look status=200 total=2 rows=2 mode=inc/.test(l)), `logs: ${logs.join('; ')}`)
+
+  // Deletion poll logs mode=del
+  h.setStore([items[0]])
+  clock.t += 10 * 60_000
+  await h.sync.look({ league: 'CoW' })
+  assert.ok(logs.some((l) => /look status=200 total=1 rows=1 mode=del/.test(l)), `logs: ${logs.join('; ')}`)
 })

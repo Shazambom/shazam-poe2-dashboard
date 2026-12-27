@@ -118,10 +118,6 @@ export function useStashBgSync({ active, league, connected, tabAt }) {
 
     const run = async () => {
       if (stopped) return
-      if (document.visibilityState === 'hidden') {
-        schedule(BG_TAB_POLL_MS)
-        return
-      }
       const res = await lookCurrencyTab(league, { full: false })
       if (stopped) return
       if (res.kind === 'cancelled') {

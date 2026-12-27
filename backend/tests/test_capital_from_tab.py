@@ -1027,3 +1027,117 @@ def test_newly_added_or_reenabled_tab_with_existing_stamp_never_resurrects_histo
         now_dt=t0 + timedelta(days=5),
     )
     assert db.get_capital()["iron-rune"] == 15.0
+
+
+def test_spending_full_stack_after_older_sales_clears_to_zero_without_resurrecting_pre_sync_sales():
+    t0 = datetime(2026, 12, 27, 2, 11, tzinfo=UTC)
+    managed = {"exalted", "divine"}
+    with db.tx() as c:
+        db._kv_write(c, STAMPS, {"*": (t0 - timedelta(days=2)).isoformat()})
+
+    # Night sync: Vault holds 50 divine and 500 exalted
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"divine": (50, _iso(t0)), "exalted": (500, _iso(t0))},
+        tabs=["Vault"],
+        slot_tabs={"divine": ["Vault"], "exalted": ["Vault"]},
+        managed=managed,
+        now_dt=t0,
+    )
+    assert db.get_capital()["divine"] == 50.0
+
+    # Overnight sales arrive (+15 and +10 divine), credited when user opens Arbiter at 10:28
+    db.sales_ingest(
+        LEAGUE,
+        [
+            _sale("overnight-1", 15, "divine", t0 + timedelta(hours=2)),
+            _sale("overnight-2", 10, "divine", t0 + timedelta(hours=5)),
+        ],
+    )
+    assert db.get_capital()["divine"] == 75.0
+
+    # Unchanged sync at 10:29 before spending: keeps 75 (50 in tab + 25 uncollected), advances synced_at
+    t_prev_sync = t0 + timedelta(hours=8, minutes=18)
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"divine": (50, _iso(t0)), "exalted": (500, _iso(t0))},
+        tabs=["Vault"],
+        slot_tabs={"divine": ["Vault"], "exalted": ["Vault"]},
+        managed=managed,
+        now_dt=t_prev_sync,
+    )
+    assert db.get_capital()["divine"] == 75.0
+
+    # User collects the +25 and spends ALL 75 divine -> divine vanishes from Vault at 10:31!
+    # Must clear divine to 0 (NOT resurrect the pre-10:29 overnight +25 sales) and stay 0 on later polls.
+    r_zero = db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"exalted": (500, _iso(t0))},
+        tabs=["Vault"],
+        slot_tabs={"exalted": ["Vault"]},
+        managed=managed,
+        now_dt=t_prev_sync + timedelta(minutes=2),
+    )
+    assert "divine" not in db.get_capital()
+    assert r_zero["changed"]["divine"] == 0.0
+    assert r_zero["previous"]["divine"] == 75.0
+
+    # Subsequent poll 10m later must NOT resurrect the overnight sales either
+    r_next = db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"exalted": (500, _iso(t0))},
+        tabs=["Vault"],
+        slot_tabs={"exalted": ["Vault"]},
+        managed=managed,
+        now_dt=t_prev_sync + timedelta(minutes=12),
+    )
+    assert "divine" not in db.get_capital()
+    assert r_next["changed"] == {}
+
+
+def test_spending_full_stack_still_preserves_uncollected_sale_newer_than_previous_sync():
+    t0 = datetime(2026, 12, 27, 2, 11, tzinfo=UTC)
+    managed = {"exalted", "divine"}
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"divine": (50, _iso(t0)), "exalted": (500, _iso(t0))},
+        tabs=["Vault"],
+        slot_tabs={"divine": ["Vault"], "exalted": ["Vault"]},
+        managed=managed,
+        now_dt=t0,
+    )
+    t_prev_sync = t0 + timedelta(hours=8)
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"divine": (50, _iso(t0)), "exalted": (500, _iso(t0))},
+        tabs=["Vault"],
+        slot_tabs={"divine": ["Vault"], "exalted": ["Vault"]},
+        managed=managed,
+        now_dt=t_prev_sync,
+    )
+    # Old pre-prev_sync sale (+25) AND brand-new post-prev_sync uncollected sale (+6)
+    db.sales_ingest(
+        LEAGUE,
+        [
+            _sale("old-collected", 25, "divine", t0 + timedelta(hours=3)),
+            _sale("fresh-uncol", 6, "divine", t_prev_sync + timedelta(minutes=1)),
+        ],
+    )
+    assert db.get_capital()["divine"] == 81.0
+    r = db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"exalted": (500, _iso(t0))},
+        tabs=["Vault"],
+        slot_tabs={"exalted": ["Vault"]},
+        managed=managed,
+        now_dt=t_prev_sync + timedelta(minutes=2),
+    )
+    assert db.get_capital()["divine"] == 6.0
+    assert r["changed"]["divine"] == 6.0

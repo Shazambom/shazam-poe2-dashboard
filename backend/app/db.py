@@ -926,6 +926,7 @@ def _plan_absent_updates(
 ) -> tuple[list[tuple[str, float, datetime, bool]], set[str]]:
     prev_slots = prev_entry.get("slots") or {}
     prev_slot_tabs = prev_entry.get("slot_tabs") or {}
+    prev_synced_dt = _parse_iso_utc(prev_entry.get("synced_at"))
     prev_tabs = _clean_tabs(
         prev_entry.get("tabs"),
         [str(prev_entry["tab_name"])] if prev_entry.get("tab_name") else (),
@@ -946,7 +947,8 @@ def _plan_absent_updates(
     for cur, old in existing.items():
         if cur in seen_positive or old <= 0:
             continue
-        if cur in prev_slots:
+        vanished = cur in prev_slots
+        if vanished:
             src_tabs = prev_slot_tabs.get(cur)
             still_synced = (
                 bool(src_tabs) and set(src_tabs).issubset(current_tabs_set)
@@ -967,6 +969,12 @@ def _plan_absent_updates(
         floor_dt = max(prev_own, began) if prev_own is not None else began
         if covered_dt is not None:
             floor_dt = max(floor_dt, covered_dt)
+        # When a currency actively vanishes from a still-public tab (N -> 0), sales from BEFORE
+        # the previous sync were already credited before the stack was emptied (e.g. overnight sales
+        # collected and spent together) and must not be resurrected as ghost holdings. Only sales
+        # strictly newer than `prev_synced_dt` stay preserved as potentially uncollected.
+        if vanished and prev_synced_dt is not None:
+            floor_dt = max(floor_dt, prev_synced_dt)
         is_first_absent = (not prev_entry) or (not already_covered)
         targets.append((cur, old, floor_dt, is_first_absent))
     return targets, next_detached

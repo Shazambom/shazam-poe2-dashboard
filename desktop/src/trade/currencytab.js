@@ -218,6 +218,12 @@ function isRangeNarrowed(lo, hi, pLo, pHi) {
   return pLo > lo || hi == null || pHi < hi
 }
 
+function formatApplyLog(data) {
+  const changedIds = Object.keys(data?.changed || {})
+  const idSuffix = changedIds.length ? ` ids=${changedIds.slice(0, 5).join(',')}` : ''
+  return `apply state=${data?.state || 'ok'} changed=${changedIds.length}${idSuffix} hist=${data?.history ? 1 : 0}`
+}
+
 function validSearchId(id) {
   return Boolean(id) && SEARCH_ID.test(String(id))
 }
@@ -477,7 +483,7 @@ function makeCurrencyTabReader({
     return splitSubRange(lo, hi, loRes.pivot, hiRes.pivot, pDesc, pAsc, ctx)
   }
 
-  function finishReady(lg, cursorKey, rowsById, orderedIds, dateHeader, startGen, fullAt) {
+  function finishReady(lg, cursorKey, rowsById, orderedIds, dateHeader, startGen, fullAt, mode = 'full') {
     const allRows = orderedIds.map((id) => rowsById.get(id)).filter(Boolean)
     const t = now()
     const total = orderedIds.length
@@ -493,7 +499,7 @@ function makeCurrencyTabReader({
       at: t,
       gen: startGen,
     })
-    log(`look status=200 total=${total} rows=${allRows.length}`)
+    log(`look status=200 total=${total} rows=${allRows.length} mode=${mode}`)
     return { ok: true, ready: true, state: 'ready', total, count: allRows.length }
   }
 
@@ -536,7 +542,7 @@ function makeCurrencyTabReader({
     return {
       done: finishReady(
         ctx.lg, ctx.cursorKey, diffCur.rowsById, [...diffCur.ids],
-        diffCur.date || dateHeader, ctx.startGen, snap.fullAt,
+        diffCur.date || dateHeader, ctx.startGen, snap.fullAt, 'del',
       ),
     }
   }
@@ -560,7 +566,7 @@ function makeCurrencyTabReader({
     if (deleted === 0) {
       const merged = new Map(snap.rowsById)
       for (const [id, row] of pref.freshRowsById) merged.set(id, row)
-      return { done: finishReady(ctx.lg, ctx.cursorKey, merged, [...merged.keys()], pref.dateHeader, ctx.startGen, snap.fullAt) }
+      return { done: finishReady(ctx.lg, ctx.cursorKey, merged, [...merged.keys()], pref.dateHeader, ctx.startGen, snap.fullAt, 'inc') }
     }
     return reconcileDeleted(p1, snap, pref.freshRowsById, pref.dateHeader, ctx)
   }
@@ -681,7 +687,7 @@ function makeCurrencyTabReader({
         reapply: reuse,
       })
       if (!reuse) kept.consumed = true
-      log(`apply state=${data?.state || 'ok'} changed=${Object.keys(data?.changed || {}).length}`)
+      log(formatApplyLog(data))
       return { ok: true, ...data }
     } catch (e) {
       const httpStatus = /** @type {any} */ (e)?.httpStatus

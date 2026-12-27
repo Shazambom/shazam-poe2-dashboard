@@ -5,9 +5,12 @@ import {
   canManageTabs,
   nextReadIn,
   tabAutoCooldown,
+  bgSyncDelay,
+  hiddenTabWait,
   addCustomTab,
   removeCustomTab,
   TAB_POLL_MS,
+  BG_TAB_POLL_MS,
   DISCOVER_MAX_TRIES,
   STALE_MS,
 } from '../src/lib/currencyTab.js'
@@ -149,4 +152,23 @@ test('canManageTabs hides manager outside desktop and during auth/looking states
   assert.equal(canManageTabs({ desktop: true, connected: true, status: 'none' }), true)
   assert.equal(canManageTabs({ desktop: true, connected: false, status: 'idle', customTabs: ['Dump'] }), true)
   assert.equal(canManageTabs({ desktop: true, connected: false, status: 'idle', customTabs: [] }), false)
+})
+
+test('hiddenTabWait falls back to hourly cadence while hidden and bgSyncDelay honors recent prevCheck.at', () => {
+  // 10m since last sync while hidden -> wait remaining 50m until 1h
+  const tenMinAgo = new Date(NOW - 10 * 60_000).toISOString()
+  assert.equal(hiddenTabWait({ syncedAt: tenMinAgo }, NOW), BG_TAB_POLL_MS - 10 * 60_000)
+
+  // 65m since last sync while hidden -> due immediately (0)
+  const overHourAgo = new Date(NOW - 65 * 60_000).toISOString()
+  assert.equal(hiddenTabWait({ syncedAt: overHourAgo }, NOW), 0)
+
+  // In-memory prevCheck 20m ago overrides older persisted tabAt (e.g. unchanged bg sync)
+  assert.equal(
+    bgSyncDelay(
+      { connected: true, tabAt: overHourAgo, prevCheck: { at: NOW - 20 * 60_000, nextMs: TAB_POLL_MS, status: 'ok' } },
+      NOW,
+    ),
+    BG_TAB_POLL_MS - 20 * 60_000,
+  )
 })
