@@ -36,6 +36,8 @@ def is_user_kv(key: str) -> bool:
 MARKET_RETENTION_DAYS = 15
 # orderbook_history is read over a 48h window (orderbook.pair_history); keep a day of margin.
 ORDERBOOK_HISTORY_RETENTION_H = 72
+# User stash sync snapshots (user.sqlite.stash_snapshots) expire after 2 months.
+STASH_HISTORY_DAYS = 60
 
 # Tables that ship in the market seed. orderbook/orderbook_history are session-bound and
 # re-accrue live within minutes, and analytics_* are runtime-only (the sidecar recomputes), so

@@ -233,7 +233,7 @@ def capital_rows(
     # first seconds after a seed replace, or a launch after a long break) until the sync catches
     # up. Worth still counts (the value table has poe2scout); a cash-out, a hub or a market rate
     # judged now would be nonsense, so none is made and the view says it is syncing.
-    if not any(e.kind != "recipe" for e in g.edges.values()):
+    if not g.has_market():
         usable = arbitrage.loop_currencies(
             g, ref_value, base=set(arbitrage.CASH)
         )  # no market: no hubs judged

@@ -18,7 +18,12 @@ export const hasCurrencyTab = () => typeof window !== 'undefined' && !!window.po
 export const connectBridge = () => (isDesktop ? 'desktop' : null)   // 'desktop' | null
 
 let sessionEpoch = 0
+const sessionListeners = new Set()
 export const getSessionEpoch = () => sessionEpoch
+export const onSessionEpoch = (fn) => {
+  sessionListeners.add(fn)
+  return () => sessionListeners.delete(fn)
+}
 
 // Returns a promise resolving to { ok, message }. Never rejects.
 export function connectSession() {
@@ -27,7 +32,10 @@ export function connectSession() {
     return window.poe2desktop.connectSession()
       .then((r) => {
         const res = r || { ok: false, message: 'no response' }
-        if (res.ok) sessionEpoch++
+        if (res.ok) {
+          sessionEpoch++
+          for (const fn of sessionListeners) fn(sessionEpoch)
+        }
         return res
       })
       .catch(e => ({ ok: false, message: String(e.message || e) }))

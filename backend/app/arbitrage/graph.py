@@ -15,7 +15,7 @@ from typing import Any
 
 from .. import cache, digest, gamedata, leaguehistory, orderbook, recipes
 from ..currencies import registry
-from ..settings import get_settings
+from ..settings import STASH_UNITS, get_settings
 
 INF = float("inf")
 # How far a market may sit from poe2scout's independent close and still price a currency.
@@ -166,6 +166,10 @@ class Graph:
             m = e.market if e.kind == "recipe" else e
             if m is not None:
                 yield k, m
+
+    def has_market(self) -> bool:
+        """True once the exchange graph carries at least one live or digest market edge."""
+        return next(self.market_edges(), None) is not None
 
     # ------------------------------------------------------------ build
     @classmethod
@@ -760,7 +764,7 @@ def anchor_prices() -> dict[str, float]:
     out = {s["reference"]: 1.0}
     # The one value table every priced amount uses (Graph.values) — a holding valued by one rule
     # and re-denominated by another once read "1000 divine ≈ 988 divine".
-    for tid in ("exalted", "chaos", "divine", "hinekoras-lock", "mirror"):
+    for tid in STASH_UNITS:
         px = V.get(tid)
         if px:
             out[tid] = float(px)

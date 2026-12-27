@@ -1,8 +1,9 @@
 import { createStore, useStore } from 'zustand'
 import { ignoredError } from '../lib/ignoredError.js'
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { api, fmt, surface, toast, undoToast } from '../lib/api.js'
-import { wealthDigits, stashUnit, STASH_UNITS } from '../lib/wealth.js'
+import { rangeLabel } from '../lib/horizonStore.js'
+import { wealthDigits, wealthNumber, stashUnit, STASH_UNITS } from '../lib/wealth.js'
 import { useAutosave } from '../lib/hooks.js'
 import { useStatus, ensureSettings, capitalDirty, registerCapitalEditor } from '../lib/statusStore.js'
 import { useSync } from '../lib/syncStore.js'
@@ -12,10 +13,13 @@ import { salesStats, relativeTime, rarityOf } from '../lib/sales.js'
 import { holdingWorth } from '../lib/capital.js'
 import { CASH, addAmount, recordPendingEdit, countedFromEdits, capitalEntries, reconcileCapital, cleanQty, parseAmount, stashGroups, netWorth, liquidNetWorth, flipGroup, flipFold, isFolded, groupAccent, isCounted, stashMatches, salesToast, UNGROUPED } from '../lib/stash.js'
 import { DISCOVER_MAX_TRIES, DISCOVER_POLL_MS, TAB_POLL_MS, TIP_DISMISS_KEY, nextReadIn, tabAutoCooldown, tabNotice } from '../lib/currencyTab.js'
+import { chartPoints, deltaTone, formatSigned, nextFallbackRange, readHistoryHours, shortTime, unitIndex, writeHistoryHours } from '../lib/stashHistory.js'
+import { activeTabCheck, enqueueHoldings, forgetTabCheck, lookCurrencyTab, recordTabCheck } from '../lib/stashTabSync.js'
 import { diag } from '../lib/diag.js'
-import { connectSessionWithToast, getSessionEpoch, hasCurrencyTab, hasTradeEngine as isDesktop } from '../lib/session.js'
+import { connectSessionWithToast, hasCurrencyTab, hasTradeEngine as isDesktop } from '../lib/session.js'
 import { nav } from '../lib/nav.js'
 import { useCurrencies } from '../lib/icons.js'
+import { Spark } from './CardDetail.jsx'
 import ItemCard from './ItemCard.jsx'
 import Cur from './Cur.jsx'
 import CurrencyPicker from './CurrencyPicker.jsx'
@@ -24,30 +28,13 @@ import RefreshButton from './RefreshButton.jsx'
 import Toggle from './Toggle.jsx'
 import Wealth, { Native } from './Wealth.jsx'
 
+const StashTrendPanel = lazy(() => import('./StashTrendPanel.jsx'))
+
 const POLL_MS = 10 * 60 * 1000
 // Last sales fetch per league, kept across tab switches: re-opening the tab must NOT spend another request
 // (the history endpoint penalises for ~1 h and the budget is shared by every machine on the account).
 const lastFetchAt = new Map()
-// Currency tab auto-check state per league across tab switches: { at, nextMs, status, epoch }.
-const tabCheckState = new Map()
 let tabGen = 0
-let holdingsChain = Promise.resolve()
-const enqueueHoldings = (fn) => {
-  const run = holdingsChain.then(fn)
-  holdingsChain = run.catch(() => ignoredError('holdings chain'))
-  return run
-}
-const recordTabCheck = (lg, nextMs, status) => {
-  tabCheckState.set(lg, { at: Date.now(), nextMs, status, epoch: getSessionEpoch() })
-}
-const activeTabCheck = (lg) => {
-  const prev = tabCheckState.get(lg) || null
-  if (prev?.status === 'auth' && prev.epoch !== getSessionEpoch()) {
-    tabCheckState.delete(lg)
-    return null
-  }
-  return prev
-}
 const tabRemainingWait = (lg, syncedAt) => tabAutoCooldown({
   prevCheck: activeTabCheck(lg),
   syncedAt,
@@ -278,14 +265,43 @@ export default function StashView({ league }) {
   const [tabInfo, setTabInfo] = useState(null)
   const [tipDismissed, setTipDismissed] = useState(readTipDismissed)
   const [connecting, setConnecting] = useState(false)
+  const [historyHours, setHistoryHours] = useState(readHistoryHours)
+  const [history, setHistory] = useState(null)
+  const [trendOpen, setTrendOpen] = useState(false)
+  const historyFallbackRef = useRef('')
+  const stashHistoryRev = useStatus(s => s.stashHistoryRev)
   const tabTimerRef = useRef(null)
   const discoverTimerRef = useRef(null)
   if (sel !== prevSel) {
     setPrevSel(sel)
     setTabInfo(null)
     setTabStatus(activeTabCheck(sel)?.status || 'idle')
+    setHistory(null)
+    setTrendOpen(false)
   }
   const effectiveTab = tabInfo || data?.tab || null
+
+  const chooseHistoryHours = useCallback((h) => {
+    historyFallbackRef.current = sel
+    writeHistoryHours(h)
+    setHistoryHours(h)
+  }, [sel])
+
+  useEffect(() => {
+    if (!sel) return
+    let live = true
+    api.stashHistory(sel, historyHours).then(d => {
+      if (!live) return
+      const nextH = historyFallbackRef.current === sel ? null : nextFallbackRange(historyHours, d?.points?.length, d?.total_points_60d)
+      if (nextH != null) {
+        setHistoryHours(nextH)
+        return
+      }
+      historyFallbackRef.current = sel
+      setHistory(d)
+    }).catch(() => ignoredError('load stash history'))
+    return () => { live = false }
+  }, [sel, historyHours, stashHistoryRev])
 
   const clearTabTimers = () => {
     if (tabTimerRef.current) { clearTimeout(tabTimerRef.current); tabTimerRef.current = null }
@@ -310,7 +326,7 @@ export default function StashView({ league }) {
       const invalidateCapital = (msg) => {
         discard()
         capitalDirty.clear()
-        useStatus.setState(st => ({ capitalStale: true, capitalWrites: st.capitalWrites + 1 }))
+        useStatus.getState().markCapitalStale()
         if (isCurrent()) {
           setQty(null)
           if (msg) toast(msg, false)
@@ -340,9 +356,7 @@ export default function StashView({ league }) {
             return r
           }
           if (isCurrent()) {
-            useStatus.setState(st => (st.capitalWrites === writesBeforeRead
-              ? { capital: post, capitalWrites: st.capitalWrites + 1, capitalCreditRev: st.capitalCreditRev + 1, capitalStale: false }
-              : st))
+            useStatus.getState().commitCapitalReload(post, writesBeforeRead)
             creditRevRef.current = useStatus.getState().capitalCreditRev
             if (qtyRef.current) {
               const { qty: next, needsSave } = reconcileCapital(post, capitalDirty)
@@ -363,11 +377,7 @@ export default function StashView({ league }) {
                 expectedWrites = useStatus.getState().capitalWrites
               }
             }
-            if (!committed) {
-              useStatus.setState(st => (st.capitalWrites === expectedWrites
-                ? { capital: post, capitalWrites: st.capitalWrites + 1, capitalCreditRev: st.capitalCreditRev + 1, capitalStale: false }
-                : st))
-            }
+            if (!committed) useStatus.getState().commitCapitalReload(post, expectedWrites)
             refreshHeader()
           }
         } else {
@@ -489,6 +499,7 @@ export default function StashView({ league }) {
               if (st === 'none' || st === 'shared') { setTabInfo(null); refreshHeader() }
               if (!discover) scheduleTabCheck(nextMs)
             }
+            if (r.history) useStatus.setState(s => ({ stashHistoryRev: s.stashHistoryRev + 1 }))
             notifyTabApplied(r, didChange, auto)
             return
           }
@@ -499,6 +510,7 @@ export default function StashView({ league }) {
             setTabInfo({ name: r.tab, tabs: r.tabs || [r.tab], at: r.at })
           }
           if (!discover) scheduleTabCheck(nextMs)
+          if (r.history) useStatus.setState(s => ({ stashHistoryRev: s.stashHistoryRev + 1 }))
           notifyTabApplied(r, didChange, auto)
         },
       },
@@ -521,39 +533,28 @@ export default function StashView({ league }) {
     const gen = ++tabGen
     const isStill = () => mountedRef.current && tabGen === gen && selRef.current === sel
     // Step 1: slow network read OUTSIDE any editor hold (user edits and quit-flush stay free).
-    let look
-    try {
-      look = await window.poe2desktop.currencyTab.look({ league: sel, full })
-    } catch (e) {
-      look = { ok: false, error: String(e?.message || e) }
-    }
-    if (!isStill()) return look
-    if (look?.error === 'cancelled') {
+    const res = await lookCurrencyTab(sel, { full })
+    if (!isStill()) return res.look
+    if (res.kind === 'cancelled') {
       if (!discover) scheduleTabCheck(60_000)
-      return look
+      return res.look
     }
-
-    if (!look?.ok) {
-      const st = look?.error === 'auth' ? 'auth' : look?.error === 'rate' ? 'rate' : 'error'
-      const nextMs = nextReadIn(look)
-      recordTabCheck(sel, nextMs, st)
-      setTabStatus(st)
-      if (!discover) scheduleTabCheck(nextMs)
-      if (!auto && !discover && st !== 'auth') {
-        toast(st === 'rate' ? `Trade site rate limit — try again in ${look.retryAfter || 60}s` : `Stash tab sync failed: ${look?.error || 'error'}`, false)
+    if (res.kind === 'error') {
+      recordTabCheck(sel, res.nextMs, res.status)
+      setTabStatus(res.status)
+      if (!discover) scheduleTabCheck(res.nextMs)
+      if (!auto && !discover && res.status !== 'auth') {
+        toast(res.status === 'rate' ? `Trade site rate limit — try again in ${res.look.retryAfter || 60}s` : `Stash tab sync failed: ${res.look?.error || 'error'}`, false)
       }
-      return look
+      return res.look
     }
-
-    if (!look.ready) {
-      const st = look.state || 'none'
-      const nextMs = nextReadIn(look)
-      recordTabCheck(sel, nextMs, st)
+    if (res.kind === 'not-ready') {
+      recordTabCheck(sel, res.nextMs, res.status)
       if (!discover) {
-        setTabStatus(st)
-        scheduleTabCheck(nextMs)
+        setTabStatus(res.status)
+        scheduleTabCheck(res.nextMs)
       }
-      return look
+      return res.look
     }
 
     // Step 2: fast loopback apply inside the serialized landHoldings critical section.
@@ -576,7 +577,7 @@ export default function StashView({ league }) {
       return
     }
     if (!canTabSync || !sel || tabStatus === 'auth') return
-    tabCheckState.delete(sel)
+    forgetTabCheck(sel)
     // Prefer 0-request reapply against the cached main-process snapshot; fall back to a live look only if expired.
     const reused = await applyTabSnapshot({ auto: false, force: false, discover: false, reuse: true })
     if (reused?.ok) return
@@ -624,7 +625,7 @@ export default function StashView({ league }) {
         await useStatus.getState().refresh()
       })
       if (res?.ok && mountedRef.current) {
-        tabCheckState.delete(sel)
+        forgetTabCheck(sel)
         await syncTab({ auto: false, force: false })
       }
     } finally {
@@ -639,7 +640,7 @@ export default function StashView({ league }) {
     const wasConnected = prevConnectedRef.current
     prevConnectedRef.current = isConnected
     if (!wasConnected && isConnected && sel && canTabSync) {
-      if (tabCheckState.get(sel)?.status === 'auth') tabCheckState.delete(sel)
+      if (activeTabCheck(sel)?.status === 'auth') forgetTabCheck(sel)
       syncTabRef.current?.({ auto: false, force: false })
     }
   }, [isConnected, sel, canTabSync])
@@ -708,10 +709,22 @@ export default function StashView({ league }) {
   }, [tree])
   const openRow = (r) => { setOpen(o => (o === r ? null : r)); diag('sales', 'sales-open') }
 
+  const counted = groups.reduce((a, g) => a + g.counted_ref, 0)   // switched-on holdings at paper
+  const sparkPts = chartPoints(history?.points, pairUnit)
+  const hasWindowPoints = sparkPts.length >= 2
+  const hasAnyHistory = hasWindowPoints || (history?.total_points_60d || 0) >= 2
+  const pairIdx = unitIndex(pairUnit)
+  const lastDelta = history?.last?.delta?.[pairIdx] ?? null
+  const windowRate = history?.window?.per_hour?.[pairIdx] ?? null
+  const windowDelta = history?.window?.delta?.[pairIdx] ?? null
+  const windowSpanH = history?.window?.span_s ? history.window.span_s / 3600 : null
+  const liquidPct = total > 0 ? Math.round((counted / total) * 100) : null
+  const rangeTag = rangeLabel(historyHours)
+  const rateVal = windowRate ?? windowDelta
+
   const hit = useMemo(() => stashMatches(rows, q), [rows, q])
   if (!qty) return <div className="stash-view"><div className="hint">Loading your stash…</div></div>
   const shown = groups.filter(g => g.rows.some(r => hit.has(r)))
-  const counted = groups.reduce((a, g) => a + g.counted_ref, 0)   // switched-on holdings at paper
 
   return (
     <div className="stash-view" ref={viewRef}>
@@ -741,11 +754,74 @@ export default function StashView({ league }) {
         </label>
       </div>
 
-      <div className="stash-worth">
-        <div className="stash-stat"><span className="stat-label">Net worth</span><span className="stat-val"><Wealth v={total} cur={ref} size={22} unit={pairUnit} /></span></div>
-        <div className="stash-stat liquid"><span className="stat-label">Liquid net worth</span>
-          <span className="stat-val">{liquid == null ? <span className="muted" title="valued once market data finishes syncing">…</span> : <Wealth v={liquid} cur={ref} size={22} unit={pairUnit} />}</span></div>
-        {total > 0 && (
+      <div className="stash-worth" data-rated={hasAnyHistory ? '1' : undefined}>
+        <div className="stash-stat">
+          <span className="stat-label">Net worth</span>
+          <span className="stat-val"><Wealth v={total} cur={ref} size={22} unit={pairUnit} /></span>
+          {hasAnyHistory && lastDelta != null && (
+            <span className="stash-sub num">
+              {deltaTone(lastDelta) === 'muted' ? (
+                <span className="muted">No change since {shortTime(history.last.from_at)}</span>
+              ) : (
+                <>
+                  <span className={deltaTone(lastDelta)}>
+                    {lastDelta > 0 ? '▲' : '▼'} {wealthNumber(Math.abs(lastDelta))} <Cur id={pairUnit} size={12} />
+                  </span>
+                  <span className="muted"> since {shortTime(history.last.from_at)}</span>
+                </>
+              )}
+            </span>
+          )}
+        </div>
+        <div className="stash-stat liquid">
+          <span className="stat-label">Liquid net worth</span>
+          <span className="stat-val">{liquid == null ? <span className="muted" title="valued once market data finishes syncing">…</span> : <Wealth v={liquid} cur={ref} size={22} unit={pairUnit} />}</span>
+          {hasAnyHistory && liquid != null && total > 0 && (
+            <span className="stash-bar-inline" title={`${liquidPct}% counted toward liquid net worth`}>
+              <span className="stash-bar" aria-hidden="true">
+                <i style={{ flexGrow: counted }} />{total - counted > 0 && <i className="off" style={{ flexGrow: total - counted }} />}
+              </span>
+              <span className="muted num">{liquidPct}%</span>
+            </span>
+          )}
+        </div>
+        {hasAnyHistory && (
+          <div className="stash-stat stash-rate">
+            <span className="stat-label">{rangeTag} rate</span>
+            <span className={`stat-val num ${rateVal != null ? deltaTone(rateVal) : 'muted'}`}>
+              {rateVal == null ? '—' : (
+                <span className="wealth">
+                  {formatSigned(rateVal)} <Cur id={pairUnit} size={16} />{windowRate != null && <span className="stash-rate-per">/h</span>}
+                </span>
+              )}
+            </span>
+            {windowDelta != null && windowSpanH != null ? (
+              <span className="stash-sub num muted">
+                {formatSigned(windowDelta)} <Cur id={pairUnit} size={12} /> over {fmt.dur(windowSpanH)}
+              </span>
+            ) : (
+              <span className="stash-sub muted">no moves in {rangeTag}</span>
+            )}
+          </div>
+        )}
+        {hasAnyHistory ? (
+          <button
+            type="button"
+            className={`stash-line-btn ${trendOpen ? 'open' : ''}`}
+            aria-label="Stash value history"
+            aria-expanded={trendOpen}
+            aria-controls="stash-trend-panel"
+            onClick={() => setTrendOpen(o => !o)}
+          >
+            {hasWindowPoints ? <Spark points={sparkPts} h={24} tone="gold" /> : <span className="stash-line-empty muted">No data in {rangeTag}</span>}
+            <span className="stash-line-meta">
+              <span>{rangeTag}</span>
+              <svg className="stash-chev" viewBox="0 0 10 10" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                <path d="M2 3.5 5 6.5 8 3.5" />
+              </svg>
+            </span>
+          </button>
+        ) : total > 0 && (
           <div className="stash-bar" aria-hidden="true">
             <i style={{ flexGrow: counted }} />{total - counted > 0 && <i className="off" style={{ flexGrow: total - counted }} />}
           </div>)}
@@ -759,6 +835,18 @@ export default function StashView({ league }) {
           })}
         </div>
       </div>
+
+      {hasAnyHistory && trendOpen && (
+        <Suspense fallback={null}>
+          <StashTrendPanel
+            rawPoints={history?.points}
+            unit={pairUnit}
+            unitName={nameOf(pairUnit)}
+            hours={historyHours}
+            onChangeHours={chooseHistoryHours}
+          />
+        </Suspense>
+      )}
 
       <CurrencyTabStrip
         notice={tabUi}

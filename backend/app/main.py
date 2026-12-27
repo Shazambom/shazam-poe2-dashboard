@@ -39,6 +39,7 @@ from . import (
     session,
     sidecar_supervisor,
     signalsack,
+    stashhistory,
     stratcalc,
     watchdog,
     workspace,
@@ -122,6 +123,7 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(_gold_fee_loop()),
         asyncio.create_task(_league_history_loop()),
         asyncio.create_task(_analytics_loop()),
+        asyncio.create_task(_stash_history_prune_loop()),
     ]
     if orderbook.BULK_EXCHANGE_ENABLED:
         tasks.extend(
@@ -229,6 +231,16 @@ async def _analytics_loop():
         except Exception as exc:
             log.warning("analytics enqueue error: %s", exc)
         await asyncio.sleep(7200)  # every 2h (daily data — no need to churn)
+
+
+async def _stash_history_prune_loop():
+    """Prune stash_snapshots rows past the 60-day TTL on boot and every 6 hours."""
+    while True:
+        try:
+            await finish_write(stashhistory.prune)
+        except Exception as exc:
+            log.warning("stash history prune error: %s", exc)
+        await asyncio.sleep(6 * 3600)
 
 
 app = FastAPI(title="PoE2 currency arbitrage", lifespan=lifespan)
@@ -500,6 +512,13 @@ def post_capital_tab(body: CapitalTabBody):
     )
     if res["changed"]:
         arbitrage.invalidate_caches()
+    recorded = False
+    try:
+        g = arbitrage.cached_graph()
+        recorded = stashhistory.record(league, db.get_capital(), g, g.values())
+    except Exception as exc:
+        log.warning("stash history record failed: %s", exc)
+        devtelemetry.tlog("stashhist", f"record-error={exc}")
     return {
         "state": "ok",
         "tab": res["tab"],
@@ -509,7 +528,30 @@ def post_capital_tab(body: CapitalTabBody):
         "at": res["at"],
         "changed": res["changed"],
         "previous": res["previous"],
+        "history": recorded,
     }
+
+
+@app.get("/api/stash/history")
+def get_stash_history(
+    league: str | None = None,
+    hours: Annotated[int, Query(ge=1, le=stashhistory.MAX_HOURS)] = 24,
+):
+    """Time-windowed stash value history, latest snapshot delta, and window per-hour rate."""
+    lg = (league or str(get_settings().get("league") or "")).strip()
+    return stashhistory.series(lg, hours=hours)
+
+
+@app.get("/api/stash/history/diff")
+def get_stash_history_diff(
+    from_id: Annotated[int, Query(ge=1)],
+    to_id: Annotated[int, Query(ge=1)],
+):
+    """Per-currency quantity and value breakdown between two same-league stash snapshots."""
+    out = stashhistory.diff(from_id, to_id)
+    if out is None:
+        raise HTTPException(404, "stash snapshot not found")
+    return out
 
 
 # --------------------------------------------------------------- settings

@@ -27,6 +27,7 @@ import { useWorkspace, HISTORY_SYS } from './lib/workspaceStore.js'
 import { addFromClipboard } from './lib/clipboardAdd.js'
 import { useEe2History, clearHistoryWithUndo } from './lib/ee2History.js'
 import { useStratAutoTimer } from './lib/stratStore.js'
+import { useStashBgSync } from './lib/stashTabSync.js'
 import { flushForQuit, flushOnHide } from './lib/quitFlush.js'
 import { findWhere } from './lib/tree.js'
 import { DESTS, SCREEN_COMMANDS, SUB_DESTS, SNAP, settle } from './lib/dests.js'
@@ -170,6 +171,12 @@ export default function App() {
   useLiveSync(status?.league ?? '')   // keep the live engine reconciled to the DB's armed searches
   useEe2History()                     // ExiledExchange2 History: main's item intents → the workspace store
   useStratAutoTimer()                 // PoE 2 Client.txt → active strat timer + map counter
+  useStashBgSync({
+    active: tab !== 'Stash',
+    league: status?.league ?? '',
+    connected: Boolean(status?.session?.connected),
+    tabAt: capital?.tab?.at || null,
+  })
   useEffect(() => { useWorkspace.getState().setLeague(status?.league ?? '') }, [status?.league])
   // Flush debounced workspace & strat edits on hide/quit regardless of which tab is mounted, so quitting
   // from Board/Stash/Economy/Settings never stalls 1 s waiting for ws:flushed.

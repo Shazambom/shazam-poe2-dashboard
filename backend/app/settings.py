@@ -365,6 +365,8 @@ def depth_balance(s: dict) -> float:
 STASH_COUNTED_BY_DEFAULT = (
     True  # every holding is liquid until the user switches it off
 )
+# The 5 Stash display units (mirrors frontend/src/lib/wealth.js STASH_UNITS).
+STASH_UNITS = ("exalted", "chaos", "divine", "hinekoras-lock", "mirror")
 
 
 def stash_counted(s: dict, currency: str) -> bool:

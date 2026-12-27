@@ -560,4 +560,7 @@ def test_m9_resets_the_values_stable_can_no_longer_edit(tmp_path):
     )
     (tmp_path / "fresh").mkdir()
     migrations_user._m9_reset_hidden_knobs(_conn(tmp_path / "fresh", None))
-    assert migrations_user.USER_MIGRATIONS[-1][0] == 9
+    assert any(
+        m[0] == 9 and m[2] is migrations_user._m9_reset_hidden_knobs
+        for m in migrations_user.USER_MIGRATIONS
+    )

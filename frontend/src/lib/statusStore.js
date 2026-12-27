@@ -28,6 +28,7 @@ export const useStatus = create((set, get) => ({
   capitalSaving: false,   // a holdings write is in flight (the Stash re-reads holdings only after it lands)
   capitalWrites: 0,       // bumped by every holdings write: a poll that started before one never overwrites it
   capitalCreditRev: 0,    // bumped when a sales credit updates holdings (reconciles any mounted Stash editor)
+  stashHistoryRev: 0,     // bumped whenever a stash sync records a new snapshot (foreground or background)
   salesFetching: false,   // true while any Stash sales fetch is in flight (holds edits across remounts)
   capitalStale: false,    // true after a confirmed credit whose capital reload failed (blocks stale re-seeding)
   refresh: async () => {
@@ -89,6 +90,22 @@ export const useStatus = create((set, get) => ({
       if (capitalQueue === q) capitalQueue = Promise.resolve()
       return false
     })
+  },
+  markCapitalStale: () => set(st => ({ capitalStale: true, capitalWrites: st.capitalWrites + 1 })),
+  commitCapitalReload: (post, writesBefore, statusData = null) => set(st => {
+    const extra = statusData ? { status: statusData } : {}
+    return st.capitalWrites === writesBefore
+      ? { ...extra, capital: post, capitalWrites: st.capitalWrites + 1, capitalCreditRev: st.capitalCreditRev + 1, capitalStale: false }
+      : { ...extra }
+  }),
+  reloadCapitalAfterSync: async () => {
+    await get().waitCapital()
+    const writesBefore = get().capitalWrites
+    const [post, statusData] = await Promise.all([
+      api.capital(),
+      api.status().catch(() => null),
+    ])
+    get().commitCapitalReload(post, writesBefore, statusData)
   },
   // One at a time, in the order made: a later save always lands last (an Arbitrage preset after a pending edit).
   saveSettings: patch => settingsQueue.save(patch),

@@ -343,6 +343,30 @@ def _m8_arbitrage_balanced(conn: sqlite3.Connection) -> None:
     log.info("m8: arbitrage values replaced with the Balanced preset")
 
 
+STASH_SNAPSHOTS_DDL = """
+CREATE TABLE IF NOT EXISTS stash_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    league TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    exalted REAL,
+    chaos REAL,
+    divine REAL,
+    hinekoras_lock REAL,
+    mirror REAL,
+    snapshot TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS stash_snapshots_line ON stash_snapshots(
+    league, at, id, exalted, chaos, divine, hinekoras_lock, mirror
+);
+CREATE INDEX IF NOT EXISTS stash_snapshots_at ON stash_snapshots(at);
+"""
+
+
+def _m10_stash_snapshots(conn: sqlite3.Connection) -> None:
+    """Stash sync history snapshots (60-day TTL, exact counts + prices + 5-unit totals). Idempotent DDL."""
+    conn.executescript(STASH_SNAPSHOTS_DDL)
+
+
 USER_MIGRATIONS: list[
     tuple[int, str, Callable[[sqlite3.Connection], Callable[[], None] | None]]
 ] = [
@@ -363,4 +387,5 @@ USER_MIGRATIONS: list[
         _m8_arbitrage_balanced,
     ),
     (9, "reset the values stable builds no longer show", _m9_reset_hidden_knobs),
+    (10, "stash sync history snapshots table", _m10_stash_snapshots),
 ]

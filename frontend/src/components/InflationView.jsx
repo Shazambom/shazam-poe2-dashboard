@@ -4,6 +4,7 @@ import { api, fmt } from '../lib/api.js'
 import { useApi } from '../lib/hooks.js'
 import { series as SERIES, chart, color } from '../theme.js'
 import Cur from './Cur.jsx'
+import ChartTooltip from './ChartTooltip.jsx'
 import CurrencyPicker from './CurrencyPicker.jsx'
 import Toggle from './Toggle.jsx'
 
@@ -14,25 +15,6 @@ const LEGEND_LABEL = { color: color.ink2 }
 const GRID = chart.grid
 const CURSOR = { stroke: chart.cursor, strokeWidth: 1, strokeDasharray: '3 3', strokeOpacity: 0.5 }
 const day = fmt.hourLabel
-
-// Dark, elevated tooltip: rows sorted by value, each with its series dot — reads like
-// the rest of the app instead of Recharts' default white box.
-function ChartTooltip({ active, payload, label, labelFmt, valueFmt, nameFmt }) {
-  if (!active || !payload || !payload.length) return null
-  const rows = payload.filter(p => p.value != null).sort((a, b) => b.value - a.value)
-  return (
-    <div className="chart-tip">
-      <div className="chart-tip-label">{labelFmt ? labelFmt(label) : label}</div>
-      {rows.map(p => (
-        <div key={p.dataKey} className="chart-tip-row">
-          <span className="chart-tip-dot" style={{ background: p.color }} />
-          <span className="chart-tip-name">{nameFmt ? nameFmt(p.dataKey) : p.name}</span>
-          <span className="chart-tip-val">{valueFmt ? valueFmt(p.value) : p.value}</span>
-        </div>
-      ))}
-    </div>
-  )
-}
 
 // Fold a list of series (each {points:[...]}) into row-per-x objects for Recharts.
 // meta(series) -> {id, ...} identifies the line; optional filter(point) drops points.

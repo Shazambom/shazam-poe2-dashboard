@@ -1,5 +1,5 @@
 import { ignoredError } from '../lib/ignoredError.js'
-import React, { useEffect, useMemo, useRef } from 'react'
+import React, { useEffect, useId, useMemo, useRef } from 'react'
 import { motion } from 'motion/react'
 import { fmt } from '../lib/api.js'
 import Cur from './Cur.jsx'
@@ -14,32 +14,34 @@ import Rate from './Rate.jsx'
 // A trend sparkline: single series, so no legend. Thin 2px line, faint area fill,
 // emphasized endpoint, recessive baseline — per the dataviz mark specs. Colored by
 // direction of the window (up = gain, down = loss), which is state, not identity.
-export function Spark({ points, w = 132, h = 34 }) {
+export function Spark({ points, w = 132, h = 34, tone = 'trend' }) {
+  const uid = useId()
   if (!points || points.length < 2) return <div className="spark empty" style={{ width: w, height: h }} />
   const xs = points.map(p => p.t), ys = points.map(p => p.v)
   const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys)
-  const pad = 3
+  const pad = 4
   const sx = t => pad + (x1 === x0 ? 0 : (t - x0) / (x1 - x0)) * (w - 2 * pad)
   const sy = v => (h - pad) - (y1 === y0 ? 0.5 : (v - y0) / (y1 - y0)) * (h - 2 * pad)
   const line = points.map((p, i) => `${i ? 'L' : 'M'}${sx(p.t).toFixed(1)},${sy(p.v).toFixed(1)}`).join(' ')
   const area = `${line} L${sx(x1).toFixed(1)},${h - pad} L${sx(x0).toFixed(1)},${h - pad} Z`
   const up = ys[ys.length - 1] >= ys[0]
-  const col = up ? 'var(--gain)' : 'var(--loss)'
+  const col = tone === 'gold' ? 'var(--gold)' : up ? 'var(--gain)' : 'var(--loss)'
   const ex = sx(x1), ey = sy(ys[ys.length - 1])
-  const gid = `sg-${up ? 'u' : 'd'}`
+  const gid = `sg-${uid.replace(/:/g, '')}`
   return (
-    <svg className="spark" width={w} height={h} viewBox={`0 0 ${w} ${h}`} aria-hidden="true" preserveAspectRatio="none" style={{ width: '100%' }}>
-      <defs>
-        <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={col} stopOpacity="0.28" />
-          <stop offset="100%" stopColor={col} stopOpacity="0" />
-        </linearGradient>
-      </defs>
-      <path d={area} fill={`url(#${gid})`} />
-      <path d={line} fill="none" stroke={col} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
-      <circle cx={ex} cy={ey} r="3" fill={col} />
-      <circle cx={ex} cy={ey} r="5.5" fill={col} opacity="0.25" />
-    </svg>
+    <span className="spark-wrap" style={{ height: h }} aria-hidden="true">
+      <svg className="spark" width={w} height={h} viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" style={{ width: '100%' }}>
+        <defs>
+          <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={col} stopOpacity="0.28" />
+            <stop offset="100%" stopColor={col} stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <path d={area} fill={`url(#${gid})`} />
+        <path d={line} fill="none" stroke={col} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+      </svg>
+      <span className="spark-dot" style={{ left: `${(ex / w) * 100}%`, top: `${(ey / h) * 100}%`, '--dot-col': col }} />
+    </span>
   )
 }
 

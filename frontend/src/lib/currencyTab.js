@@ -1,9 +1,11 @@
-// Pure state & schedule logic for public specialty + custom stash tab auto-sync (StashView).
+// Pure state & schedule logic for public specialty + custom stash tab auto-sync (StashView + background sync).
 export const TAB_POLL_MS = 10 * 60 * 1000
+export const BG_TAB_POLL_MS = 60 * 60 * 1000
 export const DISCOVER_POLL_MS = 60 * 1000
 export const DISCOVER_MAX_TRIES = 5
 export const STALE_MS = 25 * 60 * 1000
 export const TIP_DISMISS_KEY = 'arbiter:stash-tab-tip'
+const BG_MIN_DELAY_MS = 5000
 
 const STRIP_BY_STATUS = {
   'not-found': {
@@ -160,4 +162,22 @@ export function tabAutoCooldown({ prevCheck = null, syncedAt = null } = {}, now 
     return null
   }
   return null
+}
+
+// Delay until the next safe hourly background sync when the user is outside the Stash tab.
+export function bgSyncDelay({ connected = false, tabAt = null, prevCheck = null } = {}, now = Date.now()) {
+  if (!connected || !tabAt) return null
+  if (prevCheck && prevCheck.nextMs == null) return null
+
+  let waitMs = BG_MIN_DELAY_MS
+  const parsed = Date.parse(tabAt)
+  if (Number.isFinite(parsed)) {
+    const left = BG_TAB_POLL_MS - (now - parsed)
+    if (left > waitMs) waitMs = left
+  }
+  if (prevCheck && prevCheck.nextMs != null) {
+    const checkLeft = prevCheck.nextMs - (now - prevCheck.at)
+    if (checkLeft > waitMs) waitMs = checkLeft
+  }
+  return waitMs
 }

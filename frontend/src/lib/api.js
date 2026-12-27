@@ -52,6 +52,8 @@ export const api = {
   mapCurrency: (metadata_id, trade_id) => post('/api/currencies/map', { metadata_id, trade_id }),
   capital: () => fetch('/api/capital').then(j),
   putCapital: (entries, counted = []) => put('/api/capital', { entries, counted }),
+  stashHistory: (league, hours = 24) => fetch('/api/stash/history' + qs({ league, hours })).then(j),
+  stashHistoryDiff: (from_id, to_id) => fetch('/api/stash/history/diff' + qs({ from_id, to_id })).then(j),
   settings: () => fetch('/api/settings').then(j),
   putSettings: (patch) => put('/api/settings', { patch }),
   arbitragePresets: () => fetch('/api/arbitrage/presets').then(j),

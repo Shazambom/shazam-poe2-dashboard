@@ -11,6 +11,7 @@ export const HORIZONS = [['24h', 24], ['3d', 72], ['7d', 168], ['14d', 336]]
 const HOURS = HORIZONS.map(([, h]) => h)
 
 const load = () => {
+  if (typeof localStorage === 'undefined') return 24
   const n = Number(localStorage.getItem(KEY))
   return HOURS.includes(n) ? n : 24
 }
