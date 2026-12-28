@@ -134,6 +134,7 @@ class Graph:
     def __init__(self, settings: dict[str, Any]):
         self.s = settings
         self.edges: dict[tuple[str, str], Edge] = {}
+        self._edges_by_pair: dict[tuple[str, str], list[Edge]] = {}
         self.adj: dict[str, list[Edge]] = {}
         self.sources = {"live": 0, "digest": 0, "recipe": 0}
         self.fee_table: dict[str, int] = {}
@@ -147,6 +148,7 @@ class Graph:
 
     def add(self, e: Edge) -> None:
         self.edges[(e.src, e.dst)] = e
+        self._edges_by_pair.setdefault((e.src, e.dst), []).append(e)
         self.adj.setdefault(e.src, []).append(e)
         self._values = None
         self.priced_by = {}  # the parent map belongs to the table it was built with
@@ -232,7 +234,9 @@ class Graph:
             if dropped:
                 g._values, g.priced_by = None, {}
                 g.adj = {}
+                g._edges_by_pair = {}
                 for e in g.edges.values():
+                    g._edges_by_pair.setdefault((e.src, e.dst), []).append(e)
                     g.adj.setdefault(e.src, []).append(e)
         g.quote_busiest_markets()
         if s["allow_recipe_edges"]:
@@ -553,36 +557,72 @@ class Graph:
         blocked: set[tuple[str, str]] | None = None,
     ):
         """Lazily yield simple cycles from `start`, so callers can stream results."""
+        if max_steps < 2:
+            return
+        edges_by_pair = self._edges_by_pair
+        adj = self.adj
 
-        def dfs(node: str, path: list[Edge], visited: set[str]):
-            for e in self.adj.get(node, []):
-                if blocked and (e.src, e.dst) in blocked:
+        def dfs(node: str, path: list[Edge], visited: set[str], depth: int):
+            if depth == max_steps - 1:
+                if not blocked or (node, start) not in blocked:
+                    for e in edges_by_pair.get((node, start), ()):
+                        yield path + [e]
+                return
+            for e in adj.get(node, ()):
+                dst = e.dst
+                if blocked and (node, dst) in blocked:
                     continue
-                if e.dst == start and len(path) >= 1:
+                if dst == start and depth >= 1:
                     yield path + [e]
-                elif e.dst not in visited and len(path) < max_steps - 1:
-                    yield from dfs(e.dst, path + [e], visited | {e.dst})
+                elif dst not in visited:
+                    yield from dfs(dst, path + [e], visited | {dst}, depth + 1)
 
-        yield from dfs(start, [], {start})
+        yield from dfs(start, [], {start}, 0)
 
     def iter_paths(self, start: str, target: str, max_steps: int, allowed_mids=None):
         """Lazily yield simple OPEN paths from `start` to `target` (the conversion sibling of
         `iter_cycles`, which closes back to start). Each path is a list[Edge] ending at
         `target`, visiting no node twice, at most `max_steps` hops long. When `allowed_mids` is
         provided, only intermediate nodes in that set are expanded."""
+        if max_steps < 1:
+            return
+        edges_by_pair = self._edges_by_pair
+        adj = self.adj
+        mid_targets = (
+            tuple(dict.fromkeys((target, *sorted(allowed_mids))))
+            if allowed_mids is not None
+            else None
+        )
 
-        def dfs(node: str, path: list[Edge], visited: set[str]):
-            for e in self.adj.get(node, []):
-                if e.dst == target:
+        def dfs(node: str, path: list[Edge], visited: set[str], depth: int):
+            if depth == max_steps - 1:
+                for e in edges_by_pair.get((node, target), ()):
                     yield path + [e]
-                elif (
-                    e.dst not in visited
-                    and len(path) < max_steps - 1
-                    and (allowed_mids is None or e.dst in allowed_mids)
+                return
+            adj_list = adj.get(node, ())
+            if mid_targets is not None and len(mid_targets) < len(adj_list):
+                for dst in mid_targets:
+                    elist = edges_by_pair.get((node, dst))
+                    if not elist:
+                        continue
+                    if dst == target:
+                        for e in elist:
+                            yield path + [e]
+                    elif dst not in visited:
+                        nxt_visited = visited | {dst}
+                        for e in elist:
+                            yield from dfs(dst, path + [e], nxt_visited, depth + 1)
+                return
+            for e in adj_list:
+                dst = e.dst
+                if dst == target:
+                    yield path + [e]
+                elif dst not in visited and (
+                    allowed_mids is None or dst in allowed_mids
                 ):
-                    yield from dfs(e.dst, path + [e], visited | {e.dst})
+                    yield from dfs(dst, path + [e], visited | {dst}, depth + 1)
 
-        yield from dfs(start, [], {start})
+        yield from dfs(start, [], {start}, 0)
 
 
 def gold_fee(

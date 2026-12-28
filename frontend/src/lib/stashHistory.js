@@ -1,7 +1,16 @@
 import { ignoredError } from './ignoredError.js'
+import { color } from '../theme.js'
 import { STASH_UNITS, wealthNumber } from './wealth.js'
 
-export const STASH_HISTORY_RANGES = [['24h', 24], ['7d', 168], ['60d', 1440]]
+export const STASH_HISTORY_RANGES = [
+  ['1h', 1],
+  ['6h', 6],
+  ['12h', 12],
+  ['24h', 24],
+  ['3d', 72],
+  ['7d', 168],
+  ['60d', 1440],
+]
 const STASH_HISTORY_KEY = 'arbiter:stash-history-hours'
 const ZERO_EPS = 1e-9
 
@@ -39,6 +48,11 @@ export function formatSigned(val) {
 export function deltaTone(val) {
   if (val == null || !Number.isFinite(val) || Math.abs(val) < ZERO_EPS) return 'muted'
   return val > 0 ? 'gain' : 'loss'
+}
+
+export function toneColor(val) {
+  const t = deltaTone(val)
+  return t === 'gain' ? color.gain : t === 'loss' ? color.loss : color.muted
 }
 
 export function chartPoints(points, unit) {

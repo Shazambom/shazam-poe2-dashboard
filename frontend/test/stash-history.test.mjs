@@ -16,8 +16,20 @@ import {
 const NOW = Date.parse('2026-12-26T20:00:00Z')
 
 test('STASH_HISTORY_RANGES covers 24h, 7d, and 60d (2-month TTL)', () => {
-  assert.deepEqual(STASH_HISTORY_RANGES, [['24h', 24], ['7d', 168], ['60d', 1440]])
+  assert.deepEqual(STASH_HISTORY_RANGES, [
+    ['1h', 1],
+    ['6h', 6],
+    ['12h', 12],
+    ['24h', 24],
+    ['3d', 72],
+    ['7d', 168],
+    ['60d', 1440],
+  ])
+  assert.equal(rangeLabel(1), '1h')
+  assert.equal(rangeLabel(6), '6h')
+  assert.equal(rangeLabel(12), '12h')
   assert.equal(rangeLabel(24), '24h')
+  assert.equal(rangeLabel(72), '3d')
   assert.equal(rangeLabel(168), '7d')
   assert.equal(rangeLabel(1440), '60d')
   assert.equal(BG_TAB_POLL_MS, 60 * 60 * 1000)
@@ -55,7 +67,9 @@ test('unitIndex and chartPoints extract numeric series per unit and drop null po
 })
 
 test('nextFallbackRange steps up only when active range has fewer than 2 points and 60d has at least 2', () => {
-  assert.equal(nextFallbackRange(24, 1, 5), 168)
+  assert.equal(nextFallbackRange(1, 1, 5), 6)
+  assert.equal(nextFallbackRange(24, 1, 5), 72)
+  assert.equal(nextFallbackRange(72, 1, 5), 168)
   assert.equal(nextFallbackRange(168, 1, 5), 1440)
   assert.equal(nextFallbackRange(1440, 1, 5), null)
   assert.equal(nextFallbackRange(24, 2, 5), null)

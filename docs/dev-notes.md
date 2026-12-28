@@ -336,17 +336,23 @@ app, no new outbound call (the invite opens in the OS browser); nothing can bill
 - **Stash tab** (since 2026-10-08 the Stash section — holdings first, then Arbitrage, Strat Calculator — replaces
   "Strategy"; Hold and Top movers (ex-"Positive movers" toggle) sit under Economy, Hold first; screen id `stash`, sub `stash`; was Trading › Sales, then Trading › Stash; the diag marker stays `sales`) — main fetches Merchant History under policy `trade-history`; the backend's `sales` table
   (user migration 5) is the ledger. Only `POST /api/sales/ingest` writes it.
-  A new sale credits the holdings only when it was made after the user last COUNTED that currency
-  (`db.sales_ingest`, one transaction for upsert + check + credit). A count = typing a total or removing a
-  holding: the Stash sends those as `counted` on PUT /api/capital and `db.set_capital` stamps them in kv
-  `capital_counted_at` (`"*"` = when this install began counting); the add bar and the re-save after a
-  credit send none. Sale times are on the trade site's clock: the fetch passes its `Date` header as
-  `server_time` and the backend corrects for the PC's skew. Ingest returns `added` ({currency: amount}),
-  which the Stash adds to unsaved typing (`addCredit`). A late catch-up fetch once credited sales the typed
-  amount already counted (owner, 0.3.12-beta.1: ~300 div → 1000+). Deliberate trade-off: on the first fetch
-  after this rule ships, sales older than that fetch are never credited (the app can't tell which ones the
-  typed amount counts). Spending is never debited: the user's next count re-sets the line.
-  Tests: `backend/tests/test_sales_credit.py`.
+  For manual (uncovered) currencies, a new sale credits `capital` directly when made after the user last
+  COUNTED that currency (`db.sales_ingest`, one transaction for upsert + check + credit). For currencies
+  covered by active public stash tab sync, `capital` stores pure Vault/counted base quantities and
+  `db.sales_ingest` never mutates `capital`; instead, `db.get_capital(league)` (memoized on `db.tx_gen()`)
+  derives uncollected Merchant proceeds at read time from `sales` against per-currency site-clock `settled`
+  cutoffs and returns the combined fungible `Vault + Merchant` total invisibly. A count = typing a total or
+  removing a holding: the Stash sends those as `counted` on `PUT /api/capital` (advancing `capital_counted_at`
+  and `settled`), Add-bar adjustments travel as idempotent `deltas` + `delta_id` (adding onto `held` without
+  baking pending sales), and untouched covered currencies echoed in `entries` preserve their stored base.
+  Sale times are on the trade site's clock: fetches pass their `Date` header as `server_time`, the backend
+  stores `last_skew_s` (including `0.0` when healthy) to keep all cutoffs aligned, and ingest returns `added`
+  ({currency: amount}) which the Stash adds to unsaved typing (`addCredit`). On detach or full sync teardown,
+  any already-derived pending sales fold into `capital` and freeze `capital_counted_at` so coverage exit stays
+  order-independent. User migration #11 (`_m11_split_sales_pool`, idempotent on `_sales_pool_v1`) upgrades
+  pre-split profiles (stripping baked-in credits while preserving post-sync manual recounts and healing
+  untagged beta.1..3 `detached` ghosts).
+  Tests: `backend/tests/test_sales_credit.py`, `backend/tests/test_sales_pool.py`, `backend/tests/test_stash_player_sim.py`.
 - **Public stash tab auto-sync (2026-12-23; expanded 2026-12-24)** — `desktop/src/trade/currencytab.js` searches the
   signed-in account's unpriced public stackable items (`status: any`, `sale_type: unpriced`, `misc_filters.stack_size >= 1`,
   no category filter — captures currency and stacked fragments/boss keys in one query space while excluding gear,
@@ -360,15 +366,18 @@ app, no new outbound call (the invite opens in the OS browser); nothing can bill
   tabs (Currency, Breach, Delirium, Abyss, Fragments, Ritual, Expedition, Essences via `slot_proof` `qty > max` or
   `y == 0 and x > 23` plus game-derived `Registry.groups()`, supporting 2D specialty layouts and `frameType: 0` boss
   keys) and merges any user-named extra tabs from settings `stash_sync_tabs` (`SETTINGS_OUTSIDE_THE_GRAPH`).
-  `db.capital_from_tab` upserts seen currencies and clears absent ones only when either (1) the item disappeared from
-  still-synced source tab(s) (`slot_tabs` / `detached` in `USER_KV` key `currency_sync_state`) or (2) it belongs to a
-  covered stackable specialty subcategory in `currencytab._SUBGROUP_TABS` (matched against `gold_fees_meta` via
-  `Registry.group_meta`, excluding `Metadata/Items/SoulCores/` socketables such as Abyssal Eyes and Raven-Touched Shard),
-  never touching user-managed items (Lineage support gems, uncut gems, runes, soul cores, idols, waystones, unstackable
-  logbooks/reliquary keys, or items from tabs made private/collided/removed). Monotonic `capital_counted_at`, per-currency
-  `managed_since`, and range-indexed `_sales_after_many` preserve uncollected Merchant sales in either ingest/tab order
-  even when a tab stack hits zero or returns from zero. Tests: `backend/tests/test_currencytab.py`,
-  `backend/tests/test_capital_from_tab.py`, `desktop/test/currencytab.test.mjs`, `frontend/test/currency-tab.test.mjs`,
+  `db.capital_from_tab` upserts seen currencies into the Vault base (`capital`) and clears absent ones only
+  when either (1) the item disappeared from still-synced source tab(s) (`slot_tabs` / `zero_tabs` /
+  `detached_tabs` in `USER_KV` key `currency_sync_state`) or (2) it belongs to a covered stackable specialty
+  subcategory in `currencytab._SUBGROUP_TABS` (matched against `gold_fees_meta` via `Registry.group_meta`,
+  excluding `Metadata/Items/SoulCores/` socketables such as Abyssal Eyes and Raven-Touched Shard), never
+  touching user-managed items (Lineage support gems, uncut gems, runes, soul cores, idols, waystones,
+  unstackable logbooks/reliquary keys, or items from tabs made private/collided/removed). Per-currency
+  site-clock `settled` cutoffs (plus `slot_at` monotonic `indexed` checks and `last_skew_s` calibration)
+  keep uncollected Merchant sales intact across unrelated tab activity and settle each currency only on a
+  real count change, vanish, or coverage change. Tests: `backend/tests/test_currencytab.py`,
+  `backend/tests/test_capital_from_tab.py`, `backend/tests/test_sales_pool.py`, `backend/tests/test_stash_player_sim.py`,
+  `desktop/test/currencytab.test.mjs`, `frontend/test/currency-tab.test.mjs`,
   `frontend/test/lifecycle/stash-currency-tab.test.jsx`.
 - **Stash groups (2026-10-03)** — holdings group by the game's own Currency Exchange category:
   `currencies.Registry.groups()` reads gamedata's `gold_fees_meta` by metadata id and serves it as

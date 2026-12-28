@@ -642,10 +642,34 @@ def kv_update(key: str, fn: Callable[[Any], Any], default: Any = None) -> Any:
     return value
 
 
-def get_capital() -> dict[str, float]:
+_capital_memo: tuple[int, str, dict[str, dict[str, float]]] = (-1, "", {})
+
+
+def get_capital(league: str | None = None) -> dict[str, float]:
+    """Effective holdings (`Vault/counted + derived Merchant pending`) in one WAL read snapshot."""
+    global _capital_memo
+    lg_key = (league or "").strip()
+    db_path = str(USER_DB_PATH)
+    gen = _tx_gen
     with q() as c:
-        rows = c.execute("SELECT currency, qty FROM capital").fetchall()
-    return {r["currency"]: r["qty"] for r in rows}
+        in_tx = c.in_transaction
+        if not in_tx:
+            m_gen, m_path, m_map = _capital_memo
+            if m_gen == gen and m_path == db_path and lg_key in m_map:
+                return dict(m_map[lg_key])
+            c.execute("BEGIN DEFERRED")
+        try:
+            held, pending = _holdings_in_tx(c, league)
+        finally:
+            if not in_tx:
+                c.rollback()
+    out = _combine_holdings(held, pending)
+    if not in_tx and _tx_gen == gen and str(USER_DB_PATH) == db_path:
+        cur_gen, cur_path, cur_map = _capital_memo
+        base = dict(cur_map) if (cur_gen == gen and cur_path == db_path) else {}
+        base[lg_key] = out
+        _capital_memo = (gen, db_path, base)
+    return dict(out)
 
 
 # ---------------------------------------------------------------- sales ledger (user data)
@@ -772,7 +796,7 @@ def sales_count(league: str | None = None) -> int:
 
 
 COUNTED_AT = "capital_counted_at"  # {currency: when the user last set it, "*": when counting began}
-CURRENCY_SYNC_STATE = "currency_sync_state"  # {last_league, by_league: {league: {tab_name, tabs, synced_at, slots, slot_tabs, managed_since, detached}}}
+CURRENCY_SYNC_STATE = "currency_sync_state"  # {last_league, last_skew_s, last_delta_id, _sales_pool_v1, by_league: {league: {tab_name, tabs, synced_at, slots, slot_at, slot_tabs, managed_since, zero_tabs, detached_tabs, settled}}}
 
 
 def _now_iso() -> str:
@@ -800,27 +824,91 @@ def _sold_after(sold_iso: Any, cutoff_dt: datetime, skew_s: float) -> bool:
     return sold is not None and sold - timedelta(seconds=skew_s) > cutoff_dt
 
 
-def set_capital(entries: dict[str, float], counted: list[str] | tuple = ()) -> None:
-    """The user's holdings. `counted`: the currencies whose total the user typed just now (a recount): each
-    is stamped, since that amount already counts every sale of it made before now (sales_ingest). The add
-    bar and the Stash's own re-saves pass none."""
+def set_capital(
+    entries: dict[str, float],
+    counted: list[str] | tuple = (),
+    *,
+    deltas: dict[str, float] | None = None,
+    delta_id: str | None = None,
+    league: str | None = None,
+    now_dt: datetime | None = None,
+) -> None:
+    """The user's holdings.
+
+    - `counted`: currencies whose total the user explicitly recounted or removed (advances cutoffs
+      so prior sales are settled and writes the user's absolute count).
+    - `deltas`: Add-bar `+delta` adjustments (added onto `held` without advancing cutoffs or
+      baking pending sales into `capital`). Deduplicated by optional `delta_id` across retries.
+    - Untouched covered currencies echoed in `entries` preserve their stored Vault count so
+      unrelated edits can never bake derived Merchant pending sales into `capital`.
+    """
+    now = now_dt or datetime.now(UTC)
+    now_iso = now.isoformat()
+    counted_set = {str(x) for x in counted}
+    delta_map = {str(k): float(v) for k, v in (deltas or {}).items() if float(v) != 0.0}
+    did = str(delta_id).strip() if delta_id else ""
     with tx() as c:
+        existing = {
+            r["currency"]: float(r["qty"])
+            for r in c.execute("SELECT currency, qty FROM capital").fetchall()
+        }
+        state = _kv_read(c, CURRENCY_SYNC_STATE) or {}
+        active_lg, entry = _active_sync_entry(c, state, league)
+        covered = _covered_currencies(entry)
+        skew_calibrated = state.get("last_skew_s") is not None
+        eff_skew = float(state.get("last_skew_s") or 0.0)
+        site_now = now + timedelta(seconds=eff_skew)
+
+        state_dirty = False
+        if delta_map and did:
+            if state.get("last_delta_id") == did:
+                delta_map = {}
+            else:
+                state["last_delta_id"] = did
+                state_dirty = True
+
+        next_held: dict[str, float] = {}
+        all_keys = set(entries) | set(existing) | counted_set | set(delta_map)
+        for cur in all_keys:
+            if cur in covered:
+                if cur in counted_set:
+                    val = float(entries.get(cur, 0.0))
+                elif cur in delta_map:
+                    val = existing.get(cur, 0.0) + delta_map[cur]
+                else:
+                    val = existing.get(cur, 0.0)
+            else:
+                val = float(entries.get(cur, 0.0))
+            if val > 0:
+                next_held[cur] = val
+
         c.execute("DELETE FROM capital")
         c.executemany(
             "INSERT INTO capital(currency, qty) VALUES(?, ?)",
-            [(k, float(v)) for k, v in entries.items() if float(v) > 0],
+            list(next_held.items()),
         )
-        if counted:
-            now = _now_iso()
-            stamps = _count_stamps(c, now)
-            stamps.update(dict.fromkeys(counted, now))
+        if counted_set:
+            stamps = _count_stamps(c, now_iso)
+            stamps.update(dict.fromkeys(counted_set, now_iso))
             _kv_write(c, COUNTED_AT, stamps)
-
-
-_SALES_IN_SQL = Template(
-    "SELECT price_currency, time, price_amount FROM sales "
-    "WHERE league=? AND time >= ? AND price_currency IN ($curs)"
-)
+            if entry is not None and active_lg:
+                settled = entry.setdefault("settled", {})
+                if skew_calibrated and entry.get("settled_pc_clock"):
+                    _calibrate_pc_clock_entry(entry, eff_skew)
+                    settled = entry.setdefault("settled", {})
+                    state_dirty = True
+                for cur in counted_set:
+                    if cur in covered and _advance_settled(settled, cur, site_now):
+                        if (
+                            not skew_calibrated
+                            and entry.get("settled_pc_clock") is not True
+                        ):
+                            pc_list = _pc_clock_set(entry, covered)
+                            pc_list.add(cur)
+                            entry["settled_pc_clock"] = sorted(pc_list)
+                        state_dirty = True
+        if state_dirty:
+            _kv_write(c, CURRENCY_SYNC_STATE, state)
 
 
 def _clean_tabs(raw: Any, fallback: list[str] | tuple[str, ...] = ()) -> list[str]:
@@ -829,155 +917,625 @@ def _clean_tabs(raw: Any, fallback: list[str] | tuple[str, ...] = ()) -> list[st
     return [str(t) for t in raw if str(t).strip()] or list(fallback)
 
 
-def _sales_after_many(
+def _max_dt(*dts: datetime | None) -> datetime | None:
+    vals = [d for d in dts if d is not None]
+    return max(vals) if vals else None
+
+
+def _pc_to_site(dt: datetime | None, skew_s: float) -> datetime | None:
+    return (dt + timedelta(seconds=skew_s)) if dt is not None else None
+
+
+def _pc_clock_set(entry: dict[str, Any], cur_set: set[str]) -> set[str]:
+    raw = entry.get("settled_pc_clock")
+    if raw is True:
+        return set(cur_set)
+    if isinstance(raw, list):
+        return set(map(str, raw))
+    return set()
+
+
+def _calibrate_pc_clock_entry(entry: dict[str, Any], skew_s: float) -> None:
+    """Convert m11-migrated PC-clock cutoffs on `entry` to site clock once skew is known."""
+    raw_flag = entry.pop("settled_pc_clock", None)
+    if not raw_flag or skew_s == 0.0:
+        return
+    delta = timedelta(seconds=skew_s)
+    settled = entry.get("settled")
+    if isinstance(settled, dict):
+        targets = set(settled) if raw_flag is True else set(map(str, raw_flag))
+        for cur in targets:
+            dt = _parse_iso_utc(settled.get(cur))
+            if dt is not None:
+                settled[cur] = (dt + delta).isoformat()
+    ms = entry.get("managed_since")
+    if isinstance(ms, dict):
+        for cur, iso in list(ms.items()):
+            dt = _parse_iso_utc(iso)
+            if dt is not None:
+                ms[cur] = (dt + delta).isoformat()
+
+
+def _normalized_detached_tabs(
+    entry: dict[str, Any],
+    *,
+    seen_positive: set[str] | dict[str, float] | tuple[str, ...] = (),
+    existing: dict[str, float] | None = None,
+    managed_set: set[str] | None = None,
+) -> tuple[dict[str, list[str]], set[str]]:
+    """Return `(detached_tabs, legacy_healed)`.
+
+    Explicit `detached_tabs` entries (including empty tab lists for currencies detached while
+    unmanaged) stay detached until seen again or cleared. Legacy flat `detached` entries (from
+    pre-m11 profiles) auto-heal when covered by `managed_set`.
+    """
+    raw_dt = entry.get("detached_tabs")
+    out: dict[str, list[str]] = {}
+    if isinstance(raw_dt, dict):
+        for k, v in raw_dt.items():
+            cur = str(k)
+            if cur in seen_positive:
+                continue
+            if existing is not None and existing.get(cur, 0.0) <= 0:
+                continue
+            out[cur] = _clean_tabs(v)
+    healed: set[str] = set()
+    ms = (
+        managed_set
+        if managed_set is not None
+        else set(map(str, (entry.get("managed_since") or {})))
+    )
+    for raw_c in entry.get("detached") or ():
+        cur = str(raw_c)
+        if cur in seen_positive or cur in out:
+            continue
+        if existing is not None and existing.get(cur, 0.0) <= 0:
+            continue
+        if cur in ms:
+            healed.add(cur)
+            continue
+        out[cur] = []
+    return out, healed
+
+
+def _covered_currencies(entry: dict[str, Any] | None) -> set[str]:
+    if not isinstance(entry, dict) or not entry.get("synced_at"):
+        return set()
+    slots = set(map(str, (entry.get("slots") or {})))
+    managed = set(map(str, (entry.get("managed_since") or {})))
+    zero_tabs = set(map(str, (entry.get("zero_tabs") or {})))
+    detached_tabs, _ = _normalized_detached_tabs(entry)
+    return (slots | managed | zero_tabs) - set(detached_tabs)
+
+
+def _active_sync_entry(
+    c: sqlite3.Connection, state: dict[str, Any], league: str | None
+) -> tuple[str, dict[str, Any] | None]:
+    active_lg = (league or "").strip()
+    if not active_lg:
+        settings = _kv_read(c, "settings") or {}
+        active_lg = (
+            str(settings.get("league") or "").strip()
+            if isinstance(settings, dict)
+            else ""
+        )
+    if not active_lg:
+        active_lg = str(state.get("last_league") or "").strip()
+    if not active_lg or state.get("last_league") != active_lg:
+        return active_lg, None
+    by_lg = state.get("by_league")
+    entry = by_lg.get(active_lg) if isinstance(by_lg, dict) else None
+    return active_lg, entry if isinstance(entry, dict) else None
+
+
+def _site_cutoffs(
+    entry: dict[str, Any],
+    covered: set[str],
+    stamps: dict[str, str],
+    *,
+    skew_s: float = 0.0,
+) -> dict[str, datetime]:
+    """Per-currency site-clock settlement cutoffs for every covered currency."""
+    began = _pc_to_site(_parse_iso_utc(stamps.get("*")), skew_s)
+    raw_settled = entry.get("settled")
+    settled: dict[str, Any] = raw_settled if isinstance(raw_settled, dict) else {}
+    raw_ms = entry.get("managed_since")
+    ms: dict[str, Any] = raw_ms if isinstance(raw_ms, dict) else {}
+    synced_dt = _pc_to_site(_parse_iso_utc(entry.get("synced_at")), skew_s)
+    settled_pc_all = bool(entry.get("settled_pc_clock"))
+    settled_pc_curs = _pc_clock_set(entry, covered)
+    out: dict[str, datetime] = {}
+    for cur in covered:
+        s_raw = _parse_iso_utc(settled.get(cur))
+        s_dt = _pc_to_site(s_raw, skew_s) if cur in settled_pc_curs else s_raw
+        if s_dt is not None:
+            st_floor = (
+                _pc_to_site(_parse_iso_utc(stamps.get(cur)), skew_s)
+                if settled_pc_all
+                else None
+            )
+            cut = _max_dt(began, s_dt, st_floor)
+        else:
+            ms_raw = _parse_iso_utc(ms.get(cur))
+            ms_dt = _pc_to_site(ms_raw, skew_s) if settled_pc_all else ms_raw
+            st_dt = _pc_to_site(_parse_iso_utc(stamps.get(cur)), skew_s)
+            cut = _max_dt(began, ms_dt, st_dt, synced_dt)
+        if cut is not None:
+            out[cur] = cut
+    return out
+
+
+def _sum_pending_rows(
+    rows: list[tuple[str, datetime, float]], cutoffs: dict[str, datetime]
+) -> tuple[dict[str, float], dict[str, datetime]]:
+    out: dict[str, float] = {}
+    max_dt: dict[str, datetime] = {}
+    for cur, sold, amt in rows:
+        cutoff = cutoffs.get(cur)
+        if cutoff is not None and sold > cutoff:
+            out[cur] = out.get(cur, 0.0) + amt
+            prev_m = max_dt.get(cur)
+            if prev_m is None or sold > prev_m:
+                max_dt[cur] = sold
+    return out, max_dt
+
+
+_SALES_COVERED_SQL = (
+    "SELECT price_currency, time, price_amount FROM sales "
+    "WHERE league=? AND time >= ? "
+    "AND price_currency IN (SELECT value FROM json_each(?))"
+)
+_SALES_COVERED_ITEMS_SQL = (
+    "SELECT price_currency, time, price_amount FROM sales "
+    "WHERE league=? AND time >= ? "
+    "AND price_currency IN (SELECT value FROM json_each(?)) "
+    "AND item_id IN (SELECT value FROM json_each(?))"
+)
+
+
+def _fetch_sales_rows(
+    c: sqlite3.Connection,
+    league: str,
+    currencies: set[str],
+    min_cutoff: datetime,
+    *,
+    item_ids: list[str] | None = None,
+) -> list[tuple[str, datetime, float]]:
+    if not league or not currencies:
+        return []
+    min_site = (
+        (min_cutoff - timedelta(days=1)).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S")
+    )
+    cur_json = json.dumps(sorted(currencies))
+    if item_ids is not None:
+        if not item_ids:
+            return []
+        rows = c.execute(
+            _SALES_COVERED_ITEMS_SQL,
+            (league, min_site, cur_json, json.dumps(item_ids)),
+        ).fetchall()
+    else:
+        rows = c.execute(_SALES_COVERED_SQL, (league, min_site, cur_json)).fetchall()
+    out: list[tuple[str, datetime, float]] = []
+    for r in rows:
+        amt = float(r["price_amount"] or 0.0)
+        if amt <= 0:
+            continue
+        sold = _parse_iso_utc(r["time"])
+        if sold is not None:
+            out.append((str(r["price_currency"] or ""), sold, amt))
+    return out
+
+
+def _pending_from_cutoffs(
     c: sqlite3.Connection,
     league: str,
     cutoffs: dict[str, datetime],
-    skew_s: float,
-) -> dict[str, float]:
-    """Sum sales strictly after each currency's cutoff in one range-indexed batched query."""
-    if not cutoffs:
-        return {}
-    curs = list(cutoffs)
-    # 1-day lower-bound slack handles any ISO timezone offset (±14h) and `Z`/`+00:00` suffix
-    # differences while still letting SQLite range-scan `sales_league_time(league, time DESC)`.
-    min_site = (
-        (min(cutoffs.values()) + timedelta(seconds=skew_s) - timedelta(days=1))
-        .astimezone(UTC)
-        .strftime("%Y-%m-%dT%H:%M:%S")
+    *,
+    item_ids: list[str] | None = None,
+) -> tuple[dict[str, float], dict[str, datetime]]:
+    if not league or not cutoffs:
+        return {}, {}
+    rows = _fetch_sales_rows(
+        c, league, set(cutoffs), min(cutoffs.values()), item_ids=item_ids
     )
-    sql = sql_with_lists(_SALES_IN_SQL, curs=len(curs))
-    totals = dict.fromkeys(curs, 0.0)
-    for r in c.execute(sql, (league, min_site, *curs)).fetchall():
-        cur = str(r["price_currency"])
-        amt = float(r["price_amount"] or 0.0)
-        if amt > 0 and _sold_after(r["time"], cutoffs[cur], skew_s):
-            totals[cur] += amt
-    return totals
+    return _sum_pending_rows(rows, cutoffs)
 
 
-def _plan_present_updates(
-    counts: dict[str, tuple[int | float, str | None]],
-    prev_entry: dict[str, Any],
-    prev_slots: dict[str, Any],
-    prev_managed_since: dict[str, str],
+def _holdings_in_tx(
+    c: sqlite3.Connection, league: str | None
+) -> tuple[dict[str, float], dict[str, float]]:
+    held = {
+        r["currency"]: float(r["qty"])
+        for r in c.execute("SELECT currency, qty FROM capital").fetchall()
+    }
+    state = _kv_read(c, CURRENCY_SYNC_STATE) or {}
+    active_lg, entry = _active_sync_entry(c, state, league)
+    if entry is None:
+        return held, {}
+    stamps = _kv_read(c, COUNTED_AT) or {}
+    skew_s = float(state.get("last_skew_s") or 0.0)
+    covered = _covered_currencies(entry)
+    cutoffs = _site_cutoffs(entry, covered, stamps, skew_s=skew_s)
+    pending, _ = _pending_from_cutoffs(c, active_lg, cutoffs)
+    return held, pending
+
+
+def _combine_holdings(
+    held: dict[str, float], pending: dict[str, float]
+) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for cur in held.keys() | pending.keys():
+        tot = held.get(cur, 0.0) + pending.get(cur, 0.0)
+        if tot > 0:
+            out[cur] = tot
+    return out
+
+
+def _fold_and_freeze_to_manual(
+    c: sqlite3.Connection,
     stamps: dict[str, str],
-    began: datetime,
-    now: datetime,
+    cur: str,
+    *,
+    settled_iso: Any,
+    settled_pc_clock: bool,
+    pending_amt: float,
+    max_sale_site_dt: datetime | None,
     skew_s: float,
+    fallback_dt: datetime,
+) -> bool:
+    """Fold already-derived pending sales into `capital` and freeze the cutoff into
+    `capital_counted_at` (PC clock) when a covered currency transitions back to manual."""
+    if pending_amt > 0:
+        _capital_add(c, cur, pending_amt)
+    s_raw = _parse_iso_utc(settled_iso)
+    s_site = _pc_to_site(s_raw, skew_s) if settled_pc_clock else s_raw
+    site_freeze = _max_dt(s_site, max_sale_site_dt)
+    freeze_pc = (
+        (site_freeze - timedelta(seconds=skew_s))
+        if site_freeze is not None
+        else fallback_dt
+    )
+    prev_pc = _parse_iso_utc(stamps.get(cur))
+    if prev_pc is None or freeze_pc > prev_pc:
+        stamps[cur] = freeze_pc.isoformat()
+        return True
+    return False
+
+
+def _advance_settled(settled: dict[str, str], cur: str, dt: datetime) -> bool:
+    prev_s = _parse_iso_utc(settled.get(cur))
+    if prev_s is None or dt > prev_s:
+        settled[cur] = dt.isoformat()
+        return True
+    return False
+
+
+def _clear_tab_sync(
+    league: str,
+    now: datetime,
+    now_iso: str,
+    skew_s: float,
+    *,
+    skew_known: bool,
+) -> dict[str, Any]:
+    changed: dict[str, float] = {}
+    previous: dict[str, float | None] = {}
+    after_tot: dict[str, float] = {}
+    if league:
+        with tx() as c:
+            state = _kv_read(c, CURRENCY_SYNC_STATE) or {}
+            if skew_known or skew_s != 0.0:
+                state["last_skew_s"] = float(skew_s)
+            eff_skew = float(state.get("last_skew_s") or 0.0)
+            by_lg = state.get("by_league")
+            if isinstance(by_lg, dict) and league in by_lg:
+                before_held = {
+                    r["currency"]: float(r["qty"])
+                    for r in c.execute("SELECT currency, qty FROM capital").fetchall()
+                }
+                prev_e = by_lg.get(league)
+                stamps = _count_stamps(c, now_iso)
+                before_pending: dict[str, float] = {}
+                before_max_dt: dict[str, datetime] = {}
+                is_active_league = state.get("last_league") == league
+                if isinstance(prev_e, dict) and is_active_league:
+                    prev_cov = _covered_currencies(prev_e)
+                    prev_cut = _site_cutoffs(prev_e, prev_cov, stamps, skew_s=eff_skew)
+                    before_pending, before_max_dt = _pending_from_cutoffs(
+                        c, league, prev_cut
+                    )
+                before_tot = _combine_holdings(before_held, before_pending)
+                by_lg.pop(league, None)
+                if isinstance(prev_e, dict) and is_active_league:
+                    raw_sp = prev_e.get("settled")
+                    settled_prev: dict[str, Any] = (
+                        raw_sp if isinstance(raw_sp, dict) else {}
+                    )
+                    sp_pc_curs = _pc_clock_set(prev_e, _covered_currencies(prev_e))
+                    dirty = False
+                    for cur in _covered_currencies(prev_e):
+                        if _fold_and_freeze_to_manual(
+                            c,
+                            stamps,
+                            cur,
+                            settled_iso=settled_prev.get(cur),
+                            settled_pc_clock=(cur in sp_pc_curs),
+                            pending_amt=before_pending.get(cur, 0.0),
+                            max_sale_site_dt=before_max_dt.get(cur),
+                            skew_s=eff_skew,
+                            fallback_dt=now,
+                        ):
+                            dirty = True
+                    if dirty:
+                        _kv_write(c, COUNTED_AT, stamps)
+                _kv_write(c, CURRENCY_SYNC_STATE, state)
+                after_tot = {
+                    r["currency"]: float(r["qty"])
+                    for r in c.execute("SELECT currency, qty FROM capital").fetchall()
+                    if float(r["qty"]) > 0
+                }
+                for cur in before_tot.keys() | after_tot.keys():
+                    old_v = before_tot.get(cur)
+                    new_v = after_tot.get(cur, 0.0)
+                    if old_v != new_v:
+                        changed[cur] = new_v
+                        previous[cur] = old_v
+    return {
+        "tab": None,
+        "tabs": [],
+        "at": None,
+        "changed": changed,
+        "previous": previous,
+        "totals": after_tot,
+    }
+
+
+def _reconcile_present_slots(
+    c: sqlite3.Connection,
+    counts: dict[str, tuple[int | float, str | None]],
+    *,
+    tab_list: list[str],
+    slot_tabs: dict[str, list[str]] | None,
+    prev_entry: dict[str, Any],
+    prev_tabs: list[str],
+    prev_covered: set[str],
+    settled: dict[str, str],
+    site_now: datetime,
+    reapply_site_dt: datetime,
+    reapply: bool,
     force: bool,
-) -> tuple[
-    dict[str, float], list[tuple[str, float, datetime, bool]], dict[str, datetime]
-]:
-    seen_positive: dict[str, float] = {}
-    updates: list[tuple[str, float, datetime, bool]] = []
-    cutoffs: dict[str, datetime] = {}
+) -> tuple[dict[str, list[str]], dict[str, str]]:
+    first = not prev_entry
+    prev_slots: dict[str, Any] = prev_entry.get("slots") or {}
+    prev_slot_at: dict[str, Any] = prev_entry.get("slot_at") or {}
+    prev_slot_tabs: dict[str, Any] = prev_entry.get("slot_tabs") or {}
+    prev_zero_tabs: dict[str, Any] = prev_entry.get("zero_tabs") or {}
+    prev_ms: dict[str, str] = prev_entry.get("managed_since") or {}
+    prev_tabs_set = set(prev_tabs)
+
+    next_slot_tabs: dict[str, list[str]] = {}
+    next_slot_at: dict[str, str] = {}
     for cur, (raw_qty, idx_iso) in counts.items():
         qty = float(raw_qty)
         if qty <= 0:
             continue
-        seen_positive[cur] = qty
-        prev_qty = prev_slots.get(cur)
-        qty_changed = prev_qty is None or float(prev_qty) != qty
-        if not qty_changed and not force:
+        src = _clean_tabs((slot_tabs or {}).get(cur), tab_list)
+        next_slot_tabs[cur] = src
+        idx_raw = _parse_iso_utc(idx_iso)
+        idx_dt = min(idx_raw, site_now) if idx_raw is not None else None
+        if idx_dt is not None:
+            next_slot_at[cur] = idx_dt.isoformat()
+
+        was_qty = prev_slots.get(cur)
+        was_covered = cur in prev_covered
+        prev_src_raw = prev_slot_tabs.get(cur)
+        if prev_src_raw is None:
+            prev_src_raw = prev_zero_tabs.get(cur)
+        prev_src = _clean_tabs(prev_src_raw) if prev_src_raw is not None else None
+        same_source = (
+            (not first)
+            and was_covered
+            and (
+                (prev_src is not None and set(prev_src) == set(src))
+                or (
+                    prev_src is None
+                    and (cur in prev_ms or not prev_slot_tabs)
+                    and set(src).issubset(prev_tabs_set)
+                )
+            )
+        )
+
+        if first or not was_covered or not same_source:
+            _capital_upsert(c, cur, qty)
+            _advance_settled(settled, cur, reapply_site_dt if reapply else site_now)
             continue
 
-        prev_own = _parse_iso_utc(stamps.get(cur))
-        covered_dt = _parse_iso_utc(prev_managed_since.get(cur))
-        floor_dt = max(prev_own, began) if prev_own is not None else began
-        if covered_dt is not None:
-            floor_dt = max(floor_dt, covered_dt)
-        # First-sync when this league hasn't synced yet OR this currency wasn't previously seen
-        # and wasn't already covered by an actively synced specialty tab (stops historical sale
-        # resurrection on newly added or re-enabled tabs even if `stamps[cur]` already exists,
-        # while covered `0 -> N` specialty deposits keep `covered_dt` and preserve post-deposit sales).
-        is_first = (not prev_entry) or (prev_qty is None and covered_dt is None)
-        idx_dt = _parse_iso_utc(idx_iso)
-        idx_pc = (idx_dt - timedelta(seconds=skew_s)) if idx_dt is not None else None
-
-        if is_first:
-            eff = max(floor_dt, now)
-            query_sales = False
-        elif idx_pc is not None and idx_pc > floor_dt:
-            eff = min(now, idx_pc)
-            query_sales = True
-        elif force and not qty_changed:
-            eff = floor_dt
-            query_sales = True
-        else:
-            eff = max(floor_dt, now)
-            query_sales = False
-
-        updates.append((cur, qty, eff, query_sales))
-        if query_sales:
-            cutoffs[cur] = eff
-    return seen_positive, updates, cutoffs
+        if was_qty is None or float(was_qty) != qty:
+            _capital_upsert(c, cur, qty)
+            if not reapply:
+                prev_idx = _parse_iso_utc(prev_slot_at.get(cur))
+                prev_s_dt = _parse_iso_utc(settled.get(cur))
+                ev = (
+                    idx_dt
+                    if (
+                        idx_dt is not None
+                        and (prev_idx is None or idx_dt > prev_idx)
+                        and (prev_s_dt is None or idx_dt > prev_s_dt)
+                    )
+                    else site_now
+                )
+                _advance_settled(settled, cur, ev)
+        elif force:
+            _capital_upsert(c, cur, qty)
+    return next_slot_tabs, next_slot_at
 
 
-def _plan_absent_updates(
-    existing: dict[str, float],
-    seen_positive: dict[str, float],
-    prev_entry: dict[str, Any],
-    prev_managed_since: dict[str, str],
-    tab_list: list[str],
-    stamps: dict[str, str],
-    began: datetime,
+def _reconcile_absent_managed(
+    c: sqlite3.Connection,
     managed_set: set[str],
-) -> tuple[list[tuple[str, float, datetime, bool]], set[str]]:
-    prev_slots = prev_entry.get("slots") or {}
-    prev_slot_tabs = prev_entry.get("slot_tabs") or {}
-    prev_synced_dt = _parse_iso_utc(prev_entry.get("synced_at"))
-    prev_tabs = _clean_tabs(
-        prev_entry.get("tabs"),
-        [str(prev_entry["tab_name"])] if prev_entry.get("tab_name") else (),
-    )
+    *,
+    skip: set[str],
+    first: bool,
+    prev_ms: dict[str, str],
+    legacy_healed: set[str],
+    settled: dict[str, str],
+    site_now: datetime,
+) -> None:
+    for cur in managed_set:
+        if cur in skip:
+            continue
+        c.execute("DELETE FROM capital WHERE currency=?", (cur,))
+        if first or cur not in prev_ms:
+            _advance_settled(settled, cur, site_now)
+        elif cur in legacy_healed:
+            ms_dt = _parse_iso_utc(prev_ms.get(cur))
+            _advance_settled(settled, cur, ms_dt if ms_dt is not None else site_now)
+
+
+def _reconcile_absent_slots(
+    c: sqlite3.Connection,
+    *,
+    seen_positive: dict[str, float],
+    existing: dict[str, float],
+    before_pending: dict[str, float],
+    before_max_dt: dict[str, datetime],
+    tab_list: list[str],
+    managed_set: set[str],
+    prev_entry: dict[str, Any],
+    prev_tabs: list[str],
+    next_detached_tabs: dict[str, list[str]],
+    legacy_healed: set[str],
+    settled: dict[str, str],
+    stamps: dict[str, str],
+    site_now: datetime,
+    now: datetime,
+    skew_s: float,
+    reapply: bool,
+) -> tuple[dict[str, list[str]], set[str], bool]:
+    first = not prev_entry
+    prev_slots: dict[str, Any] = prev_entry.get("slots") or {}
+    prev_slot_tabs: dict[str, Any] = prev_entry.get("slot_tabs") or {}
+    prev_zero_tabs: dict[str, Any] = prev_entry.get("zero_tabs") or {}
+    prev_ms: dict[str, str] = prev_entry.get("managed_since") or {}
     current_tabs_set = set(tab_list)
-    all_prev_tabs_still_synced = bool(prev_tabs) and set(prev_tabs).issubset(
+    all_prev_still_synced = bool(prev_tabs) and set(prev_tabs).issubset(
         current_tabs_set
     )
-    # Keep currencies whose source tab was made private, collided, or removed detached until
-    # they appear in a synced tab again or leave capital.
-    next_detached = {
-        str(c)
-        for c in (prev_entry.get("detached") or ())
-        if c not in seen_positive and existing.get(str(c), 0.0) > 0
-    }
 
-    targets: list[tuple[str, float, datetime, bool]] = []
-    for cur, old in existing.items():
-        if cur in seen_positive or old <= 0:
+    next_zero_tabs: dict[str, list[str]] = {}
+    frozen: set[str] = set()
+    stamps_dirty = False
+    for cur in prev_slots:
+        if cur in seen_positive:
             continue
-        vanished = cur in prev_slots
-        if vanished:
-            src_tabs = prev_slot_tabs.get(cur)
-            still_synced = (
-                bool(src_tabs) and set(src_tabs).issubset(current_tabs_set)
-                if src_tabs is not None
-                else all_prev_tabs_still_synced
-            )
-            if not still_synced:
-                next_detached.add(cur)
-                continue
-            already_covered = True
-        elif cur in next_detached or cur not in managed_set:
-            continue
+        src = prev_slot_tabs.get(cur)
+        still_synced = (
+            bool(src) and set(src).issubset(current_tabs_set)
+            if src is not None
+            else (all_prev_still_synced or cur in managed_set)
+        )
+        if still_synced:
+            c.execute("DELETE FROM capital WHERE currency=?", (cur,))
+            if cur not in managed_set and src:
+                next_zero_tabs[cur] = _clean_tabs(src)
+            if not reapply:
+                _advance_settled(settled, cur, site_now)
         else:
-            already_covered = cur in prev_managed_since
+            departed = [t for t in (src or ()) if t not in current_tabs_set]
+            pending_amt = before_pending.get(cur, 0.0)
+            if existing.get(cur, 0.0) + pending_amt > 0:
+                next_detached_tabs[cur] = departed
+            frozen.add(cur)
+            if _fold_and_freeze_to_manual(
+                c,
+                stamps,
+                cur,
+                settled_iso=settled.get(cur),
+                settled_pc_clock=False,
+                pending_amt=pending_amt,
+                max_sale_site_dt=before_max_dt.get(cur),
+                skew_s=skew_s,
+                fallback_dt=now,
+            ):
+                stamps_dirty = True
 
-        prev_own = _parse_iso_utc(stamps.get(cur))
-        covered_dt = _parse_iso_utc(prev_managed_since.get(cur))
-        floor_dt = max(prev_own, began) if prev_own is not None else began
-        if covered_dt is not None:
-            floor_dt = max(floor_dt, covered_dt)
-        # When a currency actively vanishes from a still-public tab (N -> 0), sales from BEFORE
-        # the previous sync were already credited before the stack was emptied (e.g. overnight sales
-        # collected and spent together) and must not be resurrected as ghost holdings. Only sales
-        # strictly newer than `prev_synced_dt` stay preserved as potentially uncollected.
-        if vanished and prev_synced_dt is not None:
-            floor_dt = max(floor_dt, prev_synced_dt)
-        is_first_absent = (not prev_entry) or (not already_covered)
-        targets.append((cur, old, floor_dt, is_first_absent))
-    return targets, next_detached
+    for cur, raw_src in prev_zero_tabs.items():
+        if cur in seen_positive or cur in next_zero_tabs:
+            continue
+        src_list = _clean_tabs(raw_src)
+        if src_list and set(src_list).issubset(current_tabs_set):
+            next_zero_tabs[cur] = src_list
+        else:
+            departed = [t for t in src_list if t not in current_tabs_set]
+            pending_amt = before_pending.get(cur, 0.0)
+            if existing.get(cur, 0.0) + pending_amt > 0:
+                next_detached_tabs[cur] = departed
+            frozen.add(cur)
+            if _fold_and_freeze_to_manual(
+                c,
+                stamps,
+                cur,
+                settled_iso=settled.get(cur),
+                settled_pc_clock=False,
+                pending_amt=pending_amt,
+                max_sale_site_dt=before_max_dt.get(cur),
+                skew_s=skew_s,
+                fallback_dt=now,
+            ):
+                stamps_dirty = True
+
+    _reconcile_absent_managed(
+        c,
+        managed_set,
+        skip=set(seen_positive) | set(next_detached_tabs) | set(prev_slots),
+        first=first,
+        prev_ms=prev_ms,
+        legacy_healed=legacy_healed,
+        settled=settled,
+        site_now=site_now,
+    )
+    return next_zero_tabs, frozen, stamps_dirty
+
+
+def _fold_dropped_coverage(
+    c: sqlite3.Connection,
+    *,
+    dropped: set[str],
+    frozen: set[str],
+    before_held: dict[str, float],
+    before_pending: dict[str, float],
+    before_max_dt: dict[str, datetime],
+    prev_tabs: list[str],
+    tab_list: list[str],
+    next_detached_tabs: dict[str, list[str]],
+    settled: dict[str, str],
+    stamps: dict[str, str],
+    pc_curs: set[str],
+    skew_s: float,
+    now: datetime,
+) -> bool:
+    departed_all = [t for t in prev_tabs if t not in set(tab_list)]
+    stamps_dirty = False
+    for cur in dropped:
+        if cur in frozen:
+            continue
+        pending_amt = before_pending.get(cur, 0.0)
+        if before_held.get(cur, 0.0) + pending_amt > 0:
+            next_detached_tabs[cur] = departed_all
+        if _fold_and_freeze_to_manual(
+            c,
+            stamps,
+            cur,
+            settled_iso=settled.get(cur),
+            settled_pc_clock=(cur in pc_curs),
+            pending_amt=pending_amt,
+            max_sale_site_dt=before_max_dt.get(cur),
+            skew_s=skew_s,
+            fallback_dt=now,
+        ):
+            stamps_dirty = True
+    return stamps_dirty
 
 
 def capital_from_tab(
@@ -990,152 +1548,209 @@ def capital_from_tab(
     managed: set[str] | frozenset[str] | None = None,
     preserve_synced_at: bool = False,
     skew_s: float = 0.0,
+    server_time: str | None = None,
     force: bool = False,
     now_dt: datetime | None = None,
 ) -> dict[str, Any]:
-    """Merge a complete public stash tab observation into `capital` in one atomic transaction.
+    """Merge a complete public stash tab observation into `capital` (Vault base) in one atomic tx.
 
-    Reconciles absent currencies ONLY when:
-      1. the currency was previously synced from tab(s) that are all still present in `tabs`
-         (so selling/spending it out of a still-public tab clears it, while making a tab private,
-         colliding into `skipped_shared`, or removing a custom tab preserves its holdings as
-         detached/user-managed); or
-      2. the currency is in `managed` (covered by an actively synced specialty tab's stackable
-         subcategories and not detached — callers pass `managed=None` on cached reapply to disable
-         Rule 2 clearing while Rule 1 still preserves items whose source tab left `tabs`).
-    In both cases, any uncollected Merchant sales strictly after the currency's cutoff stay
-    preserved in either `sales_ingest`/`capital_from_tab` order. When `tab_name` is None or empty,
-    clears stored sync metadata for `league` without touching `capital` or `capital_counted_at`.
+    `capital` stores confirmed Vault counts only for covered currencies; uncollected Merchant sales
+    are derived at read time from `sales` against per-currency site-clock `settled` cutoffs.
+    Only a real count change, vanish, or coverage change on currency `c` advances `settled[c]`, so
+    other tabs' activity never wipes uncollected proceeds sitting in Merchant.
     """
-    if not tab_name:
-        if league:
-            with tx() as c:
-                state = _kv_read(c, CURRENCY_SYNC_STATE) or {}
-                by_lg = state.get("by_league")
-                if isinstance(by_lg, dict) and league in by_lg:
-                    del by_lg[league]
-                    _kv_write(c, CURRENCY_SYNC_STATE, state)
-        return {"tab": None, "tabs": [], "at": None, "changed": {}, "previous": {}}
     now = now_dt or datetime.now(UTC)
     now_iso = now.isoformat()
-    changed: dict[str, float] = {}
-    previous: dict[str, float | None] = {}
+    site_parsed = _parse_iso_utc(server_time)
+    skew_known = site_parsed is not None
+
+    if not tab_name:
+        return _clear_tab_sync(league, now, now_iso, skew_s, skew_known=skew_known)
+
     with tx() as c:
         stamps = _count_stamps(c, now_iso)
-        stamps_dirty = False
-        began = _parse_iso_utc(stamps["*"]) or now
         state = _kv_read(c, CURRENCY_SYNC_STATE) or {}
+        if skew_known or skew_s != 0.0:
+            state["last_skew_s"] = float(skew_s)
+        skew_calibrated = state.get("last_skew_s") is not None
+        eff_skew = float(state.get("last_skew_s") or 0.0)
+        site_now = site_parsed or (now + timedelta(seconds=eff_skew))
+        site_now_iso = site_now.isoformat()
+
         by_lg = state.setdefault("by_league", {})
-        # `capital` is global (not league-scoped); ignore per-league slot memo when another league
-        # wrote capital more recently so A -> B -> A round trips never leave B's numbers in place.
-        same_league = state.get("last_league") in (None, league)
-        prev_entry = (by_lg.get(league) or {}) if same_league else {}
-        prev_slots = prev_entry.get("slots") or {}
-        prev_managed_since = prev_entry.get("managed_since") or {}
-        tab_list = _clean_tabs(tabs, [tab_name])
-        managed_set = set(managed) if managed else set()
-        existing = {
+        before_held = {
             r["currency"]: float(r["qty"])
             for r in c.execute("SELECT currency, qty FROM capital").fetchall()
         }
-
-        seen_positive, present_updates, all_cutoffs = _plan_present_updates(
-            counts,
-            prev_entry,
-            prev_slots,
-            prev_managed_since,
-            stamps,
-            began,
-            now,
-            skew_s,
-            force,
+        same_league = state.get("last_league") in (None, league)
+        prev_entry = dict(by_lg.get(league) or {}) if same_league else {}
+        if prev_entry and skew_calibrated:
+            _calibrate_pc_clock_entry(prev_entry, eff_skew)
+        prev_covered = _covered_currencies(prev_entry)
+        before_cutoffs = (
+            _site_cutoffs(prev_entry, prev_covered, stamps, skew_s=eff_skew)
+            if prev_entry
+            else {}
         )
-        absent_targets, next_detached = _plan_absent_updates(
-            existing,
-            seen_positive,
-            prev_entry,
-            prev_managed_since,
-            tab_list,
-            stamps,
-            began,
-            managed_set,
+        before_min_cut = min(before_cutoffs.values()) if before_cutoffs else None
+        cached_sales = (
+            _fetch_sales_rows(c, league, set(before_cutoffs), before_min_cut)
+            if before_min_cut is not None
+            else []
         )
-        for cur, _, floor_dt, is_first_absent in absent_targets:
-            if not is_first_absent:
-                all_cutoffs[cur] = floor_dt
+        before_pending, before_max_dt = _sum_pending_rows(cached_sales, before_cutoffs)
+        before_tot = _combine_holdings(before_held, before_pending)
 
-        sales_by_cur = _sales_after_many(c, league, all_cutoffs, skew_s)
+        prev_ms: dict[str, str] = prev_entry.get("managed_since") or {}
+        prev_tabs = _clean_tabs(
+            prev_entry.get("tabs"),
+            [str(prev_entry["tab_name"])] if prev_entry.get("tab_name") else (),
+        )
+        raw_prev_settled = prev_entry.get("settled")
+        settled: dict[str, str] = (
+            dict(raw_prev_settled) if isinstance(raw_prev_settled, dict) else {}
+        )
+        prev_synced_iso = prev_entry.get("synced_at")
+        reapply_site_dt = (
+            _pc_to_site(_parse_iso_utc(prev_synced_iso), eff_skew) or site_now
+        )
 
-        for cur, qty, eff, query_sales in present_updates:
-            post_sales = sales_by_cur.get(cur, 0.0) if query_sales else 0.0
-            total = qty + post_sales
-            old = existing.get(cur)
-            _capital_upsert(c, cur, total)
-            eff_iso = eff.isoformat()
-            if stamps.get(cur) != eff_iso:
-                stamps[cur] = eff_iso
-                stamps_dirty = True
-            if old != total:
-                changed[cur] = total
-                previous[cur] = old
-
-        for cur, old, floor_dt, is_first_absent in absent_targets:
-            post_sales = 0.0 if is_first_absent else sales_by_cur.get(cur, 0.0)
-            if post_sales > 0:
-                if old != post_sales:
-                    _capital_upsert(c, cur, post_sales)
-                stamp_iso = floor_dt.isoformat()
-            else:
-                c.execute("DELETE FROM capital WHERE currency=?", (cur,))
-                # On ongoing syncs keep `floor_dt` so an uncollected sale ingested shortly after
-                # this poll is still credited (order-independent with `sales_ingest`). Only first
-                # syncs / newly covered tabs advance to `now` to block historical pre-sync sales.
-                stamp_iso = (
-                    max(floor_dt, now).isoformat()
-                    if is_first_absent
-                    else floor_dt.isoformat()
-                )
-            if stamps.get(cur) != stamp_iso:
-                stamps[cur] = stamp_iso
-                stamps_dirty = True
-            if old != post_sales:
-                changed[cur] = post_sales
-                previous[cur] = old
-
-        next_slot_tabs = {
-            cur: _clean_tabs((slot_tabs or {}).get(cur), tab_list)
-            for cur in seen_positive
+        tab_list = _clean_tabs(tabs, [tab_name])
+        managed_set = set(managed) if managed else set()
+        seen_positive: dict[str, float] = {
+            cur: float(raw_qty)
+            for cur, (raw_qty, _) in counts.items()
+            if float(raw_qty) > 0
         }
+        next_detached_tabs, legacy_healed = _normalized_detached_tabs(
+            prev_entry,
+            seen_positive=seen_positive,
+            existing=before_held,
+            managed_set=managed_set,
+        )
+        next_slot_tabs, next_slot_at = _reconcile_present_slots(
+            c,
+            counts,
+            tab_list=tab_list,
+            slot_tabs=slot_tabs,
+            prev_entry=prev_entry,
+            prev_tabs=prev_tabs,
+            prev_covered=prev_covered,
+            settled=settled,
+            site_now=site_now,
+            reapply_site_dt=reapply_site_dt,
+            reapply=preserve_synced_at,
+            force=force,
+        )
+        next_zero_tabs, frozen, stamps_dirty = _reconcile_absent_slots(
+            c,
+            seen_positive=seen_positive,
+            existing=before_held,
+            before_pending=before_pending,
+            before_max_dt=before_max_dt,
+            tab_list=tab_list,
+            managed_set=managed_set,
+            prev_entry=prev_entry,
+            prev_tabs=prev_tabs,
+            next_detached_tabs=next_detached_tabs,
+            legacy_healed=legacy_healed,
+            settled=settled,
+            stamps=stamps,
+            site_now=site_now,
+            now=now,
+            skew_s=eff_skew,
+            reapply=preserve_synced_at,
+        )
+
         next_managed_since = (
-            dict(prev_managed_since)
+            dict(prev_ms)
             if managed is None
-            else {
-                cur: str(prev_managed_since.get(cur) or now_iso) for cur in managed_set
-            }
+            else {cur: str(prev_ms.get(cur) or site_now_iso) for cur in managed_set}
         )
-        prev_synced = (by_lg.get(league) or {}).get("synced_at")
         synced_at = (
-            str(prev_synced) if (preserve_synced_at and prev_synced) else now_iso
+            str(prev_synced_iso)
+            if (preserve_synced_at and prev_synced_iso)
+            else now_iso
         )
-        state["last_league"] = league
-        by_lg[league] = {
+        next_entry: dict[str, Any] = {
             "tab_name": tab_name,
             "tabs": tab_list,
             "synced_at": synced_at,
             "slots": seen_positive,
+            "slot_at": next_slot_at,
             "slot_tabs": next_slot_tabs,
             "managed_since": next_managed_since,
-            "detached": sorted(next_detached),
+            "zero_tabs": next_zero_tabs,
+            "detached_tabs": next_detached_tabs,
+            "settled": settled,
         }
+        next_covered = _covered_currencies(next_entry)
+        prev_pc_curs = (
+            _pc_clock_set(prev_entry, prev_covered)
+            if (not skew_calibrated and prev_entry.get("settled_pc_clock"))
+            else set()
+        )
+        if prev_pc_curs & next_covered:
+            next_entry["settled_pc_clock"] = sorted(prev_pc_curs & next_covered)
+        if _fold_dropped_coverage(
+            c,
+            dropped=prev_covered - next_covered,
+            frozen=frozen,
+            before_held=before_held,
+            before_pending=before_pending,
+            before_max_dt=before_max_dt,
+            prev_tabs=prev_tabs,
+            tab_list=tab_list,
+            next_detached_tabs=next_detached_tabs,
+            settled=settled,
+            stamps=stamps,
+            pc_curs=prev_pc_curs,
+            skew_s=eff_skew,
+            now=now,
+        ):
+            stamps_dirty = True
+        next_entry["settled"] = {k: v for k, v in settled.items() if k in next_covered}
+
+        state["last_league"] = league
+        state["_sales_pool_v1"] = True
+        by_lg[league] = next_entry
         if stamps_dirty:
             _kv_write(c, COUNTED_AT, stamps)
         _kv_write(c, CURRENCY_SYNC_STATE, state)
+
+        after_held = {
+            r["currency"]: float(r["qty"])
+            for r in c.execute("SELECT currency, qty FROM capital").fetchall()
+        }
+        after_cutoffs = _site_cutoffs(next_entry, next_covered, stamps, skew_s=eff_skew)
+        after_min_cut = min(after_cutoffs.values()) if after_cutoffs else None
+        if after_min_cut is None:
+            after_pending: dict[str, float] = {}
+        elif (
+            before_min_cut is not None
+            and after_min_cut >= before_min_cut
+            and set(after_cutoffs).issubset(set(before_cutoffs))
+        ):
+            after_pending, _ = _sum_pending_rows(cached_sales, after_cutoffs)
+        else:
+            after_pending, _ = _pending_from_cutoffs(c, league, after_cutoffs)
+        after_tot = _combine_holdings(after_held, after_pending)
+
+    changed: dict[str, float] = {}
+    previous: dict[str, float | None] = {}
+    for cur in before_tot.keys() | after_tot.keys():
+        old_v = before_tot.get(cur)
+        new_v = after_tot.get(cur, 0.0)
+        if old_v != new_v:
+            changed[cur] = new_v
+            previous[cur] = old_v
     return {
         "tab": tab_name,
         "tabs": tab_list,
         "at": synced_at,
         "changed": changed,
         "previous": previous,
+        "totals": after_tot,
     }
 
 
@@ -1167,29 +1782,71 @@ def _sale_time(t: Any) -> datetime | None:
 
 
 def sales_ingest(
-    league: str, rows: list[dict], skew_s: float = 0.0
+    league: str,
+    rows: list[dict],
+    skew_s: float = 0.0,
+    *,
+    server_time: str | None = None,
 ) -> tuple[list[dict], list[dict], dict[str, float]]:
-    """Record Merchant History rows and credit the new money, in ONE transaction (no save can land between
-    the check and the credit; a crash leaves neither). Returns (the NEW rows, the ones credited,
-    {currency: amount added}).
+    """Record Merchant History rows and credit new money in ONE transaction.
 
-    A new sale is new money only when it was made after the user last counted that currency (or, for one
-    they never counted, after counting began: this install's first fetch or save). `skew_s` is the trade
-    site's clock minus this PC's (from the fetch), so a sale's time is compared on the PC's clock."""
+    - For currencies covered by active public stash tab sync in `league`: never mutates `capital`
+      (pending sales are derived at read time from `sales` against site-clock `settled` cutoffs).
+    - For manual/uncovered currencies: credits `capital` directly when newer than `capital_counted_at`.
+    """
     added: dict[str, float] = {}
     credited: list[dict] = []
+    skew_known = _parse_iso_utc(server_time) is not None
+    batch_ids = list({str(r["item_id"]) for r in rows if r.get("item_id")})
     with tx() as c:
-        new = _sales_upsert(c, league, rows)
         stamps = _count_stamps(c, _now_iso())
+        state = _kv_read(c, CURRENCY_SYNC_STATE) or {}
+        state_dirty = False
+        if (skew_known or skew_s != 0.0) and state.get("last_skew_s") != float(skew_s):
+            state["last_skew_s"] = float(skew_s)
+            state_dirty = True
+        skew_calibrated = state.get("last_skew_s") is not None
+        eff_skew = float(state.get("last_skew_s") or 0.0)
+        _, entry = _active_sync_entry(c, state, league)
+        if skew_calibrated and entry is not None and entry.get("settled_pc_clock"):
+            _calibrate_pc_clock_entry(entry, eff_skew)
+            state_dirty = True
+        if state_dirty:
+            _kv_write(c, CURRENCY_SYNC_STATE, state)
+        covered = _covered_currencies(entry)
+        cutoffs = (
+            _site_cutoffs(entry, covered, stamps, skew_s=eff_skew)
+            if entry is not None
+            else {}
+        )
+        before_pending, _ = _pending_from_cutoffs(
+            c, league, cutoffs, item_ids=batch_ids
+        )
+
+        new = _sales_upsert(c, league, rows)
         for r in new:
             price = r.get("price") or {}
-            cur, amount = price.get("currency"), price.get("amount")
-            if not cur or not amount or float(amount) <= 0:
+            cur_raw, amount = price.get("currency"), price.get("amount")
+            if not cur_raw or not amount or float(amount) <= 0:
+                continue
+            cur = str(cur_raw)
+            if cur in covered:
+                cutoff_site = cutoffs.get(cur)
+                if cutoff_site is not None and _sold_after(
+                    r.get("time"), cutoff_site, 0.0
+                ):
+                    credited.append(r)
                 continue
             cutoff = datetime.fromisoformat(stamps.get(cur, stamps["*"]))
             if not _sold_after(r.get("time"), cutoff, skew_s):
                 continue
-            _capital_add(c, str(cur), float(amount))
-            added[str(cur)] = added.get(str(cur), 0.0) + float(amount)
+            _capital_add(c, cur, float(amount))
+            added[cur] = added.get(cur, 0.0) + float(amount)
             credited.append(r)
+
+        after_pending, _ = _pending_from_cutoffs(c, league, cutoffs, item_ids=batch_ids)
+        for cur in before_pending.keys() | after_pending.keys():
+            delta = after_pending.get(cur, 0.0) - before_pending.get(cur, 0.0)
+            if abs(delta) > 1e-9:
+                added[cur] = added.get(cur, 0.0) + delta
     return new, credited, added

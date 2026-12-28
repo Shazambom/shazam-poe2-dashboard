@@ -274,6 +274,11 @@ def _min_amount(
     return best
 
 
+MAX_CONVERT_ALTERNATIVES = (
+    10  # ConvertView shows top 5; cap wire payload without truncating ranking
+)
+
+
 def convert(
     have: str, want: str, amount: float | None = None, max_steps: int | None = None
 ) -> dict:
@@ -282,10 +287,10 @@ def convert(
     g = graph.cached_graph()
     ref_value = g.values()
     if amount is None:
-        amount = db.get_capital().get(have, 0.0) or 1.0
+        amount = db.get_capital(g.s["league"]).get(have, 0.0) or 1.0
     gv = settings_mod.gold_value_per_1k(g.s)
     bridge = centrality.betweenness_lite(g, ref_value)
-    return _best_conversions(
+    res = _best_conversions(
         g,
         ref_value,
         have,
@@ -296,3 +301,6 @@ def convert(
         bridge=bridge,
         with_min_amount=True,
     )
+    if len(res["alternatives"]) > MAX_CONVERT_ALTERNATIVES:
+        res["alternatives"] = res["alternatives"][:MAX_CONVERT_ALTERNATIVES]
+    return res

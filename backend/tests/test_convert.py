@@ -551,3 +551,116 @@ def test_the_minimum_walks_down_past_a_bumpy_bisection():
         )["best"]
         is None
     ), n
+
+
+def test_convert_caps_alternatives_payload():
+    """Public convert() caps alternatives so dense 3-hop graphs don't ship megabytes of dead JSON."""
+    from unittest.mock import patch
+
+    from app.arbitrage.convert import MAX_CONVERT_ALTERNATIVES
+
+    g = Graph(
+        {
+            "gold_model": {},
+            "reference": "divine",
+            "league": "Test",
+            "step_overhead_min": 0,
+            "max_steps": 3,
+        }
+    )
+    g.fee_table = {}
+    for i in range(25):
+        mid = f"mid{i}"
+        g.add(
+            Edge(
+                "chaos",
+                mid,
+                "live",
+                1.0,
+                [{"rate": 1.0, "stock": 1000}],
+                age_s=0.0,
+                vol_in_per_h=100.0,
+            )
+        )
+        g.add(
+            Edge(
+                mid,
+                "divine",
+                "live",
+                0.01,
+                [{"rate": 0.01, "stock": 1000}],
+                age_s=0.0,
+                vol_in_per_h=100.0,
+            )
+        )
+    with patch("app.arbitrage.convert.graph.cached_graph", return_value=g):
+        res = arbitrage.convert("chaos", "divine", 100.0, max_steps=2)
+    assert res["best"] is not None
+    assert len(res["alternatives"]) == MAX_CONVERT_ALTERNATIVES
+
+
+def test_iter_paths_and_cycles_preserve_parallel_recipe_and_market_edges():
+    """add_recipe() keeps both market and recipe edges in adj; fast pair lookup must yield both."""
+    g = Graph(
+        {
+            "gold_model": {},
+            "reference": "chaos",
+            "league": "Test",
+            "step_overhead_min": 0,
+            "max_steps": 3,
+        }
+    )
+    g.add(Edge("divine", "greater-chaos", "digest", 1.0, [{"rate": 1.0, "stock": 100}]))
+    g.add(Edge("greater-chaos", "chaos", "digest", 2.9, [{"rate": 2.9, "stock": 100}]))
+    g.add(Edge("chaos", "divine", "digest", 0.05, [{"rate": 0.05, "stock": 100}]))
+    g.add_recipe(
+        {
+            "from": "greater-chaos",
+            "to": "chaos",
+            "rate": 3.0,
+            "lot": 1,
+            "recipe_id": "r1",
+            "name": "Reforge",
+            "kind": "bench",
+        }
+    )
+    # Final-hop lookup (depth == max_steps - 1) must yield both digest and recipe edges
+    kinds_2hop = {
+        tuple(e.kind for e in p) for p in g.iter_paths("divine", "chaos", max_steps=2)
+    }
+    assert kinds_2hop == {("digest", "digest"), ("digest", "recipe")}
+    # allowed_mids fast path must also yield both
+    kinds_mids = {
+        tuple(e.kind for e in p)
+        for p in g.iter_paths(
+            "greater-chaos", "divine", max_steps=2, allowed_mids={"chaos"}
+        )
+    }
+    assert kinds_mids == {("digest", "digest"), ("recipe", "digest")}
+    # iter_cycles final-hop lookup must also yield both
+    cycle_kinds = {
+        tuple(e.kind for e in c) for c in g.iter_cycles("chaos", max_steps=3)
+    }
+    assert ("digest", "digest", "digest") in cycle_kinds
+    assert ("digest", "digest", "recipe") in cycle_kinds
+    # Risk #8: allowed_mids fast path yields deterministic sorted order regardless of set ordering
+    g2 = Graph(
+        {
+            "gold_model": {},
+            "reference": "exalted",
+            "league": "Test",
+            "step_overhead_min": 0,
+            "max_steps": 3,
+        }
+    )
+    for k in ("h1", "h2", "x1", "x2", "x3", "x4"):
+        g2.add(Edge("item", k, "digest", 1.0, [{"rate": 1.0, "stock": 100}]))
+    g2.add(Edge("h1", "exalted", "digest", 1.0, [{"rate": 1.0, "stock": 100}]))
+    g2.add(Edge("h2", "exalted", "digest", 1.0, [{"rate": 1.0, "stock": 100}]))
+    paths = [
+        [e.dst for e in p]
+        for p in g2.iter_paths(
+            "item", "exalted", max_steps=3, allowed_mids=frozenset({"h2", "h1"})
+        )
+    ]
+    assert paths == [["h1", "exalted"], ["h2", "exalted"]]

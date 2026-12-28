@@ -14,7 +14,7 @@ import Rate from './Rate.jsx'
 // A trend sparkline: single series, so no legend. Thin 2px line, faint area fill,
 // emphasized endpoint, recessive baseline — per the dataviz mark specs. Colored by
 // direction of the window (up = gain, down = loss), which is state, not identity.
-export function Spark({ points, w = 132, h = 34, tone = 'trend' }) {
+export function Spark({ points, w = 132, h = 34, color = null }) {
   const uid = useId()
   if (!points || points.length < 2) return <div className="spark empty" style={{ width: w, height: h }} />
   const xs = points.map(p => p.t), ys = points.map(p => p.v)
@@ -25,7 +25,7 @@ export function Spark({ points, w = 132, h = 34, tone = 'trend' }) {
   const line = points.map((p, i) => `${i ? 'L' : 'M'}${sx(p.t).toFixed(1)},${sy(p.v).toFixed(1)}`).join(' ')
   const area = `${line} L${sx(x1).toFixed(1)},${h - pad} L${sx(x0).toFixed(1)},${h - pad} Z`
   const up = ys[ys.length - 1] >= ys[0]
-  const col = tone === 'gold' ? 'var(--gold)' : up ? 'var(--gain)' : 'var(--loss)'
+  const col = color || (up ? 'var(--gain)' : 'var(--loss)')
   const ex = sx(x1), ey = sy(ys[ys.length - 1])
   const gid = `sg-${uid.replace(/:/g, '')}`
   return (

@@ -117,3 +117,103 @@ def test_new_sales_credit_capital_once():
         "a re-fetched sale never credits twice"
     )
     db.set_capital({})
+
+
+def test_sales_capital_and_currencies_etag_304_and_invalidation():
+    bloated = {
+        **ROW,
+        "item_id": "slim1",
+        "item": {
+            **ROW["item"],
+            "socketedItems": [{"name": "Huge Rune", "explicitMods": ["+50 Life"]}],
+            "grantedSkills": [{"name": "Huge Skill"}],
+        },
+    }
+    client.post("/api/sales/ingest", json={"league": "LEtag", "result": [bloated]})
+
+    r1 = client.get("/api/sales?league=LEtag")
+    assert r1.status_code == 200 and r1.headers.get("etag")
+    item_out = r1.json()["rows"][0]["item"]
+    assert item_out["name"] == "Hate Pelt"
+    assert "socketedItems" not in item_out and "grantedSkills" not in item_out
+    assert (
+        client.get(
+            "/api/sales?league=LEtag", headers={"If-None-Match": r1.headers["etag"]}
+        ).status_code
+        == 304
+    )
+
+    # New sale invalidates /api/sales ETag
+    client.post(
+        "/api/sales/ingest",
+        json={"league": "LEtag", "result": [{**ROW, "item_id": "slim2"}]},
+    )
+    r2 = client.get(
+        "/api/sales?league=LEtag", headers={"If-None-Match": r1.headers["etag"]}
+    )
+    assert r2.status_code == 200 and len(r2.json()["rows"]) == 2
+
+    # /api/capital ETag + 304 + invalidation on PUT /api/capital
+    db.set_capital({"divine": 5})
+    c1 = client.get("/api/capital")
+    assert c1.status_code == 200 and c1.headers.get("etag")
+    assert (
+        client.get(
+            "/api/capital", headers={"If-None-Match": c1.headers["etag"]}
+        ).status_code
+        == 304
+    )
+    client.put("/api/capital", json={"entries": {"divine": 6}, "counted": ["divine"]})
+    c2 = client.get("/api/capital", headers={"If-None-Match": c1.headers["etag"]})
+    assert c2.status_code == 200 and c2.headers["etag"] != c1.headers["etag"]
+    db.set_capital({})
+
+    # /api/currencies ETag + 304 (including RFC 9110 multi-tag and strong-tag forms)
+    cur1 = client.get("/api/currencies")
+    assert cur1.status_code == 200 and cur1.headers.get("etag")
+    assert cur1.headers.get("cache-control") == "no-cache"
+    etag = cur1.headers["etag"]
+    assert (
+        client.get("/api/currencies", headers={"If-None-Match": etag}).status_code
+        == 304
+    )
+    assert (
+        client.get(
+            "/api/currencies",
+            headers={"If-None-Match": f'W/"other", {etag[2:]}'},
+        ).status_code
+        == 304
+    )
+
+    # Risk #6: PUT /api/capital with matching If-None-Match must still return 200 JSON, never 304
+    db.set_capital({"divine": 7})
+    c_before = client.get("/api/capital")
+    put_resp = client.put(
+        "/api/capital",
+        json={"entries": {"divine": 7}, "counted": ["divine"]},
+        headers={"If-None-Match": c_before.headers["etag"]},
+    )
+    assert put_resp.status_code == 200 and put_resp.json()["rows"]
+    db.set_capital({})
+
+    # Risk #7: transient g.values() failure in /api/sales must not poison _sales_memo
+    from unittest.mock import patch
+
+    from app import arbitrage
+
+    g = arbitrage.cached_graph()
+    calls = 0
+    orig_values = g.values
+
+    def flaky_values():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("transient")
+        return orig_values()
+
+    with patch.object(g, "values", flaky_values):
+        s_err = client.get("/api/sales?league=LEtag")
+        assert s_err.status_code == 200 and s_err.json()["prices"] == {}
+        s_ok = client.get("/api/sales?league=LEtag")
+        assert s_ok.status_code == 200 and calls == 2

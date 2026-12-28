@@ -82,7 +82,7 @@ def test_route_search_starts_only_from_usable_holdings(monkeypatch):
     g = _market()
     monkeypatch.setattr(arbitrage.graph, "cached_graph", lambda *a, **k: g)
     monkeypatch.setattr(
-        db, "get_capital", lambda: {"chaos": 10.0, "c0": 3.0, "c13": 5.0}
+        db, "get_capital", lambda _league=None: {"chaos": 10.0, "c0": 3.0, "c13": 5.0}
     )
     _, _, _, _, capital, starts, notional = routes._search_setup(None, None)
     assert capital == {"chaos": 10.0, "c0": 3.0}, (
@@ -96,7 +96,7 @@ def test_holding_nothing_usable_searches_notionally_from_usable_currencies_only(
 ):
     g = _market()
     monkeypatch.setattr(arbitrage.graph, "cached_graph", lambda *a, **k: g)
-    monkeypatch.setattr(db, "get_capital", lambda: {"c13": 5.0})
+    monkeypatch.setattr(db, "get_capital", lambda _league=None: {"c13": 5.0})
     _, _, _, _, capital, starts, notional = routes._search_setup(None, None)
     assert capital == {} and notional is True
     assert set(starts) == arbitrage.arbitrage_currencies(g, g.ref_values()) & set(
@@ -231,7 +231,7 @@ def test_capital_endpoint_serves_group_icons(monkeypatch):
 
     g = _market(n=2)
     monkeypatch.setattr(arbitrage, "cached_graph", lambda *a, **k: g)
-    monkeypatch.setattr(db, "get_capital", lambda: {"c0": 1.0})
+    monkeypatch.setattr(db, "get_capital", lambda _league=None: {"c0": 1.0})
     monkeypatch.setattr(
         main.registry,
         "groups",
@@ -271,7 +271,7 @@ def test_a_saved_start_arbitrage_may_not_use_falls_back_to_what_it_may(monkeypat
     g = _market()
     monkeypatch.setattr(arbitrage.graph, "cached_graph", lambda *a, **k: g)
     monkeypatch.setattr(
-        db, "get_capital", lambda: {"chaos": 10.0, "c0": 3.0, "c13": 5.0}
+        db, "get_capital", lambda _league=None: {"chaos": 10.0, "c0": 3.0, "c13": 5.0}
     )
     _, _, _, _, _, starts, notional = routes._search_setup(None, ["c13"])
     assert sorted(starts) == ["c0", "chaos"] and notional is False
@@ -353,7 +353,9 @@ def test_a_holding_switched_off_on_stash_is_not_arbitrage_capital(monkeypatch):
     _switches(monkeypatch, {"chaos": False, "c0": True})
     monkeypatch.setattr(arbitrage.graph, "cached_graph", lambda *a, **k: g)
     monkeypatch.setattr(
-        db, "get_capital", lambda: {"chaos": 10.0, "c0": 3.0, "exalted": 5.0}
+        db,
+        "get_capital",
+        lambda _league=None: {"chaos": 10.0, "c0": 3.0, "exalted": 5.0},
     )
     _, _, _, _, capital, starts, _ = routes._search_setup(None, None)
     assert capital == {"c0": 3.0, "exalted": 5.0}
@@ -405,7 +407,9 @@ def test_a_switch_takes_effect_on_a_graph_built_before_it(monkeypatch):
     g.s["stash_counted"] = {}  # the graph was built before the flip
     _switches(monkeypatch, {"chaos": False})
     monkeypatch.setattr(arbitrage.graph, "cached_graph", lambda *a, **k: g)
-    monkeypatch.setattr(db, "get_capital", lambda: {"chaos": 10.0, "exalted": 5.0})
+    monkeypatch.setattr(
+        db, "get_capital", lambda _league=None: {"chaos": 10.0, "exalted": 5.0}
+    )
     assert routes._search_setup(None, None)[4] == {"exalted": 5.0}
     rows = {
         r["currency"]: r["arbitrage"]

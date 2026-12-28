@@ -55,18 +55,29 @@ def pagerank(g, rv: dict[str, float], d: float = DAMPING) -> dict[str, float]:
         out[a] = out.get(a, 0.0) + val
         inc.setdefault(b, []).append((a, val))
     pr = dict.fromkeys(nodes, 1.0 / n)
+    dangling_nodes = [x for x in nodes if x not in out]
+    inc_norm = [
+        (b, [(a, d * val / out[a]) for a, val in srcs]) for b, srcs in inc.items()
+    ]
+    tele = (1.0 - d) / n
+    d_over_n = d / n
     for _ in range(_MAX_ITER):
-        dangling = sum(pr[x] for x in nodes if out.get(x, 0.0) == 0.0)
-        base = (1.0 - d) / n + d * dangling / n
+        dangling = 0.0
+        for x in dangling_nodes:
+            dangling += pr[x]
+        base = tele + d_over_n * dangling
         nxt = dict.fromkeys(nodes, base)
-        for b, srcs in inc.items():
-            nxt[b] += d * sum(
-                pr[a] * val / out[a] for a, val in srcs if out.get(a, 0.0) > 0
-            )
-        if sum(abs(nxt[x] - pr[x]) for x in nodes) < _TOL:
-            pr = nxt
-            break
+        for b, srcs in inc_norm:
+            acc = 0.0
+            for a, w_norm in srcs:
+                acc += pr[a] * w_norm
+            nxt[b] = base + acc
+        diff = 0.0
+        for x in nodes:
+            diff += abs(nxt[x] - pr[x])
         pr = nxt
+        if diff < _TOL:
+            break
     return pr
 
 

@@ -44,14 +44,32 @@ const set = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== 
 const qs = (o) => { const s = new URLSearchParams(set(o)).toString(); return s ? `?${s}` : '' }
 const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) }).then(j)
 const put = (url, body) => fetch(url, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(j)
+// Standard ETag/304 cache for polled/heavy read endpoints: returns the exact cached object on 304
+// (0 bytes transferred, 0 JSON.parse, and stable object identity so Zustand skips redundant renders).
+const etagCache = new Map()
+async function cachedGet(url) {
+  const hit = etagCache.get(url)
+  const r = await (hit?.etag ? fetch(url, { headers: { 'If-None-Match': hit.etag } }) : fetch(url))
+  if (r.status === 304 && hit) return hit.data
+  const data = await j(r)
+  const etag = r.headers?.get?.('etag')
+  if (etag) {
+    if (!etagCache.has(url) && etagCache.size >= 16) etagCache.delete(etagCache.keys().next().value)
+    etagCache.set(url, { etag, data })
+  } else {
+    etagCache.delete(url)
+  }
+  return data
+}
 export const api = {
   status: () => fetch('/api/status').then(j),
   diag: () => fetch('/api/diag').then(j),
   backfill: () => fetch('/api/backfill').then(j),
-  currencies: () => fetch('/api/currencies').then(j),
+  currencies: () => cachedGet('/api/currencies'),
   mapCurrency: (metadata_id, trade_id) => post('/api/currencies/map', { metadata_id, trade_id }),
-  capital: () => fetch('/api/capital').then(j),
-  putCapital: (entries, counted = []) => put('/api/capital', { entries, counted }),
+  capital: () => cachedGet('/api/capital'),
+  putCapital: (entries, counted = [], deltas, delta_id) =>
+    put('/api/capital', deltas ? { entries, counted, deltas, ...(delta_id ? { delta_id } : {}) } : { entries, counted }),
   stashHistory: (league, hours = 24) => fetch('/api/stash/history' + qs({ league, hours })).then(j),
   stashHistoryDiff: (from_id, to_id) => fetch('/api/stash/history/diff' + qs({ from_id, to_id })).then(j),
   settings: () => fetch('/api/settings').then(j),
@@ -72,7 +90,7 @@ export const api = {
   inflationCross: (item) => fetch('/api/inflation/cross' + qs({ item })).then(j),
   inflationMarketcap: () => fetch('/api/inflation/marketcap').then(j),
   workspace: () => fetch('/api/trading/workspace').then(j),
-  sales: (league) => fetch('/api/sales' + qs({ league })).then(j),
+  sales: (league) => cachedGet('/api/sales' + qs({ league })),
   putWorkspace: (workspace) => put('/api/trading/workspace', { workspace }),
   // Stash → Strat Calculator: the saved session + divines per unit (backend/app/stratcalc.py).
   stratCalc: () => fetch('/api/strategy/calc').then(j),

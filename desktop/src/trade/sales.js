@@ -19,9 +19,24 @@ function unanswered(res, log) {
   return res.error === 'rate' ? { ok: false, error: 'rate', retryAfter: res.retryAfter } : { ok: false, error: res.error }
 }
 
-// Only the fields the ledger stores cross to the backend (never the account block).
+const SALE_ITEM_KEYS = [
+  'name', 'typeLine', 'baseType', 'rarity', 'frameType', 'icon', 'ilvl',
+  'corrupted', 'mirrored', 'identified', 'properties', 'requirements',
+  'enchantMods', 'runeMods', 'implicitMods', 'explicitMods',
+  'desecratedMods', 'mutatedMods', 'craftedMods', 'fracturedMods',
+]
+
+function compactSaleItem(it) {
+  if (!it || typeof it !== 'object') return {}
+  const out = {}
+  for (const k of SALE_ITEM_KEYS) if (it[k] !== undefined) out[k] = it[k]
+  return out
+}
+
+// Only the fields the ledger and ItemCard render cross to the backend (never the account block
+// or heavy unused GGG blobs like socketedItems / grantedSkills).
 function ledgerRows(rows) {
-  return rows.filter(r => r && r.item_id && r.time).map(r => ({ item_id: String(r.item_id), time: String(r.time), item: r.item || {}, price: r.price ? { amount: r.price.amount, currency: r.price.currency } : null }))
+  return rows.filter(r => r && r.item_id && r.time).map(r => ({ item_id: String(r.item_id), time: String(r.time), item: compactSaleItem(r.item), price: r.price ? { amount: r.price.amount, currency: r.price.currency } : null }))
 }
 
 // The site's clock (its Date header) lets the backend compare sale times with the user's last count.

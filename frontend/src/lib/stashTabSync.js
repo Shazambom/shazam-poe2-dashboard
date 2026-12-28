@@ -55,6 +55,10 @@ export async function lookCurrencyTab(league, { full = false } = {}) {
   return { look, kind: 'ready', status: 'ready', nextMs: null }
 }
 
+export function didTabSyncChange(r) {
+  return r?.state === 'ok' && Object.keys(r.changed || {}).length > 0
+}
+
 function invalidateBgCapital(reason) {
   const store = useStatus.getState()
   store.markCapitalStale()
@@ -85,7 +89,7 @@ async function landBackgroundApply(league, isStopped) {
       if (applied.history) {
         useStatus.setState((s) => ({ stashHistoryRev: s.stashHistoryRev + 1 }))
       }
-      if (st === 'ok' && Object.keys(applied.changed || {}).length > 0) {
+      if (didTabSyncChange(applied)) {
         try {
           await useStatus.getState().reloadCapitalAfterSync()
         } catch {

@@ -204,3 +204,13 @@ test('salesToast: says what happened to the holdings, never why a sale was not a
   assert.equal(S.salesToast({ new: 3, credited: 2 }), '3 new sales · added to your holdings')
   assert.equal(S.salesToast({ new: 29, credited: 0 }), '29 new sales')
 })
+
+test('deltasFromEdits extracts only Add-bar deltas and ignores recounts/removals', () => {
+  const edits = new Map()
+  S.recordPendingEdit(edits, 'divine', { kind: 'add', delta: 5 })
+  S.recordPendingEdit(edits, 'divine', { kind: 'add', delta: 3 })
+  S.recordPendingEdit(edits, 'chaos', { kind: 'count', value: '90' })
+  S.recordPendingEdit(edits, 'vaal', { kind: 'remove' })
+  assert.deepEqual(S.deltasFromEdits(edits), { divine: 8 })
+  assert.deepEqual(S.countedFromEdits(edits), ['chaos', 'vaal'])
+})

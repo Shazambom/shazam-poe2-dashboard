@@ -50,10 +50,10 @@ function send({ method = 'GET', path, body = null, referer = null, accept = 'app
     request.setHeader('Referer', referer || (origin === TRADE_ORIGIN ? TRADE_BASE : `${POE}/`))
     if (xhr) request.setHeader('X-Requested-With', 'XMLHttpRequest')   // omitting -> 403 code 6 on whisper
     if (body != null) request.setHeader('Content-Type', 'application/json')
-    let data = ''
+    const chunks = []
     request.on('response', (res) => {
-      res.on('data', (chunk) => { data += chunk })
-      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: data }))
+      res.on('data', (chunk) => { chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)) })
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }))
       res.on('error', reject)
     })
     request.on('error', reject)

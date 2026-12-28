@@ -25,7 +25,8 @@ export const useHorizon = create((set) => ({
   },
 }))
 
-// Canonical hours → range label (matches the board/hold horizon pickers).
+// Canonical hours → range label (matches the board/hold/stash horizon pickers).
 export function rangeLabel(hours) {
+  if (hours > 0 && hours < 24) return `${hours}h`
   return { 24: '24h', 72: '3d', 168: '7d', 336: '14d' }[hours] || `${Math.max(1, Math.round((hours || 24) / 24))}d`
 }

@@ -118,7 +118,7 @@ def test_stream_scores_server_side(monkeypatch):
     g = _synthetic_graph()
     monkeypatch.setattr(arbitrage.graph, "cached_graph", lambda *a, **k: g)
     monkeypatch.setattr(arbitrage, "cached_graph", lambda *a, **k: g)
-    monkeypatch.setattr(db, "get_capital", lambda: {"chaos": 100.0})
+    monkeypatch.setattr(db, "get_capital", lambda _league=None: {"chaos": 100.0})
     r = client.get("/api/routes/stream")
     events = [
         line.split(": ", 1)[1]

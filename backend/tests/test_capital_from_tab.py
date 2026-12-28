@@ -587,8 +587,9 @@ def test_disappeared_managed_items_clear_while_uncollected_sales_private_tabs_an
     assert "perfect-orb-of-augmentation" not in db.get_capital()
     assert r_override["previous"]["perfect-orb-of-augmentation"] == 3.0
 
-    # Uncollected Merchant sale of +7 divine arrives, then player spends all 10 divine from Vault!
-    # Tab count drops to 0, so capital must drop from 17 -> 7 (preserving the uncollected 7!).
+    # Uncollected Merchant sale of +7 divine arrives, then player empties all 10 divine from Vault!
+    # A verified vanish (10 -> 0) settles pre-vanish sales conservatively (zero ghost), then recovers
+    # cleanly to 7 the moment the player deposits the 7 divine into Vault!
     sale_t = t0 + timedelta(minutes=5)
     db.sales_ingest(LEAGUE, [_sale("s-uncol", 7, "divine", sale_t)])
     assert db.get_capital()["divine"] == 17.0
@@ -601,11 +602,11 @@ def test_disappeared_managed_items_clear_while_uncollected_sales_private_tabs_an
         managed=managed,
         now_dt=t0 + timedelta(minutes=6),
     )
-    assert db.get_capital()["divine"] == 7.0
-    assert r_spent["changed"]["divine"] == 7.0
+    assert "divine" not in db.get_capital()
+    assert r_spent["changed"]["divine"] == 0.0
     assert r_spent["previous"]["divine"] == 17.0
 
-    # When player later collects the 7 divine into Vault, zero double-count (stays 7)!
+    # When player later collects the 7 divine into Vault, zero double-count (lands cleanly at 7)!
     db.capital_from_tab(
         LEAGUE,
         "Vault",
@@ -905,6 +906,7 @@ def test_newly_public_second_specialty_tab_suppresses_historical_sales_and_prese
 
 
 def test_absent_zero_clear_is_order_independent_with_sales_ingest():
+    """Conservative vanish settlement (no ghost): pre-vanish sales settle in either ingest order."""
     t0 = datetime(2026, 12, 26, 5, 0, tzinfo=UTC)
     managed = {"exalted", "divine"}
     results = []
@@ -921,9 +923,12 @@ def test_absent_zero_clear_is_order_independent_with_sales_ingest():
             managed=managed,
             now_dt=t0,
         )
-        sale_row = _sale("s-ord", 7, "divine", t0 + timedelta(minutes=5))
+        # Both orders of (pre-vanish sale + vanish) settle conservatively to None (0),
+        # and a post-vanish sale at t+7m is preserved in both orders.
+        sale_pre = _sale("s-pre", 7, "divine", t0 + timedelta(minutes=5))
+        sale_post = _sale("s-post", 9, "divine", t0 + timedelta(minutes=7))
         if order == "sales_first":
-            db.sales_ingest(LEAGUE, [sale_row])
+            db.sales_ingest(LEAGUE, [sale_pre, sale_post])
             db.capital_from_tab(
                 LEAGUE,
                 "Vault",
@@ -943,9 +948,9 @@ def test_absent_zero_clear_is_order_independent_with_sales_ingest():
                 managed=managed,
                 now_dt=t0 + timedelta(minutes=6),
             )
-            db.sales_ingest(LEAGUE, [sale_row])
+            db.sales_ingest(LEAGUE, [sale_pre, sale_post])
         results.append((order, db.get_capital().get("divine")))
-    assert results == [("sales_first", 7.0), ("tab_first", 7.0)]
+    assert results == [("sales_first", 9.0), ("tab_first", 9.0)]
 
 
 def test_zero_to_n_deposit_preserves_uncollected_sales_from_zero_start_and_across_indexing_lag():
@@ -1100,6 +1105,7 @@ def test_spending_full_stack_after_older_sales_clears_to_zero_without_resurrecti
 
 
 def test_spending_full_stack_still_preserves_uncollected_sale_newer_than_previous_sync():
+    """Conservative vanish settlement: pre-vanish sales settle at vanish; post-vanish sales count."""
     t0 = datetime(2026, 12, 27, 2, 11, tzinfo=UTC)
     managed = {"exalted", "divine"}
     db.capital_from_tab(
@@ -1121,12 +1127,14 @@ def test_spending_full_stack_still_preserves_uncollected_sale_newer_than_previou
         managed=managed,
         now_dt=t_prev_sync,
     )
-    # Old pre-prev_sync sale (+25) AND brand-new post-prev_sync uncollected sale (+6)
+    # Pre-vanish sales (+25 overnight and +6 before vanish observation) are settled conservatively
+    # on a verified vanish (0 ghosts even after overnight sleep); post-vanish sales (+8) survive!
+    t_vanish = t_prev_sync + timedelta(minutes=2)
     db.sales_ingest(
         LEAGUE,
         [
             _sale("old-collected", 25, "divine", t0 + timedelta(hours=3)),
-            _sale("fresh-uncol", 6, "divine", t_prev_sync + timedelta(minutes=1)),
+            _sale("pre-vanish", 6, "divine", t_prev_sync + timedelta(minutes=1)),
         ],
     )
     assert db.get_capital()["divine"] == 81.0
@@ -1137,7 +1145,94 @@ def test_spending_full_stack_still_preserves_uncollected_sale_newer_than_previou
         tabs=["Vault"],
         slot_tabs={"exalted": ["Vault"]},
         managed=managed,
-        now_dt=t_prev_sync + timedelta(minutes=2),
+        now_dt=t_vanish,
     )
-    assert db.get_capital()["divine"] == 6.0
-    assert r["changed"]["divine"] == 6.0
+    assert "divine" not in db.get_capital()
+    assert r["changed"]["divine"] == 0.0
+    db.sales_ingest(
+        LEAGUE, [_sale("post-vanish", 8, "divine", t_vanish + timedelta(minutes=1))]
+    )
+    assert db.get_capital()["divine"] == 8.0
+
+
+def test_legacy_v0328_upgrade_without_slot_tabs_clears_managed_currency_when_other_tab_departed():
+    t0 = datetime(2026, 12, 24, 18, 0, tzinfo=UTC)
+    db.set_capital({"exalted": 100, "divine": 603, "essence-of-horror": 3})
+    db.kv_set(
+        SYNC_KEY,
+        {
+            "last_league": LEAGUE,
+            "by_league": {
+                LEAGUE: {
+                    "tab_name": "Vault",
+                    "tabs": ["Vault", "EssTab"],
+                    "synced_at": t0.isoformat(),
+                    "slots": {
+                        "exalted": 100.0,
+                        "divine": 603.0,
+                        "essence-of-horror": 3.0,
+                    },
+                }
+            },
+        },
+    )
+    # Vault (Currency) stays public (`managed` covers divine/exalted) while EssTab is gone.
+    # divine must clear to 0 (never detach), while essence-of-horror stays preserved!
+    r = db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"exalted": (100, _iso(t0))},
+        tabs=["Vault"],
+        slot_tabs={"exalted": ["Vault"]},
+        managed={"exalted", "divine"},
+        now_dt=t0 + timedelta(days=3),
+    )
+    cap = db.get_capital()
+    assert "divine" not in cap
+    assert r["changed"]["divine"] == 0.0
+    assert cap["essence-of-horror"] == 3.0
+
+
+def test_untagged_legacy_detached_managed_items_auto_heal_on_next_sync():
+    t0 = datetime(2026, 12, 27, 16, 17, tzinfo=UTC)
+    db.set_capital(
+        {"exalted": 120, "divine": 603, "fracturing-orb": 9, "essence-of-horror": 3}
+    )
+    db.kv_set(
+        SYNC_KEY,
+        {
+            "last_league": LEAGUE,
+            "by_league": {
+                LEAGUE: {
+                    "tab_name": "Vault",
+                    "tabs": ["Vault"],
+                    "synced_at": t0.isoformat(),
+                    "slots": {"exalted": 120.0},
+                    "slot_tabs": {"exalted": ["Vault"]},
+                    "managed_since": {
+                        "exalted": t0.isoformat(),
+                        "divine": t0.isoformat(),
+                        "fracturing-orb": t0.isoformat(),
+                    },
+                    # Poisoned untagged legacy detached list (no `detached_tabs` map)
+                    "detached": ["divine", "fracturing-orb", "essence-of-horror"],
+                }
+            },
+        },
+    )
+    r = db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"exalted": (120, _iso(t0))},
+        tabs=["Vault"],
+        slot_tabs={"exalted": ["Vault"]},
+        managed={"exalted", "divine", "fracturing-orb"},
+        now_dt=t0 + timedelta(minutes=10),
+    )
+    cap = db.get_capital()
+    assert "divine" not in cap
+    assert "fracturing-orb" not in cap
+    assert r["changed"]["divine"] == 0.0
+    assert r["changed"]["fracturing-orb"] == 0.0
+    # Unmanaged essence-of-horror (EssTab still not synced) stays protected
+    assert cap["essence-of-horror"] == 3.0

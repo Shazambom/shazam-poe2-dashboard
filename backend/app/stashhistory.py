@@ -185,6 +185,21 @@ def series(league: str, hours: int = 24, now: int | None = None) -> dict[str, An
             "FROM stash_snapshots WHERE league = ? AND at >= ? ORDER BY at ASC, id ASC",
             (lg, since),
         ).fetchall()
+        # Hourly syncs land ~60m02s apart; when a short window (e.g. 1h) catches only 1 fresh
+        # snapshot, include the immediately preceding baseline snapshot if it is recent enough
+        # (within 2x the window, min 2h) so the period still compares cleanly across that sync.
+        if len(rows) == 1 and since > ttl_floor:
+            anchor_floor = max(
+                ttl_floor, int(rows[0]["at"]) - max(clamped_h * 3600 * 2, 7200)
+            )
+            prev_row = c.execute(
+                "SELECT id, at, exalted, chaos, divine, hinekoras_lock, mirror "
+                "FROM stash_snapshots WHERE league = ? AND at < ? AND at >= ? "
+                "ORDER BY at DESC, id DESC LIMIT 1",
+                (lg, since, anchor_floor),
+            ).fetchone()
+            if prev_row is not None:
+                rows = [prev_row, rows[0]]
         total_60d = (
             len(rows)
             if since <= ttl_floor

@@ -74,6 +74,7 @@ class Currency:
 class Registry:
     def __init__(self) -> None:
         self._lock = threading.RLock()
+        self.version = 0
         self.by_id: dict[str, Currency] = {}
         self.meta_to_trade: dict[str, str] = {}
         self.unmapped_meta: set[str] = set()
@@ -190,13 +191,19 @@ class Registry:
             listed = set()
             for group, entry in static_entries(data):
                 tid = entry["id"]
-                cur = by_id.get(tid) or Currency(id=tid, name=entry.get("text", tid))
-                cur.name = entry.get("text", cur.name)
-                cur.icon = entry.get("image") or cur.icon
-                cur.category = cur.category or group.get("label") or group.get("id")
-                by_id[tid] = cur
+                old = by_id.get(tid)
+                by_id[tid] = Currency(
+                    id=tid,
+                    name=entry.get("text", old.name if old else tid),
+                    icon=entry.get("image") or (old.icon if old else None),
+                    category=(old.category if old else None)
+                    or group.get("label")
+                    or group.get("id"),
+                    metadata_ids=list(old.metadata_ids) if old else [],
+                )
                 listed.add(tid)
             self.by_id, self._static_ids = by_id, listed
+            self.version += 1
             self._rebuild_links()
 
     async def keep_static_fresh(self) -> None:
@@ -251,6 +258,7 @@ class Registry:
             ):
                 for meta, tid in source.items():
                     self._link(meta, tid)
+            self.version += 1
             log.info(
                 "registry links rebuilt: seed=%d catalog=%d bridge=%d user=%d → %d metadata ids mapped",
                 len(self._seed_overrides),
@@ -273,6 +281,7 @@ class Registry:
             if meta not in cur.metadata_ids:
                 cur.metadata_ids.append(meta)
             self.unmapped_meta.discard(meta)
+            self.version += 1
 
     # ------------------------------------------------------------ mapping
     _icon_stem = re.compile(r"/([A-Za-z0-9_]+)\.png")
@@ -340,6 +349,7 @@ class Registry:
                         self._link(meta, cand)
                         return cand
             self.unmapped_meta.add(meta)
+            self.version += 1
             log.info(
                 "currency: no trade mapping for metadata id %s "
                 "(not in poe2scout bridge/seed/heuristic — its markets are excluded)",
@@ -360,9 +370,9 @@ class Registry:
             return list(cur.metadata_ids) if cur else []
 
     def name(self, tid: str) -> str:
-        with self._lock:
-            cur = self.by_id.get(tid)
-            return cur.name if cur else tid
+        # `by_id` is copy-on-write and Currency.name is never mutated in place.
+        cur = self.by_id.get(tid)
+        return cur.name if cur else tid
 
     def group_meta(
         self,

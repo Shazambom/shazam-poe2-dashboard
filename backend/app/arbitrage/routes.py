@@ -539,7 +539,7 @@ def _search_setup(filters: dict | None, start_currencies: list[str] | None):
         * depth_scale(g, ref_value),
     }
     usable = loop_currencies(g, ref_value)
-    capital = {c: q for c, q in db.get_capital().items() if c in usable}
+    capital = {c: q for c, q in db.get_capital(g.s["league"]).items() if c in usable}
     # A saved "Start from" arbitrage may no longer use (a hub that left the top) falls back to the holdings.
     starts = [c for c in (start_currencies or []) if c in usable] or [
         c for c, q in capital.items() if q > 0

@@ -13,8 +13,8 @@ import { salesStats, relativeTime, rarityOf } from '../lib/sales.js'
 import { holdingWorth } from '../lib/capital.js'
 import { CASH, addAmount, recordPendingEdit, countedFromEdits, capitalEntries, reconcileCapital, cleanQty, parseAmount, stashGroups, netWorth, liquidNetWorth, flipGroup, flipFold, isFolded, groupAccent, isCounted, stashMatches, salesToast, UNGROUPED } from '../lib/stash.js'
 import { DISCOVER_MAX_TRIES, DISCOVER_POLL_MS, TAB_POLL_MS, TIP_DISMISS_KEY, hiddenTabWait, nextReadIn, tabAutoCooldown, tabNotice } from '../lib/currencyTab.js'
-import { chartPoints, deltaTone, formatSigned, nextFallbackRange, readHistoryHours, shortTime, unitIndex, writeHistoryHours } from '../lib/stashHistory.js'
-import { activeTabCheck, enqueueHoldings, forgetTabCheck, lookCurrencyTab, recordTabCheck } from '../lib/stashTabSync.js'
+import { chartPoints, deltaTone, formatSigned, nextFallbackRange, readHistoryHours, shortTime, toneColor, unitIndex, writeHistoryHours } from '../lib/stashHistory.js'
+import { activeTabCheck, didTabSyncChange, enqueueHoldings, forgetTabCheck, lookCurrencyTab, recordTabCheck } from '../lib/stashTabSync.js'
 import { diag } from '../lib/diag.js'
 import { connectSessionWithToast, hasCurrencyTab, hasTradeEngine as isDesktop } from '../lib/session.js'
 import { nav } from '../lib/nav.js'
@@ -469,13 +469,13 @@ export default function StashView({ league }) {
 
   const notifyTabApplied = (r, didChange, auto) => {
     if (!didChange || r.state !== 'ok') return
+    const n = Object.keys(r.changed || {}).length
     const tabList = Array.isArray(r.tabs) && r.tabs.length ? r.tabs : [r.tab]
     const sourceLabel = tabList.length > 1 ? `${tabList.length} stash tabs` : tabList[0]
     const replaced = Object.values(r.previous || {}).some((v) => v != null)
     if (replaced) {
       undoToast('stash-tab-sync', `Counts updated from ${sourceLabel}`, () => undoTabSync(r.previous))
     } else if (!auto) {
-      const n = Object.keys(r.changed || {}).length
       toast(`Synced ${n} ${n === 1 ? 'currency' : 'currencies'} from ${sourceLabel}`)
     }
   }
@@ -491,7 +491,7 @@ export default function StashView({ league }) {
         auto,
         failMsg: 'Stash tab sync failed — reloading holdings…',
         reloadFailMsg: 'Stash tabs synced — reloading holdings…',
-        isChanged: (r) => r.state === 'ok' && Object.keys(r.changed || {}).length > 0,
+        isChanged: didTabSyncChange,
         onLanded: (r, didChange) => {
           if (!r?.ok) return
           const st = r.state || 'none'
@@ -832,7 +832,7 @@ export default function StashView({ league }) {
             aria-controls="stash-trend-panel"
             onClick={() => setTrendOpen(o => !o)}
           >
-            {hasWindowPoints ? <Spark points={sparkPts} h={24} tone="gold" /> : <span className="stash-line-empty muted">No data in {rangeTag}</span>}
+            {hasWindowPoints ? <Spark points={sparkPts} w={68} h={24} color={toneColor(sparkPts[sparkPts.length - 1].v - sparkPts[0].v)} /> : <span className="stash-line-empty muted">No data in {rangeTag}</span>}
             <span className="stash-line-meta">
               <span>{rangeTag}</span>
               <svg className="stash-chev" viewBox="0 0 10 10" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">

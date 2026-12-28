@@ -186,5 +186,49 @@ test('when a lone tail PUT rejects while a newer edit sits in capitalDirty, fail
   await useStatus.getState().saveCapital({}, [])
 })
 
+test('intervening Add-bar edit after an ambiguous PUT failure replays the unacked delta_id first without double-applying', async () => {
+  capitalDirty.clear()
+  // Simulate backend holding vault={divine:100, chaos:50} with single-key last_delta_id dedup.
+  const vault = { divine: 100, chaos: 50 }
+  let lastDeltaId = null
+  const calls = []
+  let failOnce = true
+  api.putCapital = async (_entries, _counted, deltas, deltaId) => {
+    calls.push({ deltas: { ...(deltas || {}) }, deltaId })
+    if (deltas && deltaId) {
+      if (lastDeltaId !== deltaId) {
+        for (const [k, d] of Object.entries(deltas)) vault[k] = (vault[k] || 0) + d
+        lastDeltaId = deltaId
+      }
+    }
+    if (failOnce) {
+      failOnce = false
+      throw new Error('response dropped after commit')
+    }
+    return { rows: Object.entries(vault).map(([currency, qty]) => ({ currency, qty })) }
+  }
+
+  // PUT #1: +5 divine commits on backend (vault.divine -> 105), but HTTP response drops.
+  const edits1 = new Map([['divine', { kind: 'add', delta: 5 }]])
+  await assert.rejects(
+    useStatus.getState().saveCapital({ divine: 105, chaos: 50 }, [], edits1),
+    /response dropped after commit/,
+  )
+  assert.equal(vault.divine, 105)
+
+  // Before retry succeeds, user adds +1 chaos -> capitalDirty holds both divine:+5 and chaos:+1.
+  const edits2 = new Map([...capitalDirty, ['chaos', { kind: 'add', delta: 1 }]])
+  capitalDirty.clear()
+  await useStatus.getState().saveCapital({ divine: 105, chaos: 51 }, [], edits2)
+
+  // Replay of PUT #1 reuses deltaId (deduped), then PUT #2 sends ONLY chaos:+1 under a fresh deltaId.
+  assert.equal(calls.length, 3)
+  assert.equal(calls[1].deltaId, calls[0].deltaId)
+  assert.deepEqual(calls[1].deltas, { divine: 5 })
+  assert.notEqual(calls[2].deltaId, calls[0].deltaId)
+  assert.deepEqual(calls[2].deltas, { chaos: 1 })
+  assert.deepEqual(vault, { divine: 105, chaos: 51 })
+})
+
 
 

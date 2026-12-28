@@ -135,6 +135,15 @@ export function countedFromEdits(edits) {
   return out
 }
 
+// Add-bar `+delta` adjustments in `edits` (sent as `deltas` to PUT /api/capital so covered rows
+// adjust their Vault base cleanly without ever baking derived Merchant sales into `capital`).
+export function deltasFromEdits(edits) {
+  if (!edits || !edits.size) return {}
+  const out = {}
+  for (const [c, edit] of edits) if (edit.kind === 'add' && edit.delta) out[c] = edit.delta
+  return out
+}
+
 // Re-compose failed edits under any newer edits made while the failed PUT was in flight,
 // preserving chronological order (e.g., failed recount 125 + newer add +5 -> count 130).
 export function restoreFailedEdits(failedEdits, newerEdits) {

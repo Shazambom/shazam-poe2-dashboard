@@ -105,7 +105,9 @@ def frozen(monkeypatch):
     monkeypatch.setattr(leaguehistory, "scout_prices", lambda league: {})
     monkeypatch.setattr(leaguehistory, "scout_history", lambda league, days=60: {})
     monkeypatch.setattr(session, "status", lambda: {"connected": False})
-    monkeypatch.setattr(db, "get_capital", lambda: {"chaos": 100.0, "exalted": 50.0})
+    monkeypatch.setattr(
+        db, "get_capital", lambda _league=None: {"chaos": 100.0, "exalted": 50.0}
+    )
     db.kv_set("settings", SETTINGS)
     arbitrage.invalidate_caches()
     orderbook.state["version"] = 1

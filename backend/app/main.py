@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import os
 import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Any
 from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import PlainTextResponse, RedirectResponse
 from pydantic import BaseModel, Field, model_validator
 from starlette.concurrency import run_in_threadpool
@@ -393,10 +395,57 @@ def install_log_read():
         return PlainTextResponse("(no install reports yet)")
 
 
+def _json_bytes_etag(payload: Any) -> tuple[bytes, str]:
+    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    etag = f'W/"{hashlib.blake2b(raw, digest_size=12).hexdigest()}"'
+    return raw, etag
+
+
+def _etag_matches(header: str | None, etag: str) -> bool:
+    if not header:
+        return False
+    target = etag[2:] if etag.startswith("W/") else etag
+    for raw in header.split(","):
+        tok = raw.strip()
+        if tok == "*":
+            return True
+        if tok.startswith("W/"):
+            tok = tok[2:]
+        if tok == target:
+            return True
+    return False
+
+
+def _cached_json_response(request: Request | None, raw: bytes, etag: str) -> Response:
+    hdrs = {"ETag": etag, "Cache-Control": "no-cache"}
+    if (
+        request is not None
+        and request.method in ("GET", "HEAD")
+        and _etag_matches(request.headers.get("if-none-match"), etag)
+    ):
+        return Response(status_code=304, headers=hdrs)
+    return Response(content=raw, media_type="application/json", headers=hdrs)
+
+
 # ------------------------------------------------------------- currencies
+_currencies_memo: tuple[Any, bytes, str] | None = None
+
+
 @app.get("/api/currencies")
-def currencies():
-    return registry.to_json()
+def currencies(request: Request):
+    global _currencies_memo
+    key = (
+        registry.version,
+        registry.loaded_at,
+        db.tx_gen(),
+        str(db.MARKET_DB_PATH),
+    )
+    memo = _currencies_memo
+    if memo is not None and memo[0] == key:
+        return _cached_json_response(request, memo[1], memo[2])
+    raw, etag = _json_bytes_etag(registry.to_json())
+    _currencies_memo = (key, raw, etag)
+    return _cached_json_response(request, raw, etag)
 
 
 class MetaOverride(BaseModel):
@@ -416,30 +465,69 @@ def map_currency(body: MetaOverride):
 _capital_sync: dict = {"since": None}
 
 
-def _note_capital_sync(payload: dict) -> None:
-    n = len(payload.get("rows") or [])
-    if payload.get("syncing"):
+def _note_capital_sync_state(syncing: bool, row_count: int) -> None:
+    if syncing:
         if _capital_sync["since"] is None:
             _capital_sync["since"] = time.time()
-            devtelemetry.tlog("capital", f"syncing: no markets yet (rows={n})")
+            devtelemetry.tlog("capital", f"syncing: no markets yet (rows={row_count})")
     elif _capital_sync["since"] is not None:
         devtelemetry.tlog(
             "capital",
-            f"markets after {time.time() - _capital_sync['since']:.1f}s (rows={n})",
+            f"markets after {time.time() - _capital_sync['since']:.1f}s (rows={row_count})",
         )
         _capital_sync["since"] = None
 
 
-@app.get("/api/capital")
-def capital():
-    """Holdings at paper value AND at what they would realize (Ghost Wealth) — see liquidity."""
+def _note_capital_sync(payload: dict) -> None:
+    _note_capital_sync_state(
+        bool(payload.get("syncing")), len(payload.get("rows") or [])
+    )
+
+
+_capital_memo: tuple[Any, Any, bytes, str, bool, int] | None = None
+
+
+def _build_capital(league: str) -> tuple[bytes, str, bool, int]:
+    global _capital_memo
     g = arbitrage.cached_graph()
+    caps = db.get_capital(league)
+    key = (
+        league,
+        db.tx_gen(),
+        str(db.USER_DB_PATH),
+        str(db.MARKET_DB_PATH),
+        registry.version,
+        registry.loaded_at,
+        tuple(sorted(caps.items())),
+    )
+    memo = _capital_memo
+    if memo is not None and memo[0] == key and memo[1] is g:
+        return memo[2], memo[3], memo[4], memo[5]
     rv = g.values()
-    out = liquidity.capital_rows(db.get_capital(), g, rv)
+    out = liquidity.capital_rows(caps, g, rv)
     out["group_icons"] = liquidity.group_icons(g, rv, registry.groups())
-    out["tab"] = db.currency_sync_meta(str(get_settings().get("league") or ""))
-    _note_capital_sync(out)
-    return out
+    out["tab"] = db.currency_sync_meta(league)
+    raw, etag = _json_bytes_etag(out)
+    syncing = bool(out.get("syncing"))
+    row_count = len(out.get("rows") or [])
+    _capital_memo = (key, g, raw, etag, syncing, row_count)
+    return raw, etag, syncing, row_count
+
+
+def capital() -> dict:
+    """Holdings at paper value AND at what they would realize (Ghost Wealth) — see liquidity."""
+    league = str(get_settings().get("league") or "")
+    raw, _, syncing, row_count = _build_capital(league)
+    _note_capital_sync_state(syncing, row_count)
+    return json.loads(raw)
+
+
+@app.get("/api/capital")
+def get_capital_ep(request: Request):
+    league = str(get_settings().get("league") or "")
+    raw, etag, syncing, row_count = _build_capital(league)
+    _note_capital_sync_state(syncing, row_count)
+    return _cached_json_response(request, raw, etag)
 
 
 class CapitalBody(BaseModel):
@@ -447,13 +535,22 @@ class CapitalBody(BaseModel):
     counted: list[
         str
     ] = []  # the currencies whose total the user typed (a recount; db.set_capital)
+    deltas: dict[str, float] = {}  # Add-bar +delta adjustments (never bake pending)
+    delta_id: str | None = None  # client idempotency key for delta retries
 
 
 @app.put("/api/capital")
-def put_capital(body: CapitalBody):
-    db.set_capital(body.entries, body.counted)
+def put_capital(body: CapitalBody, request: Request):
+    league = str(get_settings().get("league") or "")
+    db.set_capital(
+        body.entries,
+        body.counted,
+        deltas=body.deltas,
+        delta_id=body.delta_id,
+        league=league,
+    )
     arbitrage.invalidate_caches()  # routes are sized from capital, so drop the route cache
-    return capital()
+    return get_capital_ep(request)
 
 
 class CapitalTabBody(BaseModel):
@@ -488,7 +585,13 @@ def post_capital_tab(body: CapitalTabBody):
         )
     if obs["state"] != "ok":
         if body.reapply and obs["state"] in ("none", "shared"):
-            db.capital_from_tab(league, None, {})
+            db.capital_from_tab(
+                league,
+                None,
+                {},
+                skew_s=_clock_skew(body.server_time),
+                server_time=body.server_time,
+            )
         return {
             "state": obs["state"],
             "tab": None,
@@ -508,6 +611,7 @@ def post_capital_tab(body: CapitalTabBody):
         managed=None if body.reapply else obs["managed"],
         preserve_synced_at=body.reapply,
         skew_s=_clock_skew(body.server_time),
+        server_time=body.server_time,
         force=body.force,
     )
     if res["changed"]:
@@ -515,7 +619,7 @@ def post_capital_tab(body: CapitalTabBody):
     recorded = False
     try:
         g = arbitrage.cached_graph()
-        recorded = stashhistory.record(league, db.get_capital(), g, g.values())
+        recorded = stashhistory.record(league, res["totals"], g, g.values())
     except Exception as exc:
         log.warning("stash history record failed: %s", exc)
         devtelemetry.tlog("stashhist", f"record-error={exc}")
@@ -1164,7 +1268,10 @@ def sales_ingest(body: SalesIngest):
     # and only one the typed amount can't already count (db.sales_ingest). The trade site never reports
     # refunds, so nothing is ever debited here.
     new_rows, credited, added = db.sales_ingest(
-        league, body.result, skew_s=_clock_skew(body.server_time)
+        league,
+        body.result,
+        skew_s=_clock_skew(body.server_time),
+        server_time=body.server_time,
     )
     if added:
         arbitrage.invalidate_caches()  # routes are sized from capital
@@ -1192,30 +1299,80 @@ def _clock_skew(server_time: str | None) -> float:
     return 0.0 if -CLOCK_SKEW_DEADBAND_S <= skew < 0 else skew
 
 
+_SALE_ITEM_KEYS = frozenset(
+    {
+        "name",
+        "typeLine",
+        "baseType",
+        "rarity",
+        "frameType",
+        "icon",
+        "ilvl",
+        "corrupted",
+        "mirrored",
+        "identified",
+        "properties",
+        "requirements",
+        "enchantMods",
+        "runeMods",
+        "implicitMods",
+        "explicitMods",
+        "desecratedMods",
+        "mutatedMods",
+        "craftedMods",
+        "fracturedMods",
+    }
+)
+_sales_memo: tuple[Any, Any, bytes, str] | None = None
+
+
+def _slim_sale_item(item: Any) -> dict[str, Any]:
+    if not isinstance(item, dict):
+        return {}
+    return {k: v for k, v in item.items() if k in _SALE_ITEM_KEYS}
+
+
 @app.get("/api/sales")
-def sales(league: str | None = None):
-    rows = db.sales_list(league or None)
+def sales(request: Request, league: str | None = None):
+    global _sales_memo
+    g = None
+    try:
+        g = arbitrage.cached_graph()
+    except Exception:
+        log.exception("sales prices")
+    key = (league, db.tx_gen(), str(db.USER_DB_PATH))
+    memo = _sales_memo
+    if memo is not None and memo[0] == key and memo[1] is g:
+        return _cached_json_response(request, memo[2], memo[3])
+    raw_rows = db.sales_list(league or None)
+    rows = [{**r, "item": _slim_sale_item(r.get("item"))} for r in raw_rows]
     # Reference price for every currency a sale was paid in (the one value table, Graph.values),
     # so the client's total counts regal/vaal/annul sales, not just the four wealth anchors.
     prices: dict[str, float] = {}
-    try:
-        g = arbitrage.cached_graph()
-        ref = g.s["reference"]
-        V = g.values()
-        for r in rows:
-            cur = str((r.get("price") or {}).get("currency") or "")
-            if cur and cur not in prices:
-                px = 1.0 if cur == ref else V.get(cur)
-                if px:
-                    prices[cur] = px
-    except Exception:
-        log.exception("sales prices")
-    return {
+    prices_ok = True
+    if g is not None:
+        try:
+            ref = g.s["reference"]
+            V = g.values()
+            for r in rows:
+                cur = str((r.get("price") or {}).get("currency") or "")
+                if cur and cur not in prices:
+                    px = 1.0 if cur == ref else V.get(cur)
+                    if px:
+                        prices[cur] = px
+        except Exception:
+            prices_ok = False
+            log.exception("sales prices")
+    payload = {
         "league": league,
         "rows": rows,
         "leagues": db.sales_leagues(),
         "prices": prices,
     }
+    raw, etag = _json_bytes_etag(payload)
+    if prices_ok:
+        _sales_memo = (key, g, raw, etag)
+    return _cached_json_response(request, raw, etag)
 
 
 @app.post("/api/digest/sync")

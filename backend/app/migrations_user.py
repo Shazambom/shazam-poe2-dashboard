@@ -19,7 +19,8 @@ import json
 import logging
 import sqlite3
 from collections.abc import Callable
-from typing import cast
+from datetime import datetime
+from typing import Any, cast
 
 from .config import DB_PATH
 from .datapolicy import is_user_kv as _is_user_kv
@@ -367,6 +368,197 @@ def _m10_stash_snapshots(conn: sqlite3.Connection) -> None:
     conn.executescript(STASH_SNAPSHOTS_DDL)
 
 
+def _m11_parse_dt(raw: Any) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else None
+
+
+def _m11_reset_entry_capital(
+    conn: sqlite3.Connection,
+    league: str,
+    covered: set[str],
+    slots: dict[str, Any],
+    stamps: dict[str, str],
+    sync_dt: datetime | None,
+    settled: dict[str, str],
+    pc_clock_set: set[str],
+) -> None:
+    for cur in covered:
+        slot_qty = float(slots.get(cur, 0.0) or 0.0)
+        stamp_dt = _m11_parse_dt(stamps.get(cur))
+        if stamp_dt is not None and sync_dt is not None and stamp_dt > sync_dt:
+            # User explicitly recounted this row (including to 0 / deleted, or an absent managed
+            # currency) after the last sync: keep their `capital` row intact and anchor
+            # `settled[cur]` at max(max_sale_dt, stamp_dt) so nothing is rewound or double-counted.
+            max_sale_row = conn.execute(
+                "SELECT MAX(time) FROM sales "
+                "WHERE league=? AND price_currency=? AND price_amount > 0",
+                (league, cur),
+            ).fetchone()
+            max_sale_dt = _m11_parse_dt(max_sale_row[0]) if max_sale_row else None
+            if max_sale_dt is not None and max_sale_dt > stamp_dt:
+                settled[cur] = max_sale_dt.isoformat()
+                pc_clock_set.discard(cur)
+            else:
+                settled[cur] = stamp_dt.isoformat()
+                pc_clock_set.add(cur)
+            continue
+        if slot_qty > 0:
+            conn.execute(
+                "INSERT INTO capital(currency, qty) VALUES(?, ?) "
+                "ON CONFLICT(currency) DO UPDATE SET qty = excluded.qty",
+                (cur, slot_qty),
+            )
+        else:
+            conn.execute("DELETE FROM capital WHERE currency=?", (cur,))
+
+
+def _m11_migrate_entry(
+    conn: sqlite3.Connection,
+    league: str,
+    entry: dict[str, Any],
+    stamps: dict[str, str],
+    began: datetime | None,
+    *,
+    reset_capital: bool,
+) -> None:
+    raw_slots = entry.get("slots")
+    slots: dict[str, Any] = raw_slots if isinstance(raw_slots, dict) else {}
+    raw_ms = entry.get("managed_since")
+    ms: dict[str, Any] = raw_ms if isinstance(raw_ms, dict) else {}
+    raw_tabs = entry.get("tabs")
+    entry_tabs = (
+        [str(t) for t in raw_tabs if str(t).strip()]
+        if isinstance(raw_tabs, list)
+        else []
+    )
+    if not entry_tabs and entry.get("tab_name"):
+        entry_tabs = [str(entry["tab_name"])]
+    # Stable 0.3.28 entries lacked `slot_tabs`; backfill from `tabs` so the first post-upgrade
+    # live sync recognizes unchanged stacks as same-source instead of advancing `settled` to now.
+    if (
+        (not isinstance(entry.get("slot_tabs"), dict) or not entry.get("slot_tabs"))
+        and slots
+        and entry_tabs
+    ):
+        entry["slot_tabs"] = {str(cur): list(entry_tabs) for cur in slots}
+
+    sync_dt = _m11_parse_dt(entry.get("synced_at"))
+    raw_dt = entry.get("detached_tabs")
+    detached_tabs: dict[str, list[str]] = (
+        {
+            str(k): [str(t) for t in v if str(t).strip()]
+            for k, v in raw_dt.items()
+            if isinstance(v, list)
+        }
+        if isinstance(raw_dt, dict)
+        else {}
+    )
+    for raw_c in entry.get("detached") or ():
+        cur = str(raw_c)
+        if cur in slots or cur in detached_tabs:
+            continue
+        stamp_dt = _m11_parse_dt(stamps.get(cur))
+        recounted = stamp_dt is not None and sync_dt is not None and stamp_dt > sync_dt
+        if cur not in ms or recounted:
+            detached_tabs[cur] = []
+
+    covered = (set(map(str, slots)) | set(map(str, ms))) - set(detached_tabs)
+    settled: dict[str, str] = {}
+    pc_clock_set: set[str] = set()
+    for cur in covered:
+        cands = [
+            dt
+            for dt in (
+                began,
+                _m11_parse_dt(stamps.get(cur)),
+                _m11_parse_dt(ms.get(cur)),
+            )
+            if dt is not None
+        ]
+        if not cands and sync_dt is not None:
+            cands = [sync_dt]
+        if cands:
+            settled[cur] = max(cands).isoformat()
+            pc_clock_set.add(cur)
+
+    entry["detached_tabs"] = detached_tabs
+    entry.pop("detached", None)
+    entry["settled"] = settled
+    entry.setdefault("slot_at", {})
+    entry.setdefault("zero_tabs", {})
+
+    if reset_capital:
+        _m11_reset_entry_capital(
+            conn, league, covered, slots, stamps, sync_dt, settled, pc_clock_set
+        )
+    # Migrated cutoffs came from PC-clock `capital_counted_at`/`managed_since`; mark so
+    # `_site_cutoffs` and the first post-upgrade sync convert them by `skew_s` once observed.
+    entry["settled_pc_clock"] = sorted(pc_clock_set)
+
+
+def _m11_split_sales_pool(conn: sqlite3.Connection) -> None:
+    """Split Vault/counted holdings (`capital`) from derived Merchant pending sales for synced rows.
+
+    Heals untagged legacy `detached` entries covered by `managed_since` (one-time cleanup for
+    v0.3.29-beta.1..3 ghosts unless recounted after last sync; `user.sqlite.bak-10` is written
+    before this runs), strips baked-in sale credits from covered rows in `last_league` while
+    preserving post-sync manual recounts, backfills `slot_tabs` for stable 0.3.28 profiles, and
+    seeds `settled` cutoffs flagged for site-clock calibration on the first live sync. Idempotent
+    on `_sales_pool_v1`.
+    """
+    sync_row = conn.execute(
+        "SELECT value FROM kv WHERE key='currency_sync_state'"
+    ).fetchone()
+    if not sync_row:
+        return
+    try:
+        state = json.loads(sync_row[0])
+    except (ValueError, TypeError):
+        return
+    if not isinstance(state, dict) or state.get("_sales_pool_v1"):
+        return
+
+    stamps_row = conn.execute(
+        "SELECT value FROM kv WHERE key='capital_counted_at'"
+    ).fetchone()
+    stamps: dict[str, str] = {}
+    if stamps_row:
+        try:
+            raw_s = json.loads(stamps_row[0])
+            if isinstance(raw_s, dict):
+                stamps = {str(k): str(v) for k, v in raw_s.items() if v}
+        except (ValueError, TypeError):
+            stamps = {}
+
+    began = _m11_parse_dt(stamps.get("*"))
+    by_lg = state.get("by_league")
+    last_league = state.get("last_league")
+    if isinstance(by_lg, dict):
+        for lg, entry in by_lg.items():
+            if isinstance(entry, dict):
+                _m11_migrate_entry(
+                    conn,
+                    str(lg),
+                    entry,
+                    stamps,
+                    began,
+                    reset_capital=(lg == last_league),
+                )
+
+    state["_sales_pool_v1"] = True
+    conn.execute(
+        "UPDATE kv SET value=? WHERE key='currency_sync_state'",
+        (json.dumps(state),),
+    )
+    log.info("m11: split Vault counted holdings from derived Merchant sales pool")
+
+
 USER_MIGRATIONS: list[
     tuple[int, str, Callable[[sqlite3.Connection], Callable[[], None] | None]]
 ] = [
@@ -388,4 +580,9 @@ USER_MIGRATIONS: list[
     ),
     (9, "reset the values stable builds no longer show", _m9_reset_hidden_knobs),
     (10, "stash sync history snapshots table", _m10_stash_snapshots),
+    (
+        11,
+        "split Vault holdings from derived Merchant sales pool",
+        _m11_split_sales_pool,
+    ),
 ]

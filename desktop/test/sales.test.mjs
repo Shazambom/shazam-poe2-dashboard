@@ -41,3 +41,27 @@ test('429 is observed and backs off with the header; auth surfaces; budget refus
   assert.equal(rc.error, 'rate'); assert.equal(rc.retryAfter, 9); assert.equal(c.calls.requests.length, 0)
   assert.equal((await harness().f('')).error, 'no league')
 })
+
+test('strips heavy unused GGG item blobs (socketedItems, grantedSkills) before loopback ingest', async () => {
+  const bloated = {
+    ...ROW,
+    item: {
+      ...ROW.item,
+      ilvl: 82,
+      explicitMods: ['+120 to maximum Life'],
+      socketedItems: [{ name: 'Rune', explicitMods: ['+10% Res'] }],
+      grantedSkills: [{ name: 'Fireball' }],
+      extended: { hashes: { explicit: [['a', [1]]] } },
+    },
+  }
+  const { f, calls } = harness({ body: JSON.stringify({ result: [bloated] }) })
+  const r = await f('L')
+  assert.equal(r.ok, true)
+  const sent = calls.posts[0].body.result[0].item
+  assert.equal(sent.name, 'Hate Pelt')
+  assert.equal(sent.ilvl, 82)
+  assert.deepEqual(sent.explicitMods, ['+120 to maximum Life'])
+  assert.equal('socketedItems' in sent, false)
+  assert.equal('grantedSkills' in sent, false)
+  assert.equal('extended' in sent, false)
+})

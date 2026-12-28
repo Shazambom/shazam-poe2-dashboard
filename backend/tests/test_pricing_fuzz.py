@@ -800,7 +800,7 @@ def test_s9_routes_block_cross_speed_phantom_loops_and_keep_real_arb(monkeypatch
     monkeypatch.setattr(
         db,
         "get_capital",
-        lambda: {"chaos": 500.0, "exalted": 50_000.0, "divine": 500.0},
+        lambda _league=None: {"chaos": 500.0, "exalted": 50_000.0, "divine": 500.0},
     )
 
     def _run_case(rows):

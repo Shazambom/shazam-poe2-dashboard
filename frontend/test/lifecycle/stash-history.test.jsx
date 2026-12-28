@@ -173,17 +173,49 @@ describe('Stash Sync History UI and background sync lifecycle', () => {
   })
 
   it('renders headline delta, window rate, opens trend panel, shows price+count diff, and updates headline rate when changing range', async () => {
+    const diffCalls = []
+    installApiMock({
+      '/api/status': () => ({
+        league: 'HistTest',
+        reference: 'exalted',
+        wealth_prices: { exalted: 1, chaos: 10, divine: 400, 'hinekoras-lock': 40000, mirror: 400000 },
+        session: { connected: true },
+      }),
+      '/api/capital': () => capitalPayload(undefined, { name: 'Vault', at: new Date().toISOString() }),
+      '/api/sales': () => ({ rows: [], leagues: [] }),
+      '/api/stash/history': (url) => {
+        const h = Number(new URL(url, 'http://localhost').searchParams.get('hours') || 24)
+        return historyByHours[h] || historyByHours[24]
+      },
+      '/api/stash/history/diff': (url) => {
+        const u = new URL(url, 'http://localhost')
+        diffCalls.push([Number(u.searchParams.get('from_id')), Number(u.searchParams.get('to_id'))])
+        return diffPayload
+      },
+    })
     render(<StashView league="HistTest" />)
     const trigger = await screen.findByRole('button', { name: /stash value history/i })
     expect(screen.getByText(/24h rate/i)).toBeTruthy()
     expect(screen.getByText(/\+5/)).toBeTruthy()
 
     fireEvent.click(trigger)
+    // Default expanded view compares the full selected period (first -> latest snapshot: 10 -> 12).
+    await waitFor(() => expect(diffCalls[0]).toEqual([10, 12]))
     await waitFor(() => expect(screen.getAllByText('+1').length).toBe(3))
     expect(screen.getByText('Total change')).toBeTruthy()
-    expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(1)
+    expect(screen.queryByRole('columnheader', { name: 'Qty' })).toBeNull()
 
-    // Switch time period to 7d -> headline rate updates to 7d rate (+0.833 /h)!
+    // Clicking `<` drills into the newest single sync step (11 -> 12) and shows the All reset button.
+    fireEvent.click(screen.getByRole('button', { name: /previous snapshot/i }))
+    await waitFor(() => expect(diffCalls[1]).toEqual([11, 12]))
+    const allBtn = await screen.findByRole('button', { name: 'All' })
+    fireEvent.click(allBtn)
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'All' })).toBeNull())
+
+    // All requested time periods are selectable; switching to 7d updates headline rate (+0.833 /h).
+    for (const lbl of ['1h', '6h', '12h', '24h', '3d', '7d', '60d']) {
+      expect(screen.getByRole('button', { name: lbl })).toBeTruthy()
+    }
     fireEvent.click(screen.getByRole('button', { name: '7d' }))
     await waitFor(() => expect(screen.getByText(/7d rate/i)).toBeTruthy())
     expect(screen.getByText(/\+0\.833/)).toBeTruthy()

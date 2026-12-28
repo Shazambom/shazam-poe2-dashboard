@@ -93,10 +93,11 @@ teardown_function = setup_function
 
 
 def test_migration_10_exists_is_idempotent_and_uses_covering_indexes():
-    assert migrations_user.USER_MIGRATIONS[-1][0] == 10
+    m10 = next(m for m in migrations_user.USER_MIGRATIONS if m[0] == 10)
+    assert m10[0] == 10
     with db.tx() as c:
         # Running migration #10 again must be a safe no-op.
-        migrations_user.USER_MIGRATIONS[-1][2](c)
+        m10[2](c)
 
     with db.q() as c:
         series_plan = " ".join(
@@ -545,3 +546,23 @@ def test_http_endpoints_record_on_capital_tab_and_serve_series_and_diff():
         ).status_code
         == 404
     )
+
+
+def test_short_window_includes_recent_baseline_anchor_but_not_ancient_snapshots():
+    now = 1_800_000_000
+    g = _graph(_prices(div=400.0))
+    # Two hourly syncs spaced 61 minutes apart, latest 10 minutes ago -> 1h window catches
+    # only the latest snapshot directly, so series() pulls in the 61m-prior baseline anchor.
+    stashhistory.record(LEAGUE, {"divine": 10.0}, g, g.values(), now=now - 4260)
+    stashhistory.record(LEAGUE, {"divine": 14.0}, g, g.values(), now=now - 600)
+    s = stashhistory.series(LEAGUE, hours=1, now=now)
+    assert len(s["points"]) == 2
+    assert s["window"]["delta"][2] == pytest.approx(4.0)
+
+    # An ancient snapshot 10 days earlier must NOT be pulled into a 1h window.
+    setup_function()
+    stashhistory.record(LEAGUE, {"divine": 10.0}, g, g.values(), now=now - 10 * 86400)
+    stashhistory.record(LEAGUE, {"divine": 14.0}, g, g.values(), now=now - 600)
+    s_old = stashhistory.series(LEAGUE, hours=1, now=now)
+    assert len(s_old["points"]) == 1
+    assert s_old["window"] is None

@@ -2,7 +2,7 @@ import { ignoredError } from './ignoredError.js'
 import { create } from 'zustand'
 import { api, cleanErr, toast } from './api.js'
 import { nextPollMs } from './capital.js'
-import { capitalEntries, countedFromEdits, reconcileCapital, restoreFailedEdits } from './stash.js'
+import { capitalEntries, countedFromEdits, deltasFromEdits, reconcileCapital, restoreFailedEdits } from './stash.js'
 import { isQuitting, registerFlush } from './quitFlush.js'
 import { createSaveQueue } from './saveQueue.js'
 import { RETRY_MS, sleep, withRetry } from './retry.js'
@@ -14,6 +14,23 @@ import { RETRY_MS, sleep, withRetry } from './retry.js'
 let capitalQueue = Promise.resolve()    // holdings writes, serialised across mounts (saveCapital)
 const failedCounted = new Set()           // recount currencies from a rejected PUT, carried into the next queued PUT
 const failedEdits = new Map()             // unsaved edits from a rejected PUT superseded by another queued PUT
+// Unacknowledged Add-bar delta batch from a failed PUT: replayed with its original `delta_id`
+// before any new delta batch is sent, so intervening edits can never double-apply an ambiguous commit.
+let unackedDelta = null
+let deltaSeq = 0
+const canonicalDeltaKey = (d) => JSON.stringify(Object.entries(d).sort())
+function subtractAppliedDeltas(edits, applied) {
+  const next = new Map()
+  for (const [cur, ed] of edits) {
+    if (ed?.kind === 'add' && Object.prototype.hasOwnProperty.call(applied, cur)) {
+      const rem = Number(ed.delta) - Number(applied[cur])
+      if (Math.abs(rem) > 1e-9) next.set(cur, { kind: 'add', delta: rem })
+    } else {
+      next.set(cur, ed)
+    }
+  }
+  return next
+}
 // Unsaved Stash edits shared across mounts so an unmount mid-fetch or a failed unmount PUT is never lost.
 export const capitalDirty = new Map()
 let capitalRetryGen = 0                   // bumped by every new holdings write: it carries the failed edits, so the retry stops
@@ -56,10 +73,31 @@ export const useStatus = create((set, get) => ({
     const run = prev.catch(() => ignoredError('resume capital queue')).then(async () => {
       const sendCounted = failedCounted.size ? [...new Set([...failedCounted, ...counted])] : counted
       failedCounted.clear()
-      const pendingEdits = edits?.size ? restoreFailedEdits(failedEdits, edits) : new Map(failedEdits)
+      let pendingEdits = edits?.size ? restoreFailedEdits(failedEdits, edits) : new Map(failedEdits)
       failedEdits.clear()
+      let sendDeltas = deltasFromEdits(pendingEdits)
+      let hasDeltas = Object.keys(sendDeltas).length > 0
+      let deltaKey = hasDeltas ? canonicalDeltaKey(sendDeltas) : null
       try {
-        const c = await api.putCapital(entries, sendCounted)
+        if (unackedDelta && (!hasDeltas || deltaKey !== unackedDelta.key)) {
+          await api.putCapital(unackedDelta.entries, unackedDelta.counted, unackedDelta.deltas, unackedDelta.id)
+          const applied = unackedDelta.deltas
+          unackedDelta = null
+          pendingEdits = subtractAppliedDeltas(pendingEdits, applied)
+          sendDeltas = deltasFromEdits(pendingEdits)
+          hasDeltas = Object.keys(sendDeltas).length > 0
+          deltaKey = hasDeltas ? canonicalDeltaKey(sendDeltas) : null
+        }
+        const deltaId = hasDeltas
+          ? (unackedDelta && unackedDelta.key === deltaKey ? unackedDelta.id : `d-${Date.now()}-${++deltaSeq}`)
+          : null
+        if (hasDeltas) {
+          unackedDelta = { id: deltaId, key: deltaKey, deltas: sendDeltas, entries, counted: sendCounted }
+        }
+        const c = await (hasDeltas
+          ? api.putCapital(entries, sendCounted, sendDeltas, deltaId)
+          : api.putCapital(entries, sendCounted))
+        if (!hasDeltas || unackedDelta?.id === deltaId) unackedDelta = null
         set(st => ({ capital: c, capitalWrites: st.capitalWrites + 1, capitalStale: false }))
         return c
       } catch (e) {
