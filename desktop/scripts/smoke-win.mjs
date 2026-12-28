@@ -410,15 +410,16 @@ async function walkAllTabs(cdp) {
 
   await clickTab('Settings')
   const presetCheck = await cdp.eval(`(async () => {
-    const sum = Array.from(document.querySelectorAll('summary')).find(s => /Custom themes/i.test(s.textContent || ''))
-    if (sum) sum.click()
-    for (let i = 0; i < 20; i++) {
+    let clicked = false
+    for (let i = 0; i < 60; i++) {
+      const sum = Array.from(document.querySelectorAll('summary')).find(s => /Custom themes/i.test(s.textContent || ''))
+      if (sum && !clicked) { sum.click(); clicked = true }
       const opts = document.querySelectorAll('details.adv select option').length
       const btn = Array.from(document.querySelectorAll('details.adv button')).find(b => (b.textContent || '').trim() === 'Create')
       if (opts >= 5 && btn && !btn.disabled) return { ok: true, opts }
-      await new Promise(r => setTimeout(r, 150))
+      await new Promise(r => setTimeout(r, 200))
     }
-    return { ok: false, opts: document.querySelectorAll('details.adv select option').length }
+    return { ok: false, clicked, opts: document.querySelectorAll('details.adv select option').length }
   })()`)
   if (!presetCheck?.ok) throw new Error(`Theme Builder presets failed: ${JSON.stringify(presetCheck)}`)
   console.log(`  [ok] Settings + Theme Builder loaded ${presetCheck.opts} presets`)
