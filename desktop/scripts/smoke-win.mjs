@@ -91,15 +91,33 @@ async function waitForHttp(url, timeoutMs = 45000) {
   throw new Error(`Timed out waiting for ${url}: ${String(lastErr)}`)
 }
 
+/** Read full semver version from installed resources/app.asar (Windows PE ProductVersion strips -beta.N). */
 /** @param {string} exePath */
 function readExeVersion(exePath) {
-  if (!fs.existsSync(exePath)) return ''
+  const asarPath = path.join(path.dirname(exePath), 'resources', 'app.asar')
+  if (!fs.existsSync(exePath) || !fs.existsSync(asarPath)) return ''
+  let fd = -1
   try {
-    const ps = `(Get-Item -LiteralPath '${exePath.replace(/'/g, "''")}').VersionInfo.ProductVersion`
-    return execFileSync('powershell', ['-NoProfile', '-Command', ps], { encoding: 'utf8' }).trim()
+    fd = fs.openSync(asarPath, 'r')
+    const pre = Buffer.alloc(16)
+    fs.readSync(fd, pre, 0, 16, 0)
+    const hdrSize = pre.readUInt32LE(12)
+    const hdrBuf = Buffer.alloc(hdrSize)
+    fs.readSync(fd, hdrBuf, 0, hdrSize, 16)
+    const hdr = JSON.parse(hdrBuf.toString('utf8').replace(/\0+$/, ''))
+    const entry = hdr?.files?.['package.json']
+    if (!entry) return ''
+    const baseOffset = 8 + pre.readUInt32LE(4)
+    const pkgBuf = Buffer.alloc(entry.size)
+    fs.readSync(fd, pkgBuf, 0, entry.size, baseOffset + Number(entry.offset))
+    return String(JSON.parse(pkgBuf.toString('utf8')).version || '')
   } catch (e) {
-    ignored('smoke-win:version', e)
+    ignored('smoke-win:asar-version', e)
     return ''
+  } finally {
+    if (fd >= 0) {
+      try { fs.closeSync(fd) } catch (e) { ignored('smoke-win:asar-close', e) }
+    }
   }
 }
 
