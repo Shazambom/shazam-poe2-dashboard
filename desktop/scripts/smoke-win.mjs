@@ -49,7 +49,7 @@ function installedExePath() {
 
 function appDataDir() {
   const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming')
-  return path.join(appData, 'poe2-dashboard-desktop')
+  return path.join(appData, 'Arbiter')
 }
 
 /** @returns {Promise<number>} */
@@ -463,6 +463,9 @@ async function main() {
         const preCap = await (await fetch('http://127.0.0.1:8210/api/capital')).json()
         for (const r of preCap.rows || []) preCapQty[r.currency] = r.qty
         console.log(`  [ok] ${args.fromVersion} healthy (digest=${oldRun.status?.digest?.state}, holdings=${Object.keys(preCapQty).length})`)
+        if (args.seedDb && Object.keys(preCapQty).length === 0) {
+          throw new Error(`Seeded DB was not loaded by ${args.fromVersion} (expected holdings > 0 in ${dataDir})`)
+        }
 
         // Wait for electron-updater to download args.toVersion and render "Install update <toVersion>".
         // Click .ver-chip once if startup IPC raced ahead of React mount.
