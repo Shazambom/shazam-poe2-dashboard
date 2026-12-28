@@ -1,0 +1,157 @@
+name: Smoke-test Windows desktop upgrade
+
+# Exercises the real Windows NSIS installer, live electron-updater download + quitAndInstall(true, true),
+# installer.nsh graceful shutdown, SQLite schema migration, bundled market-seed bootstrap, and a full
+# CDP tab/icon walk on a real windows-latest runner.
+on:
+  workflow_dispatch:
+    inputs:
+      from_tag:
+        description: 'Previous GitHub Release tag to install first (e.g. 0.3.29-beta.3 or desktop-v0.3.28)'
+        required: true
+        default: '0.3.29-beta.3'
+      to_tag:
+        description: 'Target GitHub Release tag the updater must upgrade into (e.g. 0.3.29-beta.4)'
+        required: true
+        default: '0.3.29-beta.4'
+
+permissions: {}
+
+concurrency:
+  group: smoke-desktop-win-${{ inputs.from_tag }}-${{ inputs.to_tag }}
+  cancel-in-progress: true
+
+jobs:
+  smoke-win:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: '3.12'
+      - name: Install desktop script dependencies
+        shell: bash
+        run: cd desktop && npm ci
+      - name: Download previous Windows installer and build pre-upgrade DB fixture
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM_TAG: ${{ inputs.from_tag }}
+          TO_TAG: ${{ inputs.to_tag }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/win-smoke/logs"
+          FROM_VER="${FROM_TAG#desktop-v}"
+          TO_VER="${TO_TAG#desktop-v}"
+          echo "FROM_VER=${FROM_VER}" >> "$GITHUB_ENV"
+          echo "TO_VER=${TO_VER}" >> "$GITHUB_ENV"
+          gh release download "$FROM_TAG" \
+            -p "Arbiter-Setup-${FROM_VER}.exe" \
+            -D "$RUNNER_TEMP/win-smoke" --clobber
+          python - <<'PY' "$RUNNER_TEMP/win-smoke/fixture-user.sqlite" "$FROM_VER"
+          import json, os, sqlite3, sys
+
+          db_path, from_ver = sys.argv[1], sys.argv[2]
+          if os.path.exists(db_path):
+              os.remove(db_path)
+          con = sqlite3.connect(db_path)
+          con.executescript("""
+              CREATE TABLE user_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+              CREATE TABLE capital (currency TEXT PRIMARY KEY, qty REAL NOT NULL);
+              CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+              CREATE TABLE sales (
+                  item_id TEXT NOT NULL,
+                  time TEXT NOT NULL,
+                  league TEXT NOT NULL,
+                  price_amount REAL,
+                  price_currency TEXT,
+                  item_json TEXT NOT NULL,
+                  PRIMARY KEY (item_id, time)
+              );
+              CREATE INDEX sales_league_time ON sales(league, time DESC);
+          """)
+          is_v10 = from_ver.startswith("0.3.29-beta.") and from_ver != "0.3.29-beta.1"
+          schema_v = "10" if is_v10 else "9"
+          con.execute("INSERT INTO user_meta(key, value) VALUES('schema_version', ?)", (schema_v,))
+          if is_v10:
+              con.executescript("""
+                  CREATE TABLE stash_snapshots (
+                      id INTEGER PRIMARY KEY AUTOINCREMENT,
+                      league TEXT NOT NULL,
+                      at INTEGER NOT NULL,
+                      exalted REAL,
+                      chaos REAL,
+                      divine REAL,
+                      hinekoras_lock REAL,
+                      mirror REAL,
+                      snapshot TEXT NOT NULL
+                  );
+                  CREATE INDEX stash_snapshots_line ON stash_snapshots(
+                      league, at, id, exalted, chaos, divine, hinekoras_lock, mirror
+                  );
+                  CREATE INDEX stash_snapshots_at ON stash_snapshots(at);
+              """)
+              con.execute(
+                  "INSERT INTO stash_snapshots(league, at, exalted, chaos, divine, hinekoras_lock, mirror, snapshot) "
+                  "VALUES('Conquerors of Wraeclast', 1798400000, 10000.0, 500.0, 25.0, 0.5, 0.05, ?)",
+                  (json.dumps({"tabs": ["Currency"], "items": {"divine": [20.0, 400.0], "chaos": [50.0, 18.0]}}),),
+              )
+          # Synthetic pre-m11 holdings: Vault has 46 chaos + 4 chaos pending Merchant sale = 50 total
+          con.execute("INSERT INTO capital(currency, qty) VALUES('divine', 20.0)")
+          con.execute("INSERT INTO capital(currency, qty) VALUES('chaos', 50.0)")
+          con.execute("INSERT INTO capital(currency, qty) VALUES('exalted', 250.0)")
+          con.execute(
+              "INSERT INTO sales(item_id, time, league, price_amount, price_currency, item_json) "
+              "VALUES('smoke-item-1', '2026-12-28T10:00:00Z', 'Conquerors of Wraeclast', 4.0, 'chaos', '{}')"
+          )
+          sync_state = {
+              "last_league": "Conquerors of Wraeclast",
+              "by_league": {
+                  "Conquerors of Wraeclast": {
+                      "tab_name": "Currency",
+                      "tabs": ["Currency"],
+                      "synced_at": "2026-12-28T09:00:00+00:00",
+                      "slots": {"divine": 20.0, "chaos": 46.0, "exalted": 250.0},
+                      "managed_since": {
+                          "divine": "2026-12-27T00:00:00+00:00",
+                          "chaos": "2026-12-27T00:00:00+00:00",
+                          "exalted": "2026-12-27T00:00:00+00:00",
+                      },
+                  }
+              },
+          }
+          stamps = {
+              "*": "2026-12-27T00:00:00+00:00",
+              "divine": "2026-12-28T09:00:00+00:00",
+              "chaos": "2026-12-28T09:00:00+00:00",
+              "exalted": "2026-12-28T09:00:00+00:00",
+          }
+          con.execute("INSERT INTO kv(key, value) VALUES('currency_sync_state', ?)", (json.dumps(sync_state),))
+          con.execute("INSERT INTO kv(key, value) VALUES('capital_counted_at', ?)", (json.dumps(stamps),))
+          con.commit()
+          con.close()
+          print(f"Created fixture DB (schema={schema_v}) at {db_path}")
+          PY
+      - name: Run Windows live upgrade + fresh-seed CDP smoke test
+        shell: bash
+        run: |
+          node desktop/scripts/smoke-win.mjs \
+            --from-installer "$RUNNER_TEMP/win-smoke/Arbiter-Setup-${FROM_VER}.exe" \
+            --from-version "$FROM_VER" \
+            --to-version "$TO_VER" \
+            --seed-db "$RUNNER_TEMP/win-smoke/fixture-user.sqlite" \
+            --log-dir "$RUNNER_TEMP/win-smoke/logs"
+      - name: Upload Windows smoke logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: windows-smoke-logs-${{ inputs.from_tag }}-to-${{ inputs.to_tag }}
+          path: ${{ runner.temp }}/win-smoke/logs
+          if-no-files-found: ignore

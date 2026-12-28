@@ -16,6 +16,7 @@
     "dist:win": "npm run build:frontend && electron-builder --win",
     "dist:mac:all": "npm run build:backend && npm run dist:mac",
     "smoke:mac": "node scripts/smoke-packaged.mjs",
+    "smoke:win": "node scripts/smoke-win.mjs",
     "profile": "node ../ops/profile.mjs",
     "profile:quick": "node ../ops/profile.mjs --quick",
     "publish": "./publish-github.sh"
