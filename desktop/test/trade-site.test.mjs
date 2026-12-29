@@ -48,6 +48,27 @@ test('both sites, and only they, count as the trade site for in-app navigation',
     assert.equal(U.isPoeUrl(bad), false, bad)
 })
 
+test('isTradePageUrl matches only HTTPS pathofexile(2).com /trade pages', () => {
+  for (const ok of [
+    'https://pathofexile2.com/trade',
+    'https://pathofexile2.com/trade/search/poe2/Standard',
+    'https://pathofexile2.com/trade/exchange/poe2/Standard',
+    'https://www.pathofexile.com/trade/search/Standard',
+    'https://ru.pathofexile2.com/trade/search/poe2/Standard',
+  ]) assert.equal(U.isTradePageUrl(ok), true, ok)
+  for (const bad of [
+    '',
+    'about:blank',
+    'http://pathofexile2.com/trade/search/poe2/Standard',
+    'https://www.pathofexile.com/login',
+    'https://www.pathofexile.com/my-account',
+    'https://pathofexile2.com/oauth/authorize?client_id=1',
+    'https://pathofexile2.com/trademark',
+    'https://pathofexile2.com.evil.io/trade',
+    'https://example.com/trade',
+  ]) assert.equal(U.isTradePageUrl(bad), false, bad)
+})
+
 test('no request in the app is still addressed to the old trade API', () => {
   const dirs = [join(here, '../src/trade'), join(here, '../src')]
   const hits = []

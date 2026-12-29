@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { useWorkspace, loadWorkspace, HISTORY_SYS } from '../lib/workspaceStore.js'
 import { tradeUrl, tradeHome, queryUrl, parseTradeUrl, isAuthBounceUrl, isHomeSlug, sameSearch, runsLive, openTrade, isDesktop } from '../lib/session.js'
 import { OPEN_GAP_MS, openDelay, noteOpen, limitStore, secondsLeft } from '../lib/tradePace.js'
-import { shouldAcceptNav, homeCapture, wcIdOf } from '../lib/webview.js'
+import { shouldAcceptNav, homeCapture, wcIdOf, READ_SEARCH_NAME_SCRIPT, formatSearchName } from '../lib/webview.js'
 import { poolTouch, poolPrune, poolDropKey, poolHas } from '../lib/webviewPool.js'
 import { SNAP } from '../lib/dests.js'
 import { addFromClipboard } from '../lib/clipboardAdd.js'
@@ -122,41 +122,7 @@ async function ensureInstantBuyout(el) {
 // the entry. Runs in the <webview> page context; returns '' if nothing meaningful is found.
 async function readSearchName(el) {
   try {
-    const v = await el.executeJavaScript(`(() => {
-      const bad = /^search items|^poe2\\b|in person|instant buyout|online in league|^any$/i;
-      // 1) Item name — the search box (placeholder "Search Items…"). Selected item can be in
-      //    the input value, a tag, or the single label.
-      let box = null;
-      document.querySelectorAll('.search-bar .multiselect').forEach(m => {
-        const inp = m.querySelector('input');
-        if (inp && /search items/i.test(inp.getAttribute('placeholder') || '')) box = m;
-      });
-      if (box) {
-        const cands = [box.querySelector('.multiselect__single'), box.querySelector('.multiselect__tag')]
-          .map(e => (e && e.textContent || '').trim());
-        const bi = box.querySelector('input'); if (bi && bi.value) cands.push(bi.value.trim());
-        for (const raw of cands) if (raw && !bad.test(raw)) return raw.slice(0, 60);
-      }
-      // 2) No item -> derive from the main filters: Item Category (type) + Item Level. The
-      //    label sits in a .filter-title; the control is a sibling .filter-body input.
-      const rowInput = (label) => {
-        const el = [...document.querySelectorAll('*')].find(e => e.children.length === 0 && (e.textContent || '').trim() === label);
-        if (!el) return null;
-        let row = el.parentElement;
-        for (let k = 0; k < 3 && row; k++) { const inp = row.querySelector('.filter-body input, input'); if (inp) return row; row = row.parentElement; }
-        return null;
-      };
-      const catRow = rowInput('Item Category');
-      let cat = catRow ? (catRow.querySelector('input')?.value || '').trim() : '';
-      if (bad.test(cat)) cat = '';
-      const lvlRow = rowInput('Item Level');
-      const ilvl = lvlRow ? (lvlRow.querySelector('input')?.value || '').trim() : '';
-      const parts = [];
-      if (cat) parts.push(cat);
-      if (ilvl) parts.push('i' + ilvl);
-      return parts.join(' ').slice(0, 60);
-    })()`)
-    return (v || '').trim()
+    return formatSearchName(await el.executeJavaScript(READ_SEARCH_NAME_SCRIPT))
   } catch { return '' }
 }
 

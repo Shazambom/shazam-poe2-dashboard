@@ -403,6 +403,7 @@ ipcMain.handle('open-trade', (_e, url) => {
   if (!isPoeUrl(url)) return false
   const w = new BrowserWindow({ width: 1280, height: 900, title: 'Path of Exile — Trade',
     backgroundColor: BACKDROP.trade, webPreferences: { sandbox: true, contextIsolation: true, zoomFactor: 1 } })   // contextIsolation: Electron's default, stated
+  try { require('./trade/fuzzy.js').attachFuzzySearch(w.webContents) } catch (e) { ignored('fuzzy:attach', e) }
   w.loadURL(url)
   return true
 })
@@ -782,6 +783,7 @@ app.on('web-contents-created', (_e, contents) => {
   if (contents.getType() !== 'webview') return
   // The trade tap (trade/tap.js): passively reads the page's own search and listings (CDP Network only).
   try { require('./trade/tap.js').attachTap(contents, (ch, p) => win?.webContents.send(ch, p), (l) => telemetry.installLog('tap', l), require('./trade/budget.js').observe) } catch (e) { console.log('[tap]', String(e)) }
+  try { require('./trade/fuzzy.js').attachFuzzySearch(contents) } catch (e) { ignored('fuzzy:attach', e) }
   // Pin the guest's zoom: Chromium persists zoom per origin on the shared session and syncs the
   // guest to the embedder on navigation, which is how a stray ⌘+ used to stick across restarts.
   try { contents.setZoomFactor(1); Promise.resolve(contents.setVisualZoomLevelLimits(1, 1)).catch(e => ignored('zoom:lock-webview', e)) } catch (e) { ignored('zoom:lock-webview', e) }

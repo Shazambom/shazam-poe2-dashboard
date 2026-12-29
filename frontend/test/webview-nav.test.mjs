@@ -38,3 +38,63 @@ test('a new tab\'s own landing slug is never saved; the next search the user run
   const ws = (await import('node:fs')).readFileSync(new URL('../src/components/WorkspaceView.jsx', import.meta.url), 'utf8')
   assert.ok(ws.includes('homeCapture.next('), 'the workspace asks before saving a slug')
 })
+
+test('READ_SEARCH_NAME_SCRIPT is a static DOM reader and formatSearchName strips leading fuzzy ~ without naming a row "~"', async () => {
+  const vm = await import('node:vm')
+  const { formatSearchName, READ_SEARCH_NAME_SCRIPT } = await import('../src/lib/webview.js')
+  const makeDoc = ({ placeholder = 'Search Items...', inputValue = '', single = '', tag = '', category = '', ilvl = '' } = {}) => {
+    let starScans = 0
+    const searchInput = { value: inputValue, getAttribute: (k) => (k === 'placeholder' ? placeholder : null) }
+    const searchBox = {
+      querySelector: (sel) => {
+        if (sel === 'input') return searchInput
+        if (sel === '.multiselect__single') return single ? { textContent: single } : null
+        if (sel === '.multiselect__tag') return tag ? { textContent: tag } : null
+        return null
+      },
+    }
+    const makeRow = (label, val) => {
+      const inp = { value: val }
+      const row = { querySelector: () => inp, parentElement: null }
+      return { children: [], textContent: label, parentElement: row }
+    }
+    const allEls = [makeRow('Item Category', category), makeRow('Item Level', ilvl)]
+    return {
+      get starScans() { return starScans },
+      querySelectorAll: (sel) => {
+        if (sel === '.search-bar .multiselect') return [searchBox]
+        if (sel === '*') { starScans++; return allEls }
+        return []
+      },
+    }
+  }
+
+  const read = (opts) => {
+    const doc = makeDoc(opts)
+    return { name: formatSearchName(vm.runInNewContext(READ_SEARCH_NAME_SCRIPT, { document: doc })), starScans: doc.starScans }
+  }
+
+  assert.equal(read({ inputValue: '~Heavy Belt' }).name, 'Heavy Belt')
+  const catRes = read({ inputValue: '~', category: '~Ring', ilvl: '82' })
+  assert.equal(catRes.name, 'Ring i82')
+  assert.equal(catRes.starScans, 1, 'single DOM scan finds both Item Category and Item Level (C10)')
+  assert.equal(read({ inputValue: '~Search Items...', category: '~One-Handed Sword' }).name, 'One-Handed Sword')
+  const tagRes = read({ tag: 'Headhunter Heavy Belt', inputValue: '~head' })
+  assert.equal(tagRes.name, 'Headhunter Heavy Belt')
+  assert.equal(tagRes.starScans, 0, 'skips full DOM scan when an item tag is selected')
+  // First-match semantics: an empty first "Item Category" must not fall through to a later duplicate label
+  const dupDoc = {
+    querySelectorAll: (sel) => {
+      if (sel === '.search-bar .multiselect') return []
+      if (sel === '*') return [
+        { children: [], textContent: 'Item Category', parentElement: { querySelector: () => ({ value: '' }), parentElement: null } },
+        { children: [], textContent: 'Item Category', parentElement: { querySelector: () => ({ value: 'Later Label' }), parentElement: null } },
+      ]
+      return []
+    },
+  }
+  assert.equal(formatSearchName(vm.runInNewContext(READ_SEARCH_NAME_SCRIPT, { document: dupDoc })), '')
+  assert.equal(formatSearchName(null), '')
+  const webviewSrc = (await import('node:fs')).readFileSync(new URL('../src/lib/webview.js', import.meta.url), 'utf8')
+  assert.ok(!webviewSrc.includes('.toString()'), 'guest script is a static literal, never serialized through Vite (C5)')
+})

@@ -15,6 +15,10 @@ const originFor = (path) => (String(path).startsWith(`${TRADE_API}/`) ? TRADE_OR
 // One trust-boundary check for "is this one of GGG's two sites", shared by the open-trade handler and the
 // webview navigation guards so they can't diverge. The trade site signs in by bouncing through the account site.
 const isPoeUrl = (url) => /^https:\/\/([a-z0-9-]+\.)*pathofexile2?\.com\//i.test(String(url))
+const isTradePageUrl = (url) => {
+  if (!isPoeUrl(url)) return false
+  try { return /^\/trade2?(?:\/|$)/i.test(new URL(String(url)).pathname) } catch { return false }
+}
 
 const INSTANT_BUYOUT = { option: 'securable' }   // a price is what a buyer can pay now
 function tradeUrl({ type, slug }, league, live) {
@@ -49,4 +53,4 @@ const queryLinkText = ({ q }, league) => `${TRADE_BASE}/search/poe2/${encodeURIC
 
 const isExchangeUrl = (url) => { try { return /\/trade2?\/exchange\//i.test(new URL(String(url), TRADE_BASE).pathname) } catch { return false } }
 
-module.exports = { POE_ORIGIN, TRADE_ORIGIN, TRADE_BASE, TRADE_API, originFor, isPoeUrl, FETCH_MAX, INSTANT_BUYOUT, tradeUrl, parseTradeUrl, parseTradeQueryUrl, queryLinkText, isExchangeUrl }
+module.exports = { POE_ORIGIN, TRADE_ORIGIN, TRADE_BASE, TRADE_API, originFor, isPoeUrl, isTradePageUrl, FETCH_MAX, INSTANT_BUYOUT, tradeUrl, parseTradeUrl, parseTradeQueryUrl, queryLinkText, isExchangeUrl }
