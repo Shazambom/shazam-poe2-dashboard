@@ -2,7 +2,7 @@
  "ee2Tag": "v1.0.104",
  "ee2Commit": "fcb3035d41d6",
  "modules": [
-  "../../../../../shazam-poe2-dashboard/desktop/src/vendor/ee2-query/entry.js",
+  "../../../../../../../private/tmp/arbiter-release/desktop/src/vendor/ee2-query/entry.js",
   "src/assets/data/index.ts",
   "src/assets/data/interfaces.ts",
   "src/parser/ParsedItem.ts",
@@ -39,11 +39,11 @@
   "src/web/price-check/trade/pathofexile-trade.ts",
   "src/web/price-check/trends/getDetailsId.ts"
  ],
- "syncedAt": "2026-12-28T16:50:59.756Z",
+ "syncedAt": "2026-12-29T18:35:28.928Z",
  "files": {
   "vendor/bundle.cjs": {
-   "sha256": "4f031bb0e23e7c46e51b986aee0a313a6c574daa386aad740aa91cdf7dcfd3f7",
-   "bytes": 274393
+   "sha256": "3ba766c74c1f2b75ab905bccbbc6c54a3b70a4f5cc6b06057d36708d62d33079",
+   "bytes": 274405
   },
   "vendor/bundle.d.cts": {
    "sha256": "fa29697534a83b39b164f2c1d0940eebe5c959b18a1265684640a8ced0a6e17d",
@@ -94,8 +94,8 @@
    "bytes": 212520
   },
   "data/trade/stats.json": {
-   "sha256": "f6e4844101f7dc43f60db5d79647e2d4fbdaddeefa939e13003bbed171f83b19",
-   "bytes": 997736
+   "sha256": "6f41eda72b1187ae0931127b3e5147cd2cf97953f63812d4ec5513ed6def7825",
+   "bytes": 998118
   }
  }
 }
