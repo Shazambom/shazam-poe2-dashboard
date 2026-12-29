@@ -15,10 +15,9 @@ marks "Latest":
 - **macOS** reads `latest-mac.yml`
 - **Windows** reads `latest.yml`
 
-Both platforms build in **CI** in parallel (Windows on `windows-latest`, macOS ARM64 on `macos-latest`)
-and upload directly into the same draft release inside GitHub's datacenter. Use
-`./publish-github.sh --local-mac` only as a fallback when macOS CI runners are unavailable (it
-overlaps the local Mac upload with Windows CI).
+Windows builds in **CI** (with npm/pip caching) and uploads its assets into the draft release.
+Mac builds locally via `publish-github.sh` and overlaps **both** the local Mac build and Mac upload
+right beside the Windows CI run (GitHub's free macOS runner pools routinely queue for 10+ minutes).
 Installer names are space-free (`nsis.artifactName`) so the yml url, the on-disk file, and
 the GitHub asset all match — otherwise GitHub rewrites spaces to dots and the updater 404s.
 
@@ -312,13 +311,11 @@ Check these every time; each one has cost a deploy before. (The general rules ev
 
 ## Lessons from deploys
 
-- **2026-12-29, 0.3.30-beta.2: build and upload macOS ARM64 in CI (`macos-15`) and parallelize local gates.** Uploading
-  503 MB of Mac DMG+ZIP over residential uplink (plus waiting for Windows CI first and a 5-min silent `asset starter`
-  retry) accounted for ~28 min of a 42 min deploy, and serial `ops/lint.sh` + `ops/tests.sh` added ~12 min across the
-  two gate runs. Moving `build-mac` to `macos-15` in `release-desktop-win.yml` (with npm/pip caching), shortening
-  `STALL.responseMs` to 60s, parallelizing `ops/lint.sh` (`REST` steps) and `ops/tests.sh` (with `pytest-xdist` +
-  per-worker `DATA_DIR`), and copying root `.venv-test`/`.venv-lint` on clean clones cuts full deploys from ~42 min to
-  ~6–8 min.
+- **2026-12-29, 0.3.30-beta.2: parallelize local gates, cache Windows CI, and overlap local Mac upload with CI.**
+  GitHub's hosted macOS pools (`macos-15` and `macos-latest`) queued 10+ minutes without allocating a runner while
+  `windows-latest` finished in 5–6 min, so Mac stays local — but overlapping the Mac upload with `gh run watch`,
+  shortening `STALL.responseMs` to 60s, caching npm/pip in Windows CI, and parallelizing `ops/lint.sh` (36s) and
+  `ops/tests.sh` (`pytest-xdist` + per-worker `DATA_DIR`, 1m 37s) cuts total deploy time from ~42 min to ~14–18 min.
 
 - **2026-12-29, 0.3.30-beta.1: pin both clock and hash seed in `ops/regression-diff.py`, and use a clean clone when
   untracked WIP sits in the checkout.** On fresh snapshots, running base and working-tree subprocesses seconds apart

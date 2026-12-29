@@ -252,7 +252,8 @@ test('when CI already uploaded Mac assets into the draft, publish-github.sh skip
   const dir = mkdtempSync(join(tmpdir(), 'pub-ci-mac-'))
   const repo = join(dir, 'repo')
   const bin = join(dir, 'bin')
-  mkdirSync(join(repo, 'desktop'), { recursive: true })
+  mkdirSync(join(repo, 'desktop/market-seed'), { recursive: true })
+  mkdirSync(join(repo, 'desktop/release'), { recursive: true })
   mkdirSync(join(repo, 'ops'), { recursive: true })
   mkdirSync(join(repo, 'frontend/src/data/regex'), { recursive: true })
   mkdirSync(bin)
@@ -260,8 +261,22 @@ test('when CI already uploaded Mac assets into the draft, publish-github.sh skip
   const ver = '0.3.99-beta.1'
   writeFileSync(join(repo, 'desktop/package.json'), JSON.stringify({ version: ver }) + '\n')
   cpSync(join(ROOT, 'desktop/publish-github.sh'), join(repo, 'desktop/publish-github.sh'))
+  const gz = execFileSync('bash', ['-c', 'printf ok | gzip'])
+  writeFileSync(join(repo, 'desktop/market-seed/market-seed.sqlite.gz'), gz)
+  writeFileSync(join(repo, 'desktop/market-seed/market-seed.sqlite.gz.version'), '123\n')
+  for (const f of [
+    `Arbiter-${ver}-arm64.dmg`,
+    `Arbiter-${ver}-arm64.dmg.blockmap`,
+    `Arbiter-${ver}-arm64-mac.zip`,
+    `Arbiter-${ver}-arm64-mac.zip.blockmap`,
+    'beta-mac.yml',
+  ]) {
+    writeFileSync(join(repo, 'desktop/release', f), 'x')
+  }
   writeFileSync(join(repo, 'ops/run-tests.sh'), '#!/bin/bash\nexit 0\n')
   chmodSync(join(repo, 'ops/run-tests.sh'), 0o755)
+  writeFileSync(join(repo, 'desktop/prune-release.sh'), '#!/bin/bash\nexit 0\n')
+  chmodSync(join(repo, 'desktop/prune-release.sh'), 0o755)
   writeFileSync(join(bin, 'git'), `#!/bin/bash\necho "git $*" >> "${dir}/calls.log"\ncase "$1" in branch) echo main ;; diff) exit 0 ;; rev-parse) echo deadbeef ;; *) exit 0 ;; esac\n`)
   chmodSync(join(bin, 'git'), 0o755)
   writeFileSync(join(bin, 'python3'), `#!/bin/bash\necho "python3 $*" >> "${dir}/calls.log"\nexit 0\n`)
@@ -269,23 +284,21 @@ test('when CI already uploaded Mac assets into the draft, publish-github.sh skip
   writeFileSync(join(bin, 'node'), `#!/bin/bash
 echo "node $*" >> "${dir}/calls.log"
 if [ "$1" = "-p" ]; then echo "${ver}"; exit 0; fi
-if [ "$1" = "scripts/release-assets.mjs" ] && [ "$2" = "has" ]; then
-  if [ -f "${dir}/ci-done" ]; then exit 0; fi
-  exit 1
-fi
+if [ "$1" = "scripts/release-assets.mjs" ] && [ "$2" = "has" ] && [ "$4" = "beta-mac.yml" ]; then exit 0; fi
+if [ "$1" = "scripts/release-assets.mjs" ] && [ "$2" = "has" ]; then exit 1; fi
 exit 0
 `)
   chmodSync(join(bin, 'node'), 0o755)
   writeFileSync(join(bin, 'gh'), `#!/bin/bash
 echo "gh $*" >> "${dir}/calls.log"
 if [ "$1" = "workflow" ]; then echo "https://github.com/x/y/actions/runs/556677"; exit 0; fi
-if [ "$1" = "run" ] && [ "$2" = "watch" ]; then touch "${dir}/ci-done"; exit 0; fi
+if [ "$1" = "run" ] && [ "$2" = "watch" ]; then exit 0; fi
 if [ "$1" = "run" ] && [ "$2" = "view" ]; then echo "seed ready (1.2M, v123):"; exit 0; fi
 exit 0
 `)
   chmodSync(join(bin, 'gh'), 0o755)
 
-  const res = spawnSync('bash', [join(repo, 'desktop/publish-github.sh')], {
+  const res = spawnSync('bash', [join(repo, 'desktop/publish-github.sh'), '--no-build'], {
     cwd: join(repo, 'desktop'),
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
     encoding: 'utf8',
@@ -293,6 +306,6 @@ exit 0
   const calls = readFileSync(join(dir, 'calls.log'), 'utf8').trim().split('\n')
   assert.equal(res.status, 0, res.stderr + res.stdout)
   assert.ok(calls.some((c) => c.startsWith('gh run watch 556677')), 'must wait for CI')
-  assert.equal(calls.some((c) => c.startsWith('node scripts/release-assets.mjs upload')), false, 'must skip local Mac upload when CI uploaded Mac assets')
+  assert.equal(calls.some((c) => c.startsWith('node scripts/release-assets.mjs upload')), false, 'must skip local Mac upload when Mac assets are already in the draft')
   assert.ok(calls.some((c) => c.startsWith('node scripts/release-assets.mjs publish')), 'must still publish the draft')
 })

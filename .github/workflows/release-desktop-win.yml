@@ -1,10 +1,11 @@
 name: Build Windows desktop app
 run-name: Windows build ${{ inputs.tag }}
 
-# Both desktop builds are FULLY SELF-CONTAINED: each ships its own PyInstaller-built backend +
-# local DB and only ever calls the server for updates. PyInstaller cannot cross-compile, so
-# Windows builds on `windows-latest` and macOS ARM64 builds in parallel on `macos-latest`, both
-# uploading directly into the same DRAFT GitHub Release inside GitHub's datacenter.
+# The Windows desktop app is FULLY SELF-CONTAINED: it ships its own PyInstaller-built
+# backend + local DB and only ever calls the server for updates. PyInstaller cannot
+# cross-compile, so the Windows backend .exe MUST be built here on a real windows-latest
+# runner; the installer is then attached to the desktop-v<ver> GitHub Release, which is the
+# update channel electron-updater's `github` provider reads.
 # Started ONLY by desktop/publish-github.sh (`gh workflow run … -f tag= -f sha=`), never by a tag
 # push: the tag must not exist until the release goes public. GitHub's releases.atom — what
 # electron-updater's beta path reads — lists bare tags, so a tag pushed up front made every beta
@@ -107,9 +108,9 @@ jobs:
             desktop/release/*.zip
       - name: Upload installer into the DRAFT release
         # The release stays a draft (invisible to electron-updater, never "Latest") until
-        # desktop/publish-github.sh has verified both platforms and flipped it public — so clients
-        # never see a manifest whose installer isn't there yet
-        # (docs/bugs/2026-09-17-release-publish-not-atomic.md). Same tool both platforms use:
+        # desktop/publish-github.sh has added the Mac files, verified both platforms and flipped it
+        # public — so clients never see a manifest whose installer isn't there yet
+        # (docs/bugs/2026-09-17-release-publish-not-atomic.md). Same tool the Mac side uses:
         # installers first, manifest LAST, stale half-created assets cleared, timeout + retries.
         timeout-minutes: 75
         shell: bash
@@ -134,75 +135,3 @@ jobs:
           path: |
             desktop/release/*.exe
             desktop/release/latest.yml
-
-  build-mac:
-    runs-on: macos-latest
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-        with:
-          ref: ${{ inputs.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7
-        with:
-          node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: |
-            frontend/package-lock.json
-            desktop/package-lock.json
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
-        with:
-          python-version: '3.12'
-          cache: 'pip'
-          cache-dependency-path: backend/requirements.txt
-      - name: Build bundled backend + sidecar (PyInstaller, macOS arm64)
-        # Same build-backend.sh script as Windows (runs --sidecar --selftest, HTTP boot smoke,
-        # and parent-watchdog smoke before exiting 0).
-        shell: bash
-        run: PY=python3 bash desktop/build-backend.sh
-      - name: Install node deps
-        shell: bash
-        run: |
-          cd frontend && npm ci
-          cd ../desktop && npm ci
-      - name: Fetch bundled market snapshot (seed)
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: bash desktop/fetch-seed.sh
-      - name: Build frontend + Mac installers (arm64, backend bundled)
-        shell: bash
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-          RELEASE_TAG: ${{ inputs.tag }}
-        run: |
-          cd desktop
-          npm run dist:mac
-          if [[ "$RELEASE_TAG" == *-beta* ]]; then mv -f release/latest-mac.yml release/beta-mac.yml; fi
-      - name: Attest macOS build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
-        with:
-          subject-path: |
-            desktop/release/*-arm64.dmg
-            desktop/release/*-arm64-mac.zip
-      - name: Upload Mac installers into the DRAFT release
-        timeout-minutes: 75
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag }}
-          RELEASE_SHA: ${{ inputs.sha }}
-        run: |
-          TAG="$RELEASE_TAG"
-          node desktop/scripts/release-assets.mjs ensure-draft "$TAG" "$RELEASE_SHA"
-          FILES=()
-          for f in desktop/release/*-arm64.dmg desktop/release/*-arm64.dmg.blockmap \
-                   desktop/release/*-arm64-mac.zip desktop/release/*-arm64-mac.zip.blockmap \
-                   desktop/release/latest-mac.yml desktop/release/beta-mac.yml; do
-            [ -f "$f" ] && FILES+=("$f")
-          done
-          node desktop/scripts/release-assets.mjs upload "$TAG" "${FILES[@]}"
