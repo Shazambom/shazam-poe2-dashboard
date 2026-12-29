@@ -18,6 +18,13 @@ const LOAD = /^search\/poe2\/[^/?#]+\/[^/?#]+(?:\?.*)?$/   // the page opening a
 const FETCH = /^fetch\/[^?]+\?(.*)$/
 
 let _options = null   // the site's price options, replayed to windows attached later (data/filters may be cached)
+const _listeners = new Set()
+
+function onTapEvent(fn) {
+  if (typeof fn !== 'function') return () => {}
+  _listeners.add(fn)
+  return () => { _listeners.delete(fn) }
+}
 
 function _send(dbg, method, params) {
   if (!ALLOWED.has(method)) throw new Error(`${method} not allowed`)
@@ -83,7 +90,12 @@ function attachTap(contents, send, log = () => {}, observe = () => {}) {
   const dbg = contents.debugger
   const wcId = contents.id
   const pending = new Map()   // requestId → { kind…, postData }
-  const emit = (p) => { try { send(CHANNEL, p) } catch (e) { ignored('tap:send', e) } }
+  const emit = (p) => {
+    try { send(CHANNEL, p) } catch (e) { ignored('tap:send', e) }
+    for (const fn of _listeners) {
+      try { fn(p) } catch (e) { ignored('tap:listener', e) }
+    }
+  }
 
   const onRequest = (p) => {
     const k = kindOf(p?.request?.url)
@@ -148,4 +160,4 @@ function attachTap(contents, send, log = () => {}, observe = () => {}) {
   attach()
 }
 
-module.exports = { attachTap, CHANNEL, _send, _resetForTests: () => { _options = null } }
+module.exports = { attachTap, onTapEvent, CHANNEL, _send, _resetForTests: () => { _options = null; _listeners.clear() } }

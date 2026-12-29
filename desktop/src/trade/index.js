@@ -15,6 +15,10 @@ function registerTrade(getWin, getBackendUrl) {
   installCloudflareCookieFix()
   if (getBackendUrl) require('./budget.js').configure({ backendUrl: getBackendUrl })
   require('./budget.js').configure({ ready: () => require('./proxy.js').ensureTradeSession() })
+  require('./enhance.js').configureEnhance({
+    getBackendUrl: getBackendUrl || (() => 'http://127.0.0.1:8210'),
+    onTapEvent: require('./tap.js').onTapEvent,
+  })
 
   // Engine -> renderer: forward every engine event to the focused window's webContents.
   engine.setSink((channel, payload) => {

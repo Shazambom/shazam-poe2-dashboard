@@ -1376,6 +1376,7 @@ def store(result: dict) -> None:
 
 # ------------------------------------------------------------------ endpoint readers
 _pools_cache: tuple | None = None
+_tiers_cache: tuple | None = None
 _currencies_cache: tuple | None = None
 _pool_cache: dict[str, dict | None] = {}
 _pool_cache_ver: tuple | None = None
@@ -1453,6 +1454,96 @@ def currencies() -> list:
         for r in rows
     ]
     _currencies_cache = (ver, res)
+    return res
+
+
+_TIER_VAL_RE = re.compile(
+    r"(-?)\((-?\d+(?:\.\d+)?)[–-](-?\d+(?:\.\d+)?)\)|(-?\d+(?:\.\d+)?)"
+)
+
+
+def _compact_num(v: float) -> int | float:
+    iv = int(v)
+    return iv if v == iv else round(v, 4)
+
+
+def _tier_tuple(tier_entry: dict, *, is_range_mod: bool) -> list[int | float] | None:
+    text = str(tier_entry.get("text") or "")
+    ranges: list[tuple[float, float]] = []
+    for m in _TIER_VAL_RE.finditer(text):
+        if m.group(2) is not None and m.group(3) is not None:
+            sign = -1.0 if m.group(1) == "-" else 1.0
+            a, b = sign * float(m.group(2)), sign * float(m.group(3))
+            ranges.append((min(a, b), max(a, b)))
+        elif m.group(4) is not None:
+            val = float(m.group(4))
+            ranges.append((val, val))
+    if not ranges:
+        return None
+    tier_no = int(tier_entry.get("tier") or 0)
+    if len(ranges) == 1:
+        lo_min, lo_max = ranges[0]
+        return [tier_no, _compact_num(lo_min), _compact_num(lo_max)]
+    if len(ranges) == 2 and is_range_mod:
+        lo_min, lo_max = ranges[0]
+        hi_min, hi_max = ranges[1]
+        return [
+            tier_no,
+            _compact_num(lo_min),
+            _compact_num(lo_max),
+            _compact_num(hi_min),
+            _compact_num(hi_max),
+        ]
+    return None
+
+
+def _pool_tier_mods(data: dict) -> dict[str, list[dict]]:
+    base = next((s for s in data.get("sections", []) if s.get("id") == "base"), None)
+    if not base:
+        return {}
+    mods: dict[str, list[dict]] = {}
+    for side in ("prefix", "suffix"):
+        for fam in base.get(side, []):
+            raw_text = str(fam.get("text") or "")
+            if not raw_text or "\n" in raw_text:
+                continue
+            is_range_mod = "# to #" in raw_text.lower()
+            tuples = [
+                tup
+                for t in fam.get("tiers", [])
+                if (tup := _tier_tuple(t, is_range_mod=is_range_mod)) is not None
+            ]
+            if not tuples:
+                continue
+            key = re.sub(r"\+(?=#)", "", raw_text.strip()).lower()
+            mods.setdefault(key, []).append({"side": side[0], "tiers": tuples})
+    return mods
+
+
+def tiers() -> dict:
+    """Compact explicit base-section tier projection across all mod pools (read-only, cached)."""
+    global _tiers_cache
+    ver = _mod_ver()
+    if _tiers_cache and _tiers_cache[0] == ver:
+        return _tiers_cache[1]
+    with db.q() as c:
+        rows = c.execute(
+            "SELECT id, name, class, domain, keywords, data FROM mod_pools ORDER BY id"
+        ).fetchall()
+    out: dict[str, dict] = {}
+    for r in rows:
+        mods = _pool_tier_mods(json.loads(r["data"]))
+        if not mods:
+            continue
+        out[r["id"]] = {
+            "class": r["class"],
+            "name": r["name"],
+            "domain": r["domain"],
+            "bases": json.loads(r["keywords"]),
+            "mods": mods,
+        }
+    res = {"pools": out}
+    _tiers_cache = (ver, res)
     return res
 
 

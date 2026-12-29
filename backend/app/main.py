@@ -815,6 +815,21 @@ async def gold_fees_refresh():
 
 # -------------------------------------------------------------- mod pools (Trading → Mods)
 # Reads only: the tables ride the market seed and are rebuilt on shazam (app/modpool.py).
+_mod_tiers_memo: tuple[Any, bytes, str] | None = None
+
+
+@app.get("/api/mods/tiers")
+def mod_tiers(request: Request):
+    global _mod_tiers_memo
+    key = (str(db.MARKET_DB_PATH), db.tx_gen())
+    memo = _mod_tiers_memo
+    if memo is not None and memo[0] == key:
+        return _cached_json_response(request, memo[1], memo[2])
+    raw, etag = _json_bytes_etag(modpool.tiers())
+    _mod_tiers_memo = (key, raw, etag)
+    return _cached_json_response(request, raw, etag)
+
+
 @app.get("/api/mods/pools")
 def mod_pools():
     return {"pools": modpool.pools(), "currencies": modpool.currencies()}

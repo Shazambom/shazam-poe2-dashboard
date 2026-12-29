@@ -8,7 +8,8 @@ import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 
 const require = createRequire(import.meta.url)
-const { installFuzzySearch, FUZZY_SCRIPT, FUZZY_WORLD_ID, attachFuzzySearch } = require('../src/trade/fuzzy.js')
+const { installFuzzySearch, FUZZY_SCRIPT, FUZZY_WORLD_ID } = require('../src/trade/fuzzy.js')
+const { ENHANCE_SCRIPT, createTradeEnhancer } = require('../src/trade/enhance.js')
 
 // Minimal DOM harness that preserves capture -> target phase ordering (so we prove Vue's target-phase
 // @input listener receives the '~'-prefixed value in the same event).
@@ -300,10 +301,13 @@ test('attachFuzzySearch injects in an isolated world on dom-ready, propagates to
     }
   }
 
+  const { attachTradePage } = createTradeEnhancer({
+    fetchFn: async () => ({ ok: false, json: async () => ({}) }),
+  })
   const parent = makeWc('https://www.pathofexile.com/login')
-  attachFuzzySearch(parent.wc)
-  // Calling attachFuzzySearch twice on the same webContents is idempotent
-  attachFuzzySearch(parent.wc)
+  attachTradePage(parent.wc)
+  // Calling attachTradePage twice on the same webContents is idempotent
+  attachTradePage(parent.wc)
 
   // Login page: skipped
   parent.wc.emit('dom-ready')
@@ -313,14 +317,14 @@ test('attachFuzzySearch injects in an isolated world on dom-ready, propagates to
   parent.setUrl('https://pathofexile2.com/trade/search/poe2/Standard')
   parent.wc.emit('dom-ready')
   assert.equal(parent.calls.length, 1)
-  assert.deepEqual(parent.calls[0], { worldId: FUZZY_WORLD_ID, sources: [{ code: FUZZY_SCRIPT }] })
+  assert.deepEqual(parent.calls[0], { worldId: FUZZY_WORLD_ID, sources: [{ code: ENHANCE_SCRIPT }] })
 
-  // Child popup window opened via window.open / target="_blank" / Cmd+Click inherits attachFuzzySearch
+  // Child popup window opened via window.open / target="_blank" / Cmd+Click inherits attachTradePage
   const child = makeWc('https://pathofexile2.com/trade/exchange/poe2/Standard')
   parent.wc.emit('did-create-window', { webContents: child.wc })
   child.wc.emit('dom-ready')
   assert.equal(child.calls.length, 1)
-  assert.deepEqual(child.calls[0], { worldId: FUZZY_WORLD_ID, sources: [{ code: FUZZY_SCRIPT }] })
+  assert.deepEqual(child.calls[0], { worldId: FUZZY_WORLD_ID, sources: [{ code: ENHANCE_SCRIPT }] })
 
   // Rejection does not become an unhandled rejection
   parent.setReject(true)
@@ -337,12 +341,12 @@ test('attachFuzzySearch injects in an isolated world on dom-ready, propagates to
 test('main.js attaches fuzzy search to webviews and open-trade windows, and proxy.js handoff does not', () => {
   const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8')
   const wvHook = main.slice(main.indexOf("app.on('web-contents-created'"), main.indexOf("app.on('web-contents-created'") + 1500)
-  assert.match(wvHook, /attachFuzzySearch\(contents\)/, 'attached to every trade webview')
+  assert.match(wvHook, /attachTradePage\(contents\)/, 'attached to every trade webview')
 
   const openTrade = main.slice(main.indexOf("ipcMain.handle('open-trade'"), main.indexOf("ipcMain.handle('open-trade'") + 700)
-  assert.match(openTrade, /attachFuzzySearch\(w\.webContents\)/, 'attached to pop-out trade windows')
-  assert.ok(openTrade.indexOf('attachFuzzySearch') < openTrade.indexOf('w.loadURL'), 'attached before loadURL')
+  assert.match(openTrade, /attachTradePage\(w\.webContents\)/, 'attached to pop-out trade windows')
+  assert.ok(openTrade.indexOf('attachTradePage') < openTrade.indexOf('w.loadURL'), 'attached before loadURL')
 
   const proxy = readFileSync(new URL('../src/trade/proxy.js', import.meta.url), 'utf8')
-  assert.ok(!proxy.includes('attachFuzzySearch'), 'hidden handoff window stays untouched')
+  assert.ok(!proxy.includes('attachTradePage'), 'hidden handoff window stays untouched')
 })

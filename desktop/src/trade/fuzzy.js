@@ -1,11 +1,9 @@
 // Built-in trade-site fuzzy search: automatically prepends '~' in GGG's vue-multiselect inputs
 // on pathofexile2.com/trade (and pathofexile.com/trade) so typing or pasting matches out-of-order
 // words natively, without extra network requests. Starting a query with a space (' ') or deleting
-// the leading '~' opts out for that query. Attached to every trade <webview>, open-trade pop-out,
-// and child trade popup window from main.js; never to hidden session-handoff windows.
+// the leading '~' opts out for that query. Installed by enhance.js inside isolated world 42 on
+// every trade <webview>, open-trade pop-out, and child popup; never on hidden handoff windows.
 'use strict'
-const { ignored } = require('../ignored.js')
-const { isTradePageUrl } = require('./urls.js')
 
 // Isolated Chromium world (distinct from 0 main world and Electron's 999 preload world) so our
 // guard flag, WeakSet, and Event constructor stay invisible to third-party/Cloudflare page scripts.
@@ -85,26 +83,5 @@ function installFuzzySearch(doc) {
 }
 
 const FUZZY_SCRIPT = `(${installFuzzySearch.toString()})(document)`
-const attached = new WeakSet()
 
-/**
- * Attach fuzzy-search injection to a trade webContents (webview, open-trade window, or child popup).
- * Re-injects on each full document load (dom-ready) in an isolated world; idempotent per webContents.
- * @param {{ on: Function, getURL: () => string, isDestroyed?: () => boolean, executeJavaScriptInIsolatedWorld: (worldId: number, sources: Array<{ code: string }>) => Promise<any> }} contents
- */
-function attachFuzzySearch(contents) {
-  if (!contents || typeof contents.on !== 'function' || attached.has(contents)) return
-  attached.add(contents)
-  contents.on('dom-ready', () => {
-    if (contents.isDestroyed && contents.isDestroyed()) return
-    const url = contents.getURL()
-    if (!isTradePageUrl(url)) return
-    Promise.resolve(contents.executeJavaScriptInIsolatedWorld(FUZZY_WORLD_ID, [{ code: FUZZY_SCRIPT }]))
-      .catch((e) => ignored('fuzzy:inject', e))
-  })
-  contents.on('did-create-window', (childWin) => {
-    if (childWin && childWin.webContents) attachFuzzySearch(childWin.webContents)
-  })
-}
-
-module.exports = { installFuzzySearch, FUZZY_SCRIPT, FUZZY_WORLD_ID, attachFuzzySearch }
+module.exports = { installFuzzySearch, FUZZY_SCRIPT, FUZZY_WORLD_ID }
