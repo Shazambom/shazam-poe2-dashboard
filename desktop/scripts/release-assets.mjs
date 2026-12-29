@@ -33,7 +33,7 @@ const UPLOAD_TRIES = Number(process.env.RELEASE_UPLOAD_TRIES || 6)
 export const STALL = {
   minBps: Number(process.env.RELEASE_MIN_KBPS || 300) * 1024,   // slower than this, averaged over…
   windowMs: Number(process.env.RELEASE_STALL_WINDOW_MS || 30000),  // …this long = a dead connection
-  responseMs: 5 * 60 * 1000,                                    // all bytes sent, GitHub still silent
+  responseMs: Number(process.env.RELEASE_RESPONSE_MS || 60 * 1000), // all bytes sent, GitHub still silent
 }
 
 export const isBeta = (tag) => /-beta/.test(tag)

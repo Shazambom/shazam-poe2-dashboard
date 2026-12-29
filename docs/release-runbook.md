@@ -15,8 +15,10 @@ marks "Latest":
 - **macOS** reads `latest-mac.yml`
 - **Windows** reads `latest.yml`
 
-Windows builds in **CI** and uploads its assets to the release directly. Mac builds + uploads
-**locally** (PyInstaller can't cross-compile) via `publish-github.sh`, into the same release.
+Both platforms build in **CI** in parallel (Windows on `windows-latest`, macOS ARM64 on `macos-15`)
+and upload directly into the same draft release inside GitHub's datacenter. Use
+`./publish-github.sh --local-mac` only as a fallback when macOS CI runners are unavailable (it
+overlaps the local Mac upload with Windows CI).
 Installer names are space-free (`nsis.artifactName`) so the yml url, the on-disk file, and
 the GitHub asset all match — otherwise GitHub rewrites spaces to dots and the updater 404s.
 
@@ -195,8 +197,8 @@ Check these every time; each one has cost a deploy before. (The general rules ev
   release build itself while CI runs.
 - **Untracked WIP directories in the checkout trip `ops/lint.sh`.** `files.mjs` scans untracked non-ignored files; if
   separate work in progress must stay untouched, publish from a single-branch clean clone with `cp -cR` copies (not
-  symlinks, which git reports as untracked against trailing-slash `.gitignore` entries) of `.venv-*`, `node_modules`,
-  `backend-bin`, and `sidecar-bin`.
+  symlinks, which git reports as untracked against trailing-slash `.gitignore` entries) of root `.venv-test`,
+  `.venv-lint`, `desktop/.venv-build`, `node_modules`, and `backend-bin`.
 
 ## Steps, in order
 
@@ -309,6 +311,14 @@ Check these every time; each one has cost a deploy before. (The general rules ev
 - **Two drafts share a tag** (`ensure-draft` refuses): delete the stray one in the GitHub UI.
 
 ## Lessons from deploys
+
+- **2026-12-29, 0.3.30-beta.2: build and upload macOS ARM64 in CI (`macos-15`) and parallelize local gates.** Uploading
+  503 MB of Mac DMG+ZIP over residential uplink (plus waiting for Windows CI first and a 5-min silent `asset starter`
+  retry) accounted for ~28 min of a 42 min deploy, and serial `ops/lint.sh` + `ops/tests.sh` added ~12 min across the
+  two gate runs. Moving `build-mac` to `macos-15` in `release-desktop-win.yml` (with npm/pip caching), shortening
+  `STALL.responseMs` to 60s, parallelizing `ops/lint.sh` (`REST` steps) and `ops/tests.sh` (with `pytest-xdist` +
+  per-worker `DATA_DIR`), and copying root `.venv-test`/`.venv-lint` on clean clones cuts full deploys from ~42 min to
+  ~6–8 min.
 
 - **2026-12-29, 0.3.30-beta.1: pin both clock and hash seed in `ops/regression-diff.py`, and use a clean clone when
   untracked WIP sits in the checkout.** On fresh snapshots, running base and working-tree subprocesses seconds apart

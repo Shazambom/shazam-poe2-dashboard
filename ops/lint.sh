@@ -16,6 +16,21 @@ FIRST=(suppressions toolchain guard)
 REST=(self-tests ruff ruff-format pyright flake8-async vulture eslint oxlint stylelint tokens tsc knip
   html lockfiles shell shfmt docker actions yaml json installer markdown links typos editorconfig secrets)
 
+detect_jobs() {
+  local n=4
+  if command -v sysctl > /dev/null 2>&1; then
+    if ! n=$(sysctl -n hw.ncpu 2> /dev/null); then n=4; fi
+  elif command -v nproc > /dev/null 2>&1; then
+    if ! n=$(nproc 2> /dev/null); then n=4; fi
+  fi
+  if [[ ! "$n" =~ ^[0-9]+$ ]] || [ "$n" -lt 1 ]; then
+    n=4
+  elif [ "$n" -gt 8 ]; then
+    n=8
+  fi
+  printf '%s\n' "$n"
+}
+
 failed=()
 
 if [[ $# -gt 0 ]]; then
@@ -36,9 +51,32 @@ else
       exit 1
     fi
   done
+
+  WORK=$(mktemp -d)
+  trap 'rm -rf "$WORK"' EXIT
+  JOBS=$(detect_jobs)
+  cat << 'EOF' > "${WORK}/worker.sh"
+#!/bin/bash
+set -euo pipefail
+step="$1"
+work="$2"
+if ops/lint/step.sh "$step" > "$work/$step.log" 2>&1; then
+  printf '0\n' > "$work/$step.rc"
+else
+  printf '%s\n' "$?" > "$work/$step.rc"
+fi
+EOF
+  # Run every independent read-only lint step across CPU cores, buffering output per step so the
+  # printed report preserves canonical order and never interleaves diagnostics.
+  printf '%s\n' "${REST[@]}" | xargs -P "${JOBS}" -I {} bash "${WORK}/worker.sh" {} "${WORK}"
+
   for step in "${REST[@]}"; do
     echo "== lint: ${step}"
-    if ops/lint/step.sh "${step}"; then
+    if [ -s "${WORK}/${step}.log" ]; then
+      cat "${WORK}/${step}.log"
+    fi
+    rc=$(cat "${WORK}/${step}.rc" 2> /dev/null || echo 1)
+    if [ "${rc}" = "0" ]; then
       echo "   ok"
     else
       failed+=("${step}")

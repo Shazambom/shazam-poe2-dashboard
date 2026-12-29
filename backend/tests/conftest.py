@@ -13,14 +13,23 @@ Known limits:
 from __future__ import annotations
 
 import asyncio
+import os
 import sqlite3
 import sys
 from pathlib import Path
 
 import pytest
 
+# Under pytest-xdist, isolate each worker into its own DATA_DIR subdirectory before any test
+# module imports app.db and binds SQLite paths, so parallel workers never collide.
+_xdist_worker = os.environ.get("PYTEST_XDIST_WORKER")
+_base_data_dir = os.environ.get("DATA_DIR")
+if _xdist_worker and _base_data_dir:
+    _worker_dir = Path(_base_data_dir) / _xdist_worker
+    _worker_dir.mkdir(parents=True, exist_ok=True)
+    os.environ["DATA_DIR"] = str(_worker_dir)
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # backend/
-from app import db
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 APP_DIR = (BACKEND_DIR / "app").resolve()
@@ -58,6 +67,8 @@ class BlockingCallOnEventLoop(BaseException):
 
 @pytest.fixture(autouse=True)
 def forbid_production_sqlite_on_event_loop(monkeypatch):
+    from app import db
+
     orig_conn = db._conn
     violations: list[str] = []
 

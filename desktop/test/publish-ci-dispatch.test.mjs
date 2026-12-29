@@ -247,3 +247,52 @@ exit 0
   assert.ok(calls.some((c) => c.startsWith('gh run watch 778899')), 'must watch this commit\'s build')
   assert.equal(calls.some((c) => c.startsWith('gh run watch 445566')), false)
 })
+
+test('when CI already uploaded Mac assets into the draft, publish-github.sh skips local Mac upload and publishes directly', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pub-ci-mac-'))
+  const repo = join(dir, 'repo')
+  const bin = join(dir, 'bin')
+  mkdirSync(join(repo, 'desktop'), { recursive: true })
+  mkdirSync(join(repo, 'ops'), { recursive: true })
+  mkdirSync(join(repo, 'frontend/src/data/regex'), { recursive: true })
+  mkdirSync(bin)
+
+  const ver = '0.3.99-beta.1'
+  writeFileSync(join(repo, 'desktop/package.json'), JSON.stringify({ version: ver }) + '\n')
+  cpSync(join(ROOT, 'desktop/publish-github.sh'), join(repo, 'desktop/publish-github.sh'))
+  writeFileSync(join(repo, 'ops/run-tests.sh'), '#!/bin/bash\nexit 0\n')
+  chmodSync(join(repo, 'ops/run-tests.sh'), 0o755)
+  writeFileSync(join(bin, 'git'), `#!/bin/bash\necho "git $*" >> "${dir}/calls.log"\ncase "$1" in branch) echo main ;; diff) exit 0 ;; rev-parse) echo deadbeef ;; *) exit 0 ;; esac\n`)
+  chmodSync(join(bin, 'git'), 0o755)
+  writeFileSync(join(bin, 'python3'), `#!/bin/bash\necho "python3 $*" >> "${dir}/calls.log"\nexit 0\n`)
+  chmodSync(join(bin, 'python3'), 0o755)
+  writeFileSync(join(bin, 'node'), `#!/bin/bash
+echo "node $*" >> "${dir}/calls.log"
+if [ "$1" = "-p" ]; then echo "${ver}"; exit 0; fi
+if [ "$1" = "scripts/release-assets.mjs" ] && [ "$2" = "has" ]; then
+  if [ -f "${dir}/ci-done" ]; then exit 0; fi
+  exit 1
+fi
+exit 0
+`)
+  chmodSync(join(bin, 'node'), 0o755)
+  writeFileSync(join(bin, 'gh'), `#!/bin/bash
+echo "gh $*" >> "${dir}/calls.log"
+if [ "$1" = "workflow" ]; then echo "https://github.com/x/y/actions/runs/556677"; exit 0; fi
+if [ "$1" = "run" ] && [ "$2" = "watch" ]; then touch "${dir}/ci-done"; exit 0; fi
+if [ "$1" = "run" ] && [ "$2" = "view" ]; then echo "seed ready (1.2M, v123):"; exit 0; fi
+exit 0
+`)
+  chmodSync(join(bin, 'gh'), 0o755)
+
+  const res = spawnSync('bash', [join(repo, 'desktop/publish-github.sh')], {
+    cwd: join(repo, 'desktop'),
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    encoding: 'utf8',
+  })
+  const calls = readFileSync(join(dir, 'calls.log'), 'utf8').trim().split('\n')
+  assert.equal(res.status, 0, res.stderr + res.stdout)
+  assert.ok(calls.some((c) => c.startsWith('gh run watch 556677')), 'must wait for CI')
+  assert.equal(calls.some((c) => c.startsWith('node scripts/release-assets.mjs upload')), false, 'must skip local Mac upload when CI uploaded Mac assets')
+  assert.ok(calls.some((c) => c.startsWith('node scripts/release-assets.mjs publish')), 'must still publish the draft')
+})
