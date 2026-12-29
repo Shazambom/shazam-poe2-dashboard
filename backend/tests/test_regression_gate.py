@@ -161,6 +161,13 @@ def test_hold_dump_and_diff_include_confidence():
     ]
 
 
+def test_both_sides_share_one_pinned_clock_even_on_fresh_snapshots():
+    """Without pinning as_of on fresh snapshots, the seconds between running base and new drift e.age_s
+    and produce false 0.0010 pool score shifts on identical backend code."""
+    src = (ROOT / "ops" / "regression-diff.py").read_text()
+    assert "as_of = anchor[0] if anchor else time.time()" in src
+
+
 def _write_exec(path: Path, content: str) -> None:
     path.write_text(content)
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)

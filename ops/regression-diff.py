@@ -381,7 +381,7 @@ def main() -> None:
         try:
             snapshot(data, work / "snap")
             anchor = _stale_anchor(work / "snap")
-            as_of = anchor[0] if anchor else None
+            as_of = anchor[0] if anchor else time.time()
             if anchor:
                 print(
                     f"regression diff: digest stale (>digest_max_age_h); anchoring both sides to {anchor[1]!r} @ {int(anchor[0])}"
