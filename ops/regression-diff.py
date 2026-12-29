@@ -187,7 +187,12 @@ def run_side(
 ) -> dict:
     copy = work / f"data-{label}"
     shutil.copytree(snap, copy)
-    env = {**os.environ, "DATA_DIR": str(copy), "MARKET_SEED": ""}
+    env = {
+        **os.environ,
+        "DATA_DIR": str(copy),
+        "MARKET_SEED": "",
+        "PYTHONHASHSEED": "0",
+    }
     py = str(REPO / ".venv-test/bin/python")
     p = subprocess.run(
         [

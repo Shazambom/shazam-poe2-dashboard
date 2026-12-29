@@ -193,6 +193,10 @@ Check these every time; each one has cost a deploy before. (The general rules ev
   included), not just the desktop tests, or the publish's own gate finds them one run at a time.
 - **A local `-beta` build forces the beta channel**, so its diagnostics telemetry is on — useful for checking the
   release build itself while CI runs.
+- **Untracked WIP directories in the checkout trip `ops/lint.sh`.** `files.mjs` scans untracked non-ignored files; if
+  separate work in progress must stay untouched, publish from a single-branch clean clone with `cp -cR` copies (not
+  symlinks, which git reports as untracked against trailing-slash `.gitignore` entries) of `.venv-*`, `node_modules`,
+  `backend-bin`, and `sidecar-bin`.
 
 ## Steps, in order
 
@@ -305,6 +309,12 @@ Check these every time; each one has cost a deploy before. (The general rules ev
 - **Two drafts share a tag** (`ensure-draft` refuses): delete the stray one in the GitHub UI.
 
 ## Lessons from deploys
+
+- **2026-12-29, 0.3.30-beta.1: pin both clock and hash seed in `ops/regression-diff.py`, and use a clean clone when
+  untracked WIP sits in the checkout.** On fresh snapshots, running base and working-tree subprocesses seconds apart
+  with randomized `PYTHONHASHSEED` caused false 0.0010 tie-break score/rank diffs; `run_side` now pins
+  `PYTHONHASHSEED=0` alongside the shared `as_of` clock. Untracked concurrent folders also fail `ops/lint.sh` (and
+  `gitleaks` on stray refs); clone `--single-branch` with `cp -cR` toolchains rather than symlinks.
 
 - **2026-12-20, 0.3.26-beta.1: an upstream EE2 sync can break pinned category tests on the post-sync gate.** When
   `publish-github.sh` fails on the post-sync `ops/run-tests.sh` (not `sync-ee2.mjs`), the synced EE2 files stay staged

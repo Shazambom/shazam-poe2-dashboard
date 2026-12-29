@@ -166,6 +166,7 @@ def test_both_sides_share_one_pinned_clock_even_on_fresh_snapshots():
     and produce false 0.0010 pool score shifts on identical backend code."""
     src = (ROOT / "ops" / "regression-diff.py").read_text()
     assert "as_of = anchor[0] if anchor else time.time()" in src
+    assert '"PYTHONHASHSEED": "0"' in src
 
 
 def _write_exec(path: Path, content: str) -> None:
