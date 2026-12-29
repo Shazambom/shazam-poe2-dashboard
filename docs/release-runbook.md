@@ -15,7 +15,7 @@ marks "Latest":
 - **macOS** reads `latest-mac.yml`
 - **Windows** reads `latest.yml`
 
-Both platforms build in **CI** in parallel (Windows on `windows-latest`, macOS ARM64 on `macos-15`)
+Both platforms build in **CI** in parallel (Windows on `windows-latest`, macOS ARM64 on `macos-latest`)
 and upload directly into the same draft release inside GitHub's datacenter. Use
 `./publish-github.sh --local-mac` only as a fallback when macOS CI runners are unavailable (it
 overlaps the local Mac upload with Windows CI).

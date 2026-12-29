@@ -3,7 +3,7 @@ run-name: Windows build ${{ inputs.tag }}
 
 # Both desktop builds are FULLY SELF-CONTAINED: each ships its own PyInstaller-built backend +
 # local DB and only ever calls the server for updates. PyInstaller cannot cross-compile, so
-# Windows builds on `windows-latest` and macOS ARM64 builds in parallel on `macos-15`, both
+# Windows builds on `windows-latest` and macOS ARM64 builds in parallel on `macos-latest`, both
 # uploading directly into the same DRAFT GitHub Release inside GitHub's datacenter.
 # Started ONLY by desktop/publish-github.sh (`gh workflow run … -f tag= -f sha=`), never by a tag
 # push: the tag must not exist until the release goes public. GitHub's releases.atom — what
@@ -136,7 +136,7 @@ jobs:
             desktop/release/latest.yml
 
   build-mac:
-    runs-on: macos-15
+    runs-on: macos-latest
     permissions:
       contents: write
       id-token: write
