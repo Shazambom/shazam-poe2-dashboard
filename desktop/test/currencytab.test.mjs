@@ -206,6 +206,8 @@ test('tabQuery builds exact verified payload and is the only query builder omitt
  * @param {{
  *   items?: any[],
  *   totalOverride?: number | null,
+ *   totalCap?: number | null,
+ *   capInexact?: boolean,
  *   searchStatus?: number,
  *   fetchStatusAt?: (n: number) => number,
  *   refuseBeforeAcquire?: (policy: string, count: number) => number | null,
@@ -222,6 +224,8 @@ function simHarness({
     indexed: new Date(Date.parse('2026-12-23T20:00:00Z') + i * 60_000).toISOString(),
   })),
   totalOverride = null,
+  totalCap = null,
+  capInexact = false,
   searchStatus = 200,
   fetchStatusAt = () => 200,
   refuseBeforeAcquire = () => null,
@@ -231,6 +235,8 @@ function simHarness({
   log = () => {},
 } = {}) {
   let store = [...items]
+  let cap = totalCap
+  let capFlagsInexact = capInexact
   const acquires = []
   const searchLog = []
   let inFlight = 0
@@ -288,11 +294,14 @@ function simHarness({
           const db = Date.parse(b.listing.indexed)
           return sort.indexed === 'asc' ? da - db : db - da
         })
-        const tot = totalOverride ?? sorted.length
+        const capped = cap != null && sorted.length > cap
+        const tot = totalOverride ?? (capped ? cap : sorted.length)
+        const payload = { id: `s_${searchCount}`, result: sorted.slice(0, 50).map((e) => e.id), total: tot }
+        if (capFlagsInexact && (capped || (cap != null && sorted.length === cap))) payload.inexact = true
         return {
           status: 200,
           headers: { date: 'Wed, 23 Dec 2026 22:14:00 GMT' },
-          body: JSON.stringify({ id: `s_${searchCount}`, result: sorted.slice(0, 50).map((e) => e.id), total: tot }),
+          body: JSON.stringify(payload),
         }
       }
       if (req.method === 'GET' && req.path.includes('/fetch/')) {
@@ -347,6 +356,7 @@ function simHarness({
     posted,
     account,
     setStore: (next) => { store = [...next] },
+    setTotalCap: (nextCap, nextInexact = false) => { cap = nextCap; capFlagsInexact = nextInexact },
     getStore: () => store,
     stats: () => ({ searchCount, fetchCount, maxInFlight, observeRaceDetected }),
     resetCounts: () => { searchCount = 0; fetchCount = 0; searchLog.length = 0 },
@@ -716,4 +726,96 @@ test('telemetry log reports look mode (full/inc/del) and apply changed ids + his
   clock.t += 10 * 60_000
   await h.sync.look({ league: 'CoW' })
   assert.ok(logs.some((l) => /look status=200 total=1 rows=1 mode=del/.test(l)), `logs: ${logs.join('; ')}`)
+})
+
+test('server-capped total=100 (even without inexact flag) never drops the middle stack_size band', async () => {
+  // Exact live soak distribution: 46x1, 41x(2..7), 59x(8..5597) = 146 stacks.
+  const qtys = [
+    ...Array(46).fill(1),
+    ...Array.from({ length: 41 }, (_, i) => 2 + (i % 6)),
+    ...Array.from({ length: 59 }, (_, i) => 8 + i * 5),
+  ]
+  const items146 = qtys.map((q, i) => rawItem(ID(i + 1), {
+    stash: i < 40 ? 'Vault' : '24',
+    x: i + 1,
+    stackSize: q,
+    indexed: new Date(Date.parse('2026-12-23T18:00:00Z') + i * 30_000).toISOString(),
+  }))
+  const logs = []
+  const clock = { t: 1700000000000 }
+  const h = simHarness({ items: items146, clock, log: (l) => logs.push(l) })
+
+  // Initial normal sync sees all 146 items
+  const r1 = await h.sync.look({ league: 'CoW' })
+  assert.equal(r1.ok, true)
+  assert.equal(r1.total, 146)
+  await h.sync.apply({ league: 'CoW' })
+
+  // Next 10-min poll: GGG caps `total` at 100 WITHOUT setting `inexact: true`
+  clock.t += 10 * 60_000
+  h.setTotalCap(100, false)
+  h.resetCounts()
+  const r2 = await h.sync.look({ league: 'CoW' })
+  assert.equal(r2.ok, true)
+  assert.equal(r2.ready, true)
+  assert.equal(r2.total, 146, 'must enumerate the 2..7 middle band instead of stopping at 50+50=100')
+  assert.equal(r2.count, 146)
+  assert.equal(h.stats().fetchCount, 1, 'reconcileDeleted must reuse all 146 cached rows (only 1 prefix fetch)')
+  await h.sync.apply({ league: 'CoW' })
+  assert.equal(h.posted[1].body.rows.length, 146)
+  assert.ok(logs.some((l) => /look status=200 total=146 rows=146 mode=del apiTotal=100/.test(l)), `logs: ${logs.join('; ')}`)
+
+  // Cold full sync while GGG caps total at 100 WITH inexact: true (including reused parent asc + 240-item 3-level nesting)
+  const items240 = Array.from({ length: 240 }, (_, i) => rawItem(ID(i + 1), {
+    x: i + 1,
+    stackSize: i < 50 ? 1 : 2 + Math.floor((i - 50) / 3),
+    indexed: new Date(Date.parse('2026-12-23T18:00:00Z') + i * 30_000).toISOString(),
+  }))
+  const hCold = simHarness({ items: items240, totalCap: 100, capInexact: true })
+  const rCold = await hCold.sync.look({ league: 'CoW' })
+  assert.equal(rCold.ok, true)
+  assert.equal(rCold.total, 240)
+  assert.equal(rCold.count, 240)
+
+  // Genuinely 100 items (50x1 + 50x2) with totalCap=100 splits into [1,1] + [2,2] and succeeds cleanly
+  const items100 = [...Array(50).fill(1), ...Array(50).fill(2)].map((q, i) => rawItem(ID(i + 1), {
+    x: i + 1,
+    stackSize: q,
+    indexed: new Date(Date.parse('2026-12-23T18:00:00Z') + i * 30_000).toISOString(),
+  }))
+  const h100 = simHarness({ items: items100, totalCap: 100, capInexact: false })
+  const r100 = await h100.sync.look({ league: 'CoW' })
+  assert.equal(r100.ok, true)
+  assert.equal(r100.total, 100)
+
+  // When inexact:true hides a simultaneous deletion+addition on a 100-item stash, incremental poll still reconciles
+  const hInexact = simHarness({ items: items100, clock })
+  await hInexact.sync.look({ league: 'CoW' })
+  await hInexact.sync.apply({ league: 'CoW' })
+  clock.t += 10 * 60_000
+  hInexact.setStore([
+    ...items100.slice(2),
+    rawItem(ID(901), { x: 901, stackSize: 3, indexed: '2026-12-23T21:00:00Z' }),
+    rawItem(ID(902), { x: 902, stackSize: 4, indexed: '2026-12-23T21:01:00Z' }),
+  ])
+  hInexact.setTotalCap(100, true)
+  const rInexact = await hInexact.sync.look({ league: 'CoW' })
+  assert.equal(rInexact.ok, true)
+  assert.equal(rInexact.total, 100)
+  await hInexact.sync.apply({ league: 'CoW' })
+  const xs = new Set(hInexact.posted[1].body.rows.map((r) => r.x))
+  assert.equal(xs.has(1), false, 'deleted item 1 must be removed')
+  assert.equal(xs.has(901), true, 'added item 901 must be present')
+
+  // > MAX_TAB_IDS (310 items) under totalCap=100 still aborts cleanly as crowded
+  const items310 = Array.from({ length: 310 }, (_, i) => rawItem(ID(i + 1), {
+    x: i + 1,
+    stackSize: 1 + i,
+    indexed: new Date(Date.parse('2026-12-23T18:00:00Z') + i * 30_000).toISOString(),
+  }))
+  const hCrowd = simHarness({ items: items310, totalCap: 100, capInexact: true })
+  const rCrowd = await hCrowd.sync.look({ league: 'CoW' })
+  assert.equal(rCrowd.ok, true)
+  assert.equal(rCrowd.ready, false)
+  assert.equal(rCrowd.state, 'crowded')
 })

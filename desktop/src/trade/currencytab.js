@@ -124,7 +124,7 @@ function searchIdsOf(data) {
   const ids = Array.isArray(data?.result) ? data.result.filter((i) => LISTING_ID.test(String(i))) : []
   const rawTot = Number(data?.total)
   const total = Number.isFinite(rawTot) && rawTot >= 0 ? Math.trunc(rawTot) : ids.length
-  return { searchId: data?.id, ids, total }
+  return { searchId: data?.id, ids, total, inexact: Boolean(data?.inexact) }
 }
 
 function toIsoDate(dateHeader) {
@@ -436,25 +436,46 @@ function makeCurrencyTabReader({
     return enumerateRange(mid + 1, hi, false, ctx)
   }
 
-  function recordDescRoot(pDesc, isRoot, cur, lg, cursorKey) {
+  function rootTotalReached(cur) {
+    return Boolean(cur.totalTrusted) && cur.total > 0 && cur.ids.size >= cur.total
+  }
+
+  function recordDescRoot(pDesc, isRoot, cur, lg, cursorKey, descReused) {
     if (isRoot) {
       const term = checkRootTotal(pDesc.total, lg, cursorKey)
       if (term) return { done: term }
       cur.total = pDesc.total
+      // PoE2's trade API can cap `total` at 100 (= 2 * PAGE_MAX) under load (with or without
+      // `inexact: true`). Never let a capped root total short-circuit child buckets early.
+      cur.totalTrusted = !pDesc.inexact && pDesc.total > 2 * PAGE_MAX
     }
     if (pDesc.total === 0) return { skip: true }
     if (!validSearchId(pDesc.searchId)) return { done: INCOMPLETE }
     if (isRoot && !cur.rootSearchId) cur.rootSearchId = pDesc.searchId
     addPageIds(cur, pDesc.ids)
-    return { skip: pDesc.ids.length >= pDesc.total || (cur.total > 0 && cur.ids.size >= cur.total) }
+    if (cur.ids.size > MAX_TAB_IDS) return { done: checkRootTotal(cur.ids.size, lg, cursorKey) }
+    const shortExact = !descReused && !pDesc.inexact && pDesc.ids.length < PAGE_MAX && pDesc.ids.length >= pDesc.total
+    return { skip: shortExact || rootTotalReached(cur) }
   }
 
-  function recordAscPage(pAsc, pDesc, _isRoot, cur) {
+  function bucketMeta(pDesc, pAsc, reused) {
+    if (reused?.asc) return { total: pDesc.total, inexact: pDesc.inexact }
+    if (reused?.desc) return { total: pAsc.total, inexact: pAsc.inexact }
+    return { total: Math.min(pDesc.total, pAsc.total), inexact: pDesc.inexact || pAsc.inexact }
+  }
+
+  function recordAscPage(pAsc, pDesc, cur, lg, cursorKey, reused) {
     if (!validSearchId(pAsc.searchId)) return { done: INCOMPLETE }
     addPageIds(cur, pAsc.ids)
+    if (cur.ids.size > MAX_TAB_IDS) return { done: checkRootTotal(cur.ids.size, lg, cursorKey) }
     const bucketSeen = new Set([...pDesc.ids, ...pAsc.ids])
-    const bucketTotal = Math.min(pDesc.total, pAsc.total)
-    return { skip: bucketSeen.size >= bucketTotal || (cur.total > 0 && cur.ids.size >= cur.total) }
+    const { total: bucketTotal, inexact } = bucketMeta(pDesc, pAsc, reused)
+    const shortPage = pDesc.ids.length < PAGE_MAX || pAsc.ids.length < PAGE_MAX
+    const hasOverlap = bucketSeen.size < pDesc.ids.length + pAsc.ids.length
+    // Two disjoint full 50-id pages (bucketSeen === 100) with total === 100 are indistinguishable
+    // from a server-capped total; require a short page or real ID overlap before stopping.
+    const exactBucket = !inexact && bucketSeen.size >= bucketTotal && (shortPage || hasOverlap)
+    return { skip: exactBucket || rootTotalReached(cur) }
   }
 
   // Enumerate all IDs in [lo, hi] using keyset stack_size pagination (<=4 searches for 147 items).
@@ -465,14 +486,14 @@ function makeCurrencyTabReader({
     const desc = await searchBucketSide(lo, hi, 'desc', ctx, onCooldown, reused?.desc || null)
     if (desc.done) return desc
     const pDesc = desc.page
-    const dStep = recordDescRoot(pDesc, isRoot, cur, lg, cursorKey)
+    const dStep = recordDescRoot(pDesc, isRoot, cur, lg, cursorKey, Boolean(reused?.desc))
     if (dStep.done) return { done: dStep.done }
     if (dStep.skip) return { ok: true }
 
     const asc = await searchBucketSide(lo, hi, 'asc', ctx, onCooldown, reused?.asc || null)
     if (asc.done) return asc
     const pAsc = asc.page
-    const aStep = recordAscPage(pAsc, pDesc, isRoot, cur)
+    const aStep = recordAscPage(pAsc, pDesc, cur, lg, cursorKey, reused)
     if (aStep.done) return { done: aStep.done }
     if (aStep.skip) return { ok: true }
 
@@ -483,7 +504,7 @@ function makeCurrencyTabReader({
     return splitSubRange(lo, hi, loRes.pivot, hiRes.pivot, pDesc, pAsc, ctx)
   }
 
-  function finishReady(lg, cursorKey, rowsById, orderedIds, dateHeader, startGen, fullAt, mode = 'full') {
+  function finishReady(lg, cursorKey, rowsById, orderedIds, dateHeader, startGen, fullAt, mode = 'full', apiTotal = null) {
     const allRows = orderedIds.map((id) => rowsById.get(id)).filter(Boolean)
     const t = now()
     const total = orderedIds.length
@@ -499,7 +520,8 @@ function makeCurrencyTabReader({
       at: t,
       gen: startGen,
     })
-    log(`look status=200 total=${total} rows=${allRows.length} mode=${mode}`)
+    const apiSuffix = apiTotal != null && apiTotal !== total ? ` apiTotal=${apiTotal}` : ''
+    log(`look status=200 total=${total} rows=${allRows.length} mode=${mode}${apiSuffix}`)
     return { ok: true, ready: true, state: 'ready', total, count: allRows.length }
   }
 
@@ -512,7 +534,8 @@ function makeCurrencyTabReader({
       const r = await fetchOneBatch(batch, p1.searchId, freshRowsById, ctx, true)
       if (r.err) return { err: r.err }
       if (r.date) dateHeader = r.date
-      if (freshRowsById.size >= p1.total || minBatchIndexedMs(r.mapped) < cutoffMs) {
+      const allShort = !p1.inexact && p1.ids.length < PAGE_MAX && freshRowsById.size >= p1.total
+      if (allShort || minBatchIndexedMs(r.mapped) < cutoffMs) {
         return { freshRowsById, dateHeader, complete: true }
       }
     }
@@ -522,8 +545,16 @@ function makeCurrencyTabReader({
   async function reconcileDeleted(p1, snap, freshRowsById, dateHeader, ctx) {
     const knownRows = new Map(snap.rowsById)
     for (const [id, row] of freshRowsById) knownRows.set(id, row)
-    const diffCur = { ids: new Set(), rootSearchId: null, total: p1.total, rowsById: new Map(), date: dateHeader, at: now() }
-    if (p1.total <= PAGE_MAX && p1.ids.length === p1.total) {
+    const diffCur = {
+      ids: new Set(),
+      rootSearchId: null,
+      total: p1.total,
+      totalTrusted: false,
+      rowsById: new Map(),
+      date: dateHeader,
+      at: now(),
+    }
+    if (!p1.inexact && p1.total < PAGE_MAX && p1.ids.length === p1.total) {
       diffCur.rootSearchId = p1.searchId
       addPageIds(diffCur, p1.ids)
     } else {
@@ -542,7 +573,7 @@ function makeCurrencyTabReader({
     return {
       done: finishReady(
         ctx.lg, ctx.cursorKey, diffCur.rowsById, [...diffCur.ids],
-        diffCur.date || dateHeader, ctx.startGen, snap.fullAt, 'del',
+        diffCur.date || dateHeader, ctx.startGen, snap.fullAt, 'del', diffCur.total,
       ),
     }
   }
@@ -559,6 +590,7 @@ function makeCurrencyTabReader({
     if (pref.err) return { done: pref.err }
     if (!pref.complete) return { fallback: pref.freshRowsById }
 
+    if (p1.inexact) return reconcileDeleted(p1, snap, pref.freshRowsById, pref.dateHeader, ctx)
     let newIds = 0
     for (const id of pref.freshRowsById.keys()) if (!snap.rowsById.has(id)) newIds++
     const deleted = snap.total + newIds - p1.total
@@ -566,7 +598,12 @@ function makeCurrencyTabReader({
     if (deleted === 0) {
       const merged = new Map(snap.rowsById)
       for (const [id, row] of pref.freshRowsById) merged.set(id, row)
-      return { done: finishReady(ctx.lg, ctx.cursorKey, merged, [...merged.keys()], pref.dateHeader, ctx.startGen, snap.fullAt, 'inc') }
+      return {
+        done: finishReady(
+          ctx.lg, ctx.cursorKey, merged, [...merged.keys()],
+          pref.dateHeader, ctx.startGen, snap.fullAt, 'inc', p1.total,
+        ),
+      }
     }
     return reconcileDeleted(p1, snap, pref.freshRowsById, pref.dateHeader, ctx)
   }
@@ -582,6 +619,7 @@ function makeCurrencyTabReader({
       ids: new Set(),
       rootSearchId: null,
       total: 0,
+      totalTrusted: false,
       rowsById: new Map(seededRows || undefined),
       date: null,
       at: now(),
@@ -632,7 +670,7 @@ function makeCurrencyTabReader({
     const fetchErr = await fetchPending(cur, ctx)
     if (fetchErr) return fetchErr
     if (signal.aborted || sessionGen !== startGen) return CANCELLED
-    return finishReady(lg, cursorKey, cur.rowsById, [...cur.ids], cur.date, startGen, now())
+    return finishReady(lg, cursorKey, cur.rowsById, [...cur.ids], cur.date, startGen, now(), 'full', cur.total)
   }
 
   /** @param {{ league?: string, full?: boolean }} [p] */
