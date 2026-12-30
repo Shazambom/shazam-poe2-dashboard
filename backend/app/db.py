@@ -824,6 +824,91 @@ def _sold_after(sold_iso: Any, cutoff_dt: datetime, skew_s: float) -> bool:
     return sold is not None and sold - timedelta(seconds=skew_s) > cutoff_dt
 
 
+def _restore_added_zero_tabs(
+    c: sqlite3.Connection,
+    entry: dict[str, Any],
+    active_lg: str,
+    delta_map: dict[str, float],
+    existing: dict[str, float],
+    next_held: dict[str, float],
+    stamps: dict[str, str],
+    *,
+    eff_skew: float,
+    now_iso: str,
+) -> tuple[bool, bool]:
+    zero_tabs = entry.get("zero_tabs")
+    if not isinstance(zero_tabs, dict) or not zero_tabs:
+        return False, False
+    slots_map = entry.get("slots") or {}
+    ms_map = entry.get("managed_since") or {}
+    candidates = {
+        cur
+        for cur in delta_map
+        if cur in zero_tabs
+        and cur not in slots_map
+        and cur not in ms_map
+        and existing.get(cur, 0.0) <= 0
+        and next_held.get(cur, 0.0) > 0
+    }
+    if not candidates:
+        return False, False
+    cutoffs = _site_cutoffs(entry, candidates, stamps, skew_s=eff_skew)
+    pending, _ = _pending_from_cutoffs(c, active_lg, cutoffs)
+    settled = entry.setdefault("settled", {})
+    state_dirty = False
+    stamps_dirty = False
+    for cur in candidates:
+        if pending.get(cur, 0.0) > 0:
+            continue
+        zero_tabs.pop(cur, None)
+        settled.pop(cur, None)
+        stamps[cur] = now_iso
+        state_dirty = True
+        stamps_dirty = True
+    return state_dirty, stamps_dirty
+
+
+def _apply_counted_sync_state(
+    entry: dict[str, Any],
+    counted_set: set[str],
+    covered: set[str],
+    next_held: dict[str, float],
+    *,
+    skew_calibrated: bool,
+    eff_skew: float,
+    site_now: datetime,
+) -> bool:
+    state_dirty = False
+    settled = entry.setdefault("settled", {})
+    if skew_calibrated and entry.get("settled_pc_clock"):
+        _calibrate_pc_clock_entry(entry, eff_skew)
+        settled = entry.setdefault("settled", {})
+        state_dirty = True
+    zero_tabs = entry.get("zero_tabs")
+    slots_map = entry.get("slots") or {}
+    ms_map = entry.get("managed_since") or {}
+    for cur in counted_set:
+        if (
+            isinstance(zero_tabs, dict)
+            and cur in zero_tabs
+            and cur not in slots_map
+            and cur not in ms_map
+            and next_held.get(cur, 0.0) > 0
+        ):
+            # Manually re-entered after a public tab drop -> restore as manual holding.
+            zero_tabs.pop(cur, None)
+            settled.pop(cur, None)
+            state_dirty = True
+            continue
+        if cur in covered and _advance_settled(settled, cur, site_now):
+            if not skew_calibrated and entry.get("settled_pc_clock") is not True:
+                pc_list = _pc_clock_set(entry, covered)
+                pc_list.add(cur)
+                entry["settled_pc_clock"] = sorted(pc_list)
+            state_dirty = True
+    return state_dirty
+
+
 def set_capital(
     entries: dict[str, float],
     counted: list[str] | tuple = (),
@@ -887,26 +972,41 @@ def set_capital(
             "INSERT INTO capital(currency, qty) VALUES(?, ?)",
             list(next_held.items()),
         )
+        if delta_map and entry is not None and active_lg:
+            stamps = _count_stamps(c, now_iso)
+            d_state, d_stamps = _restore_added_zero_tabs(
+                c,
+                entry,
+                active_lg,
+                delta_map,
+                existing,
+                next_held,
+                stamps,
+                eff_skew=eff_skew,
+                now_iso=now_iso,
+            )
+            if d_stamps:
+                _kv_write(c, COUNTED_AT, stamps)
+            if d_state:
+                state_dirty = True
         if counted_set:
             stamps = _count_stamps(c, now_iso)
             stamps.update(dict.fromkeys(counted_set, now_iso))
             _kv_write(c, COUNTED_AT, stamps)
-            if entry is not None and active_lg:
-                settled = entry.setdefault("settled", {})
-                if skew_calibrated and entry.get("settled_pc_clock"):
-                    _calibrate_pc_clock_entry(entry, eff_skew)
-                    settled = entry.setdefault("settled", {})
-                    state_dirty = True
-                for cur in counted_set:
-                    if cur in covered and _advance_settled(settled, cur, site_now):
-                        if (
-                            not skew_calibrated
-                            and entry.get("settled_pc_clock") is not True
-                        ):
-                            pc_list = _pc_clock_set(entry, covered)
-                            pc_list.add(cur)
-                            entry["settled_pc_clock"] = sorted(pc_list)
-                        state_dirty = True
+            if (
+                entry is not None
+                and active_lg
+                and _apply_counted_sync_state(
+                    entry,
+                    counted_set,
+                    covered,
+                    next_held,
+                    skew_calibrated=skew_calibrated,
+                    eff_skew=eff_skew,
+                    site_now=site_now,
+                )
+            ):
+                state_dirty = True
         if state_dirty:
             _kv_write(c, CURRENCY_SYNC_STATE, state)
 
@@ -1298,7 +1398,6 @@ def _reconcile_present_slots(
     tab_list: list[str],
     slot_tabs: dict[str, list[str]] | None,
     prev_entry: dict[str, Any],
-    prev_tabs: list[str],
     prev_covered: set[str],
     settled: dict[str, str],
     site_now: datetime,
@@ -1309,10 +1408,6 @@ def _reconcile_present_slots(
     first = not prev_entry
     prev_slots: dict[str, Any] = prev_entry.get("slots") or {}
     prev_slot_at: dict[str, Any] = prev_entry.get("slot_at") or {}
-    prev_slot_tabs: dict[str, Any] = prev_entry.get("slot_tabs") or {}
-    prev_zero_tabs: dict[str, Any] = prev_entry.get("zero_tabs") or {}
-    prev_ms: dict[str, str] = prev_entry.get("managed_since") or {}
-    prev_tabs_set = set(prev_tabs)
 
     next_slot_tabs: dict[str, list[str]] = {}
     next_slot_at: dict[str, str] = {}
@@ -1329,31 +1424,17 @@ def _reconcile_present_slots(
 
         was_qty = prev_slots.get(cur)
         was_covered = cur in prev_covered
-        prev_src_raw = prev_slot_tabs.get(cur)
-        if prev_src_raw is None:
-            prev_src_raw = prev_zero_tabs.get(cur)
-        prev_src = _clean_tabs(prev_src_raw) if prev_src_raw is not None else None
-        same_source = (
-            (not first)
-            and was_covered
-            and (
-                (prev_src is not None and set(prev_src) == set(src))
-                or (
-                    prev_src is None
-                    and (cur in prev_ms or not prev_slot_tabs)
-                    and set(src).issubset(prev_tabs_set)
-                )
-            )
-        )
 
-        if first or not was_covered or not same_source:
+        if first or not was_covered:
             _capital_upsert(c, cur, qty)
             _advance_settled(settled, cur, reapply_site_dt if reapply else site_now)
             continue
 
         if was_qty is None or float(was_qty) != qty:
             _capital_upsert(c, cur, qty)
-            if not reapply:
+            if reapply:
+                _advance_settled(settled, cur, reapply_site_dt)
+            else:
                 prev_idx = _parse_iso_utc(prev_slot_at.get(cur))
                 prev_s_dt = _parse_iso_utc(settled.get(cur))
                 ev = (
@@ -1377,6 +1458,7 @@ def _reconcile_absent_managed(
     *,
     skip: set[str],
     first: bool,
+    prev_covered: set[str],
     prev_ms: dict[str, str],
     legacy_healed: set[str],
     settled: dict[str, str],
@@ -1386,7 +1468,7 @@ def _reconcile_absent_managed(
         if cur in skip:
             continue
         c.execute("DELETE FROM capital WHERE currency=?", (cur,))
-        if first or cur not in prev_ms:
+        if first or cur not in prev_covered:
             _advance_settled(settled, cur, site_now)
         elif cur in legacy_healed:
             ms_dt = _parse_iso_utc(prev_ms.get(cur))
@@ -1397,112 +1479,70 @@ def _reconcile_absent_slots(
     c: sqlite3.Connection,
     *,
     seen_positive: dict[str, float],
-    existing: dict[str, float],
-    before_pending: dict[str, float],
-    before_max_dt: dict[str, datetime],
-    tab_list: list[str],
+    next_slots: dict[str, float],
+    next_slot_at: dict[str, str],
+    next_slot_tabs: dict[str, list[str]],
     managed_set: set[str],
+    preserve_absent: set[str] | frozenset[str],
     prev_entry: dict[str, Any],
-    prev_tabs: list[str],
+    prev_covered: set[str],
     next_detached_tabs: dict[str, list[str]],
     legacy_healed: set[str],
     settled: dict[str, str],
-    stamps: dict[str, str],
     site_now: datetime,
-    now: datetime,
-    skew_s: float,
     reapply: bool,
-) -> tuple[dict[str, list[str]], set[str], bool]:
+) -> dict[str, list[str]]:
     first = not prev_entry
     prev_slots: dict[str, Any] = prev_entry.get("slots") or {}
+    prev_slot_at: dict[str, Any] = prev_entry.get("slot_at") or {}
     prev_slot_tabs: dict[str, Any] = prev_entry.get("slot_tabs") or {}
     prev_zero_tabs: dict[str, Any] = prev_entry.get("zero_tabs") or {}
     prev_ms: dict[str, str] = prev_entry.get("managed_since") or {}
-    current_tabs_set = set(tab_list)
-    all_prev_still_synced = bool(prev_tabs) and set(prev_tabs).issubset(
-        current_tabs_set
-    )
 
     next_zero_tabs: dict[str, list[str]] = {}
-    frozen: set[str] = set()
-    stamps_dirty = False
-    for cur in prev_slots:
+    for cur, raw_prev in prev_slots.items():
         if cur in seen_positive:
             continue
-        src = prev_slot_tabs.get(cur)
-        still_synced = (
-            bool(src) and set(src).issubset(current_tabs_set)
-            if src is not None
-            else (all_prev_still_synced or cur in managed_set)
-        )
-        if still_synced:
-            c.execute("DELETE FROM capital WHERE currency=?", (cur,))
-            if cur not in managed_set and src:
-                next_zero_tabs[cur] = _clean_tabs(src)
-            if not reapply:
-                _advance_settled(settled, cur, site_now)
-        else:
-            departed = [t for t in (src or ()) if t not in current_tabs_set]
-            pending_amt = before_pending.get(cur, 0.0)
-            if existing.get(cur, 0.0) + pending_amt > 0:
-                next_detached_tabs[cur] = departed
-            frozen.add(cur)
-            if _fold_and_freeze_to_manual(
-                c,
-                stamps,
-                cur,
-                settled_iso=settled.get(cur),
-                settled_pc_clock=False,
-                pending_amt=pending_amt,
-                max_sale_site_dt=before_max_dt.get(cur),
-                skew_s=skew_s,
-                fallback_dt=now,
-            ):
-                stamps_dirty = True
-
-    for cur, raw_src in prev_zero_tabs.items():
-        if cur in seen_positive or cur in next_zero_tabs:
+        if cur in preserve_absent:
+            next_slots[cur] = float(raw_prev)
+            if cur in prev_slot_at:
+                next_slot_at[cur] = str(prev_slot_at[cur])
+            if cur in prev_slot_tabs:
+                next_slot_tabs[cur] = _clean_tabs(prev_slot_tabs[cur])
             continue
-        src_list = _clean_tabs(raw_src)
-        if src_list and set(src_list).issubset(current_tabs_set):
-            next_zero_tabs[cur] = src_list
-        else:
-            departed = [t for t in src_list if t not in current_tabs_set]
-            pending_amt = before_pending.get(cur, 0.0)
-            if existing.get(cur, 0.0) + pending_amt > 0:
-                next_detached_tabs[cur] = departed
-            frozen.add(cur)
-            if _fold_and_freeze_to_manual(
-                c,
-                stamps,
-                cur,
-                settled_iso=settled.get(cur),
-                settled_pc_clock=False,
-                pending_amt=pending_amt,
-                max_sale_site_dt=before_max_dt.get(cur),
-                skew_s=skew_s,
-                fallback_dt=now,
-            ):
-                stamps_dirty = True
+        # Dynamic drop: any previously synced stack absent from all active public tabs drops to 0.
+        c.execute("DELETE FROM capital WHERE currency=?", (cur,))
+        if cur not in managed_set:
+            next_zero_tabs[cur] = []
+        if not reapply:
+            _advance_settled(settled, cur, site_now)
+
+    for cur in prev_zero_tabs:
+        if cur in seen_positive or cur in next_zero_tabs or cur in managed_set:
+            continue
+        next_zero_tabs[cur] = []
 
     _reconcile_absent_managed(
         c,
         managed_set,
-        skip=set(seen_positive) | set(next_detached_tabs) | set(prev_slots),
+        skip=set(seen_positive)
+        | set(next_detached_tabs)
+        | set(prev_slots)
+        | set(preserve_absent),
         first=first,
+        prev_covered=prev_covered,
         prev_ms=prev_ms,
         legacy_healed=legacy_healed,
         settled=settled,
         site_now=site_now,
     )
-    return next_zero_tabs, frozen, stamps_dirty
+    return next_zero_tabs
 
 
 def _fold_dropped_coverage(
     c: sqlite3.Connection,
     *,
     dropped: set[str],
-    frozen: set[str],
     before_held: dict[str, float],
     before_pending: dict[str, float],
     before_max_dt: dict[str, datetime],
@@ -1518,8 +1558,6 @@ def _fold_dropped_coverage(
     departed_all = [t for t in prev_tabs if t not in set(tab_list)]
     stamps_dirty = False
     for cur in dropped:
-        if cur in frozen:
-            continue
         pending_amt = before_pending.get(cur, 0.0)
         if before_held.get(cur, 0.0) + pending_amt > 0:
             next_detached_tabs[cur] = departed_all
@@ -1546,6 +1584,7 @@ def capital_from_tab(
     tabs: list[str] | None = None,
     slot_tabs: dict[str, list[str]] | None = None,
     managed: set[str] | frozenset[str] | None = None,
+    preserve_absent: set[str] | frozenset[str] | None = None,
     preserve_synced_at: bool = False,
     skew_s: float = 0.0,
     server_time: str | None = None,
@@ -1628,13 +1667,14 @@ def capital_from_tab(
             existing=before_held,
             managed_set=managed_set,
         )
+        preserve_set = set(preserve_absent) if preserve_absent else set()
+        next_slots = dict(seen_positive)
         next_slot_tabs, next_slot_at = _reconcile_present_slots(
             c,
             counts,
             tab_list=tab_list,
             slot_tabs=slot_tabs,
             prev_entry=prev_entry,
-            prev_tabs=prev_tabs,
             prev_covered=prev_covered,
             settled=settled,
             site_now=site_now,
@@ -1642,23 +1682,20 @@ def capital_from_tab(
             reapply=preserve_synced_at,
             force=force,
         )
-        next_zero_tabs, frozen, stamps_dirty = _reconcile_absent_slots(
+        next_zero_tabs = _reconcile_absent_slots(
             c,
             seen_positive=seen_positive,
-            existing=before_held,
-            before_pending=before_pending,
-            before_max_dt=before_max_dt,
-            tab_list=tab_list,
+            next_slots=next_slots,
+            next_slot_at=next_slot_at,
+            next_slot_tabs=next_slot_tabs,
             managed_set=managed_set,
+            preserve_absent=preserve_set,
             prev_entry=prev_entry,
-            prev_tabs=prev_tabs,
+            prev_covered=prev_covered,
             next_detached_tabs=next_detached_tabs,
             legacy_healed=legacy_healed,
             settled=settled,
-            stamps=stamps,
             site_now=site_now,
-            now=now,
-            skew_s=eff_skew,
             reapply=preserve_synced_at,
         )
 
@@ -1676,7 +1713,7 @@ def capital_from_tab(
             "tab_name": tab_name,
             "tabs": tab_list,
             "synced_at": synced_at,
-            "slots": seen_positive,
+            "slots": next_slots,
             "slot_at": next_slot_at,
             "slot_tabs": next_slot_tabs,
             "managed_since": next_managed_since,
@@ -1692,10 +1729,9 @@ def capital_from_tab(
         )
         if prev_pc_curs & next_covered:
             next_entry["settled_pc_clock"] = sorted(prev_pc_curs & next_covered)
-        if _fold_dropped_coverage(
+        stamps_dirty = _fold_dropped_coverage(
             c,
             dropped=prev_covered - next_covered,
-            frozen=frozen,
             before_held=before_held,
             before_pending=before_pending,
             before_max_dt=before_max_dt,
@@ -1707,8 +1743,7 @@ def capital_from_tab(
             pc_curs=prev_pc_curs,
             skew_s=eff_skew,
             now=now,
-        ):
-            stamps_dirty = True
+        )
         next_entry["settled"] = {k: v for k, v in settled.items() if k in next_covered}
 
         state["last_league"] = league

@@ -194,56 +194,65 @@ describe('StashView Currency stash tab auto-sync lifecycle', () => {
     expect(window.poe2desktop.currencyTab.look).toHaveBeenCalledTimes(1)
   })
 
-  it('shows multi-tab chip and lets user add/remove custom tracked tab names with 0-request cached reapply', async () => {
+  it('shows read-only multi-tab roster popover with no manual tab input and emits no undo toast on automatic sync', async () => {
     const syncedAt = new Date().toISOString()
-    let savedPatch = null
-    installApiMock({
-      '/api/status': () => ({ league: 'LeagueCustomTabs', session: { connected: true } }),
-      '/api/settings': (_url, init, body) => {
-        if ((init?.method || 'GET').toUpperCase() === 'PUT') {
-          savedPatch = body?.patch || {}
-          return { league: 'LeagueCustomTabs', reference: 'exalted', stash_sync_tabs: savedPatch.stash_sync_tabs || [] }
-        }
-        return { league: 'LeagueCustomTabs', reference: 'exalted', stash_sync_tabs: savedPatch?.stash_sync_tabs || [] }
-      },
-      '/api/capital': (_url, init, body) => {
-        if ((init?.method || 'GET').toUpperCase() === 'PUT') capitalState = { ...(body?.entries || {}) }
-        return capitalPayload(capitalState, tabMeta)
-      },
-      '/api/sales': () => ({ rows: [], leagues: [] }),
-    })
-    window.poe2desktop.currencyTab.look = vi.fn(async () => ({ ok: true, ready: true, state: 'ready', total: 50, count: 50 }))
-    window.poe2desktop.currencyTab.apply = vi.fn(async (p) => {
-      const tabs = p?.reuse ? ['Vault', '23', 'Dump'] : ['Vault', '23']
-      capitalState = { ...capitalState, chaos: p?.reuse ? 90 : 50 }
-      tabMeta = { name: 'Vault', tabs, at: syncedAt }
-      return { ok: true, state: 'ok', tab: 'Vault', tabs, at: syncedAt, changed: { chaos: capitalState.chaos }, previous: {} }
-    })
+    const { bus } = await import('../../src/lib/api.js')
+    const toasts = []
+    const off = bus.on((t) => toasts.push(t))
+    try {
+      window.poe2desktop.currencyTab.look = vi.fn(async () => ({ ok: true, ready: true, state: 'ready', total: 50, count: 50 }))
+      window.poe2desktop.currencyTab.apply = vi.fn(async () => {
+        const tabs = ['Vault', '23', 'Dump']
+        capitalState = { ...capitalState, chaos: 90 }
+        tabMeta = { name: 'Vault', tabs, at: syncedAt }
+        return { ok: true, state: 'ok', tab: 'Vault', tabs, at: syncedAt, changed: { chaos: 90 }, previous: { chaos: 20 } }
+      })
 
-    await useStatus.getState().loadSettings()
-    render(<StashView league="LeagueCustomTabs" />)
-    const chip = await screen.findByRole('button', { name: /2 tabs/i })
-    fireEvent.click(chip)
+      render(<StashView league="LeagueReadOnlyRoster" />)
+      const chip = await screen.findByRole('button', { name: /3 tabs/i })
+      fireEvent.click(chip)
 
-    const input = await screen.findByLabelText(/Custom stash tab name/i)
-    fireEvent.change(input, { target: { value: 'Dump' } })
-    fireEvent.keyDown(input, { key: 'Enter' })
+      const dialog = await screen.findByRole('dialog', { name: /Synced stash tabs/i })
+      expect(chip.getAttribute('aria-controls')).toBe(dialog.id)
+      expect(dialog.textContent).toMatch(/Synced tabs \(3\)/)
+      expect(dialog.textContent).toMatch(/Vault/)
+      expect(dialog.textContent).toMatch(/23/)
+      expect(dialog.textContent).toMatch(/Dump/)
+      expect(dialog.textContent).toMatch(/Currency Exchange items/)
+      expect(dialog.textContent).toMatch(/private or set a tab price/i)
+      expect(screen.queryByLabelText(/Custom stash tab name/i)).toBeNull()
+      expect(screen.queryByRole('button', { name: /Remove/i })).toBeNull()
+      expect(toasts.some((t) => t.id === 'stash-tab-sync')).toBe(false)
 
-    await waitFor(() => {
-      expect(savedPatch?.stash_sync_tabs).toEqual(['Dump'])
-      expect(window.poe2desktop.currencyTab.apply).toHaveBeenCalledWith(expect.objectContaining({ league: 'LeagueCustomTabs', reuse: true }))
-      expect(screen.getByDisplayValue('90')).toBeTruthy()
-      expect(screen.getByRole('button', { name: /3 tabs/i })).toBeTruthy()
-    })
-    // Reapply used cached snapshot -> look() was NOT called a second time
-    expect(window.poe2desktop.currencyTab.look).toHaveBeenCalledTimes(1)
+      // Escape closes the popover and restores focus to the trigger button
+      fireEvent.keyDown(window, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: /Synced stash tabs/i })).toBeNull())
+      expect(document.activeElement).toBe(chip)
 
-    // Remove the custom tab
-    const rmBtn = screen.getByRole('button', { name: /Remove Dump/i })
-    fireEvent.click(rmBtn)
-    await waitFor(() => {
-      expect(savedPatch?.stash_sync_tabs).toEqual([])
-    })
+      // Re-open and press / to focus Find in stash; popover must dismiss
+      fireEvent.click(chip)
+      await screen.findByRole('dialog', { name: /Synced stash tabs/i })
+      fireEvent.keyDown(window, { key: '/' })
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: /Synced stash tabs/i })).toBeNull())
+    } finally {
+      off()
+    }
+  })
+
+  it('keeps looking strip active during discovery when apply returns none (e.g. non-Ange support gems only)', async () => {
+    window.poe2desktop.currencyTab.look = vi.fn()
+      .mockResolvedValueOnce({ ok: true, ready: false, state: 'none', total: 0 })
+      .mockResolvedValueOnce({ ok: true, ready: true, state: 'ready', total: 2, count: 2 })
+    window.poe2desktop.currencyTab.apply = vi.fn(async () => ({
+      ok: true, state: 'none', tab: null, tabs: [], at: null, changed: {}, previous: {},
+    }))
+
+    render(<StashView league="LeagueDiscoverNonAnge" />)
+    const pubBtn = await screen.findByRole('button', { name: /I've made it public/i })
+    fireEvent.click(pubBtn)
+
+    await waitFor(() => expect(window.poe2desktop.currencyTab.apply).toHaveBeenCalledTimes(1))
+    expect(screen.getByText(/Looking for your public stash tabs/i)).toBeTruthy()
   })
 
   it('inline Stash refresh button triggers both sales history fetch and incremental forced stash tab sync', async () => {
@@ -271,41 +280,16 @@ describe('StashView Currency stash tab auto-sync lifecycle', () => {
     })
   })
 
-  it('hides Tracked tabs chip during auth error and clears chip when cached reapply returns none', async () => {
+  it('hides tab chip during auth error and when no public tab is synced', async () => {
     window.poe2desktop.currencyTab.look = vi.fn(async () => ({ ok: false, error: 'auth', status: 401 }))
     const { unmount } = render(<StashView league="LeagueAuthHideChip" />)
     await screen.findByRole('button', { name: /Connect PoE account/i })
     expect(screen.queryByRole('button', { name: /Tracked tabs/i })).toBeNull()
     unmount()
 
-    const syncedAt = new Date().toISOString()
-    let savedTabs = ['Dump']
-    installApiMock({
-      '/api/status': () => ({ league: 'LeagueReapplyNone', session: { connected: true } }),
-      '/api/settings': (_url, init, body) => {
-        if ((init?.method || 'GET').toUpperCase() === 'PUT') savedTabs = body?.patch?.stash_sync_tabs || []
-        return { league: 'LeagueReapplyNone', reference: 'exalted', stash_sync_tabs: savedTabs }
-      },
-      '/api/capital': () => capitalPayload(capitalState, tabMeta),
-      '/api/sales': () => ({ rows: [], leagues: [] }),
-    })
-    tabMeta = { name: 'Dump', tabs: ['Dump'], at: syncedAt }
-    useStatus.setState({ capital: capitalPayload(capitalState, tabMeta) })
-    await useStatus.getState().loadSettings()
-    window.poe2desktop.currencyTab.look = vi.fn(async () => ({ ok: true, ready: true, state: 'ready', total: 10, count: 10 }))
-    window.poe2desktop.currencyTab.apply = vi.fn(async () => {
-      tabMeta = null
-      return { ok: true, state: 'none', tab: null, tabs: [], at: null, changed: {}, previous: {} }
-    })
-
-    render(<StashView league="LeagueReapplyNone" />)
-    const chip = await screen.findByRole('button', { name: /Dump ·/i })
-    fireEvent.click(chip)
-    fireEvent.click(await screen.findByRole('button', { name: /Remove Dump/i }))
-
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /I've made it public/i })).toBeTruthy()
-      expect(screen.queryByRole('button', { name: /Dump ·/i })).toBeNull()
-    })
+    window.poe2desktop.currencyTab.look = vi.fn(async () => ({ ok: true, ready: false, state: 'none', total: 0 }))
+    render(<StashView league="LeagueNoneHideChip" />)
+    await screen.findByRole('button', { name: /I've made it public/i })
+    expect(screen.queryByRole('button', { name: /Tracked tabs/i })).toBeNull()
   })
 })

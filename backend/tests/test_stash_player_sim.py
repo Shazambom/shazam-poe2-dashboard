@@ -557,7 +557,7 @@ def test_story_multi_tab_dump_add_reapply_private_and_reopen() -> None:
     assert w.holdings()["divine"] == 13.0
     assert w.holdings()["essence-of-horror"] == 4.0
 
-    # Essence sale lands while Dump is tracked, then user makes Dump private (detach)
+    # Essence sale lands while Dump is tracked, then Dump empties/goes private -> auto-drops!
     w.advance(minutes=10)
     w.sell_item("essence-of-horror", 2)
     w.ingest_sales()
@@ -566,11 +566,9 @@ def test_story_multi_tab_dump_add_reapply_private_and_reopen() -> None:
     w.advance(minutes=10)
     w.tracked_tabs = ["Vault"]
     w.sync_tabs()
-    # Detached essence folds its +2 pending into manual holdings -> stays 6.0!
-    assert w.holdings()["essence-of-horror"] == 6.0
-    # Divine is still managed by Vault (0 in Vault, 3 pending -> wait: Dump left tracked_tabs
-    # so divine's source tab Dump departed -> divine detaches with 10 + 3 = 13!)
-    assert w.holdings()["divine"] == 13.0
+    # Previously synced slots in vanished Dump drop dynamically to 0 (zero ghost holdings).
+    assert "essence-of-horror" not in w.holdings()
+    assert "divine" not in w.holdings()
 
     # Later user makes Dump public again (with 13 div after collecting the 3) -> syncs cleanly
     w.advance(minutes=10)

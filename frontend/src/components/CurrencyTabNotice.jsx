@@ -1,122 +1,75 @@
-import { useEffect, useRef, useState } from 'react'
-import { addCustomTab, canManageTabs, cleanCustomTabs, removeCustomTab } from '../lib/currencyTab.js'
+import { useEffect, useId, useRef, useState } from 'react'
 import { relativeTime } from '../lib/sales.js'
 
-export function CurrencyTabChip({
-  notice,
-  status = 'idle',
-  desktop = false,
-  connected = false,
-  customTabs = [],
-  onChangeTabs,
-}) {
+export function CurrencyTabChip({ notice }) {
   const [open, setOpen] = useState(false)
-  const [draft, setDraft] = useState('')
   const wrapRef = useRef(null)
-  const inputRef = useRef(null)
-  const clean = cleanCustomTabs(customTabs)
+  const btnRef = useRef(null)
+  const popId = useId()
   const hasChip = notice?.kind === 'chip'
-  const show = canManageTabs({ desktop, connected, notice, status, customTabs: clean })
-  const isOpen = open && show
-
-  const close = () => { setOpen(false); setDraft('') }
+  if (!hasChip && open) setOpen(false)
+  const isOpen = open && hasChip
 
   useEffect(() => {
     if (!isOpen) return
-    inputRef.current?.focus()
-    const onDown = (e) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target)) { setOpen(false); setDraft('') }
+    const dismissIfOutside = (e) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false)
     }
-    const onKey = (e) => { if (e.key === 'Escape') { setOpen(false); setDraft('') } }
-    document.addEventListener('mousedown', onDown)
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        setOpen(false)
+        btnRef.current?.focus()
+      }
+    }
+    document.addEventListener('mousedown', dismissIfOutside)
+    document.addEventListener('focusin', dismissIfOutside)
     window.addEventListener('keydown', onKey)
     return () => {
-      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('mousedown', dismissIfOutside)
+      document.removeEventListener('focusin', dismissIfOutside)
       window.removeEventListener('keydown', onKey)
     }
   }, [isOpen])
 
-  if (!show) return null
+  if (!hasChip) return null
 
-  const trimmed = draft.trim()
-  const isDup = Boolean(trimmed) && clean.some((t) => t.toLowerCase() === trimmed.toLowerCase())
-
-  const submit = () => {
-    if (!trimmed || isDup) return
-    const next = addCustomTab(clean, trimmed)
-    if (next.length !== clean.length) onChangeTabs?.(next)
-    setDraft('')
-  }
-
-  const remove = (name) => {
-    const next = removeCustomTab(clean, name)
-    if (next.length !== clean.length) onChangeTabs?.(next)
-  }
-
-  const syncedTabs = hasChip ? (notice.tabs || [notice.name]) : []
-  const chipTitle = hasChip
-    ? `Synced from: ${syncedTabs.join(', ')} — click to manage tracked tabs`
-    : 'Configure extra public stash tabs to auto-sync'
+  const rawTabs = Array.isArray(notice.tabs) && notice.tabs.length ? notice.tabs : [notice.name]
+  const syncedTabs = rawTabs.length > 1
+    ? [rawTabs[0], ...rawTabs.slice(1).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))]
+    : rawTabs
+  const chipTitle = `Synced from: ${syncedTabs.join(', ')}`
 
   return (
     <span className="stash-tabs-wrap" ref={wrapRef}>
       <button
+        ref={btnRef}
         type="button"
-        className="ws-chip find"
+        className="ws-chip stash-tabs-btn"
         title={chipTitle}
+        aria-haspopup="dialog"
         aria-expanded={isOpen}
-        onClick={() => (isOpen ? close() : setOpen(true))}
+        aria-controls={isOpen ? popId : undefined}
+        onClick={() => setOpen((v) => !v)}
       >
-        {hasChip ? (
-          <>
-            <i className={`dot ${notice.stale ? 'stale' : 'ok'}`} aria-hidden="true" />
-            {notice.label} · {relativeTime(notice.at)}
-          </>
-        ) : (
-          clean.length > 0 ? `Tracked tabs · ${clean.length}` : 'Tracked tabs'
-        )}
+        <i className={`dot ${notice.stale ? 'stale' : 'ok'}`} aria-hidden="true" />
+        {notice.label} · {relativeTime(notice.at)}
+        <svg className="stash-chev" viewBox="0 0 10 10" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+          <path d="M2 3.5 5 6.5 8 3.5" />
+        </svg>
       </button>
       {isOpen && (
-        <div className="stash-tabs-pop" role="dialog" aria-label="Tracked stash tabs">
-          <p className="hint stash-tabs-note">
-            Currency and league specialty tabs sync automatically.
-          </p>
-          {syncedTabs.length > 0 && (
-            <div className="stash-tabs-synced">
-              <span className="muted">Synced:</span> {syncedTabs.join(', ')}
-            </div>
-          )}
-          <div className="stash-tabs-label">Extra public tab names</div>
-          {clean.length > 0 && (
-            <div className="stash-tabs-list">
-              {clean.map((name) => (
-                <span key={name} className="ws-chip stash-tab-pill">
-                  <span className="stash-tab-name" title={name}>{name}</span>
-                  <button
-                    type="button"
-                    className="stash-tab-rm"
-                    aria-label={`Remove ${name}`}
-                    title={`Remove ${name}`}
-                    onClick={() => remove(name)}
-                  >
-                    ×
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
-          <div className="stash-tabs-add">
-            <input
-              ref={inputRef}
-              type="text"
-              value={draft}
-              placeholder="Add tab name…"
-              aria-label="Custom stash tab name"
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); submit() } }}
-            />
-            <button type="button" className="btn small" disabled={!trimmed || isDup} onClick={submit}>Add</button>
+        <div id={popId} className="stash-tabs-pop" role="dialog" aria-label="Synced stash tabs">
+          <div className="stash-tabs-head">Synced tabs ({syncedTabs.length})</div>
+          <div className="stash-tabs-list">
+            {syncedTabs.map((name) => (
+              <span key={name} className="stash-tab-pill">
+                <span className="stash-tab-name" title={name}>{name}</span>
+              </span>
+            ))}
           </div>
+          <p className="stash-tabs-note">
+            Syncs unpriced Currency Exchange items from public tabs. Make a tab private or set a tab price in-game to exclude it.
+          </p>
         </div>
       )}
     </span>

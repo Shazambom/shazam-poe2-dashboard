@@ -13,10 +13,12 @@ const require = createRequire(import.meta.url)
 const { parseProfileAccount, makeAccountResolver } = require('../src/trade/account.js')
 const {
   tabQuery,
+  supportGemQuery,
   projectTabRows,
   makeCurrencyTabReader,
   TAB_SPARE,
   MAX_TAB_IDS,
+  MAX_GEM_IDS,
 } = require('../src/trade/currencytab.js')
 
 const ID = (i) => i.toString(16).padStart(64, '0')
@@ -33,6 +35,8 @@ const rawItem = (id, {
   price = null,
   identified = true,
   sockets = undefined,
+  support = undefined,
+  corrupted = undefined,
   indexed = '2026-12-23T22:10:03Z',
   icon = 'https://web.poecdn.com/gen/image/abc/Exalt.png',
 } = {}) => ({
@@ -55,6 +59,8 @@ const rawItem = (id, {
     maxStackSize,
     identified,
     ...(sockets !== undefined ? { sockets } : {}),
+    ...(support !== undefined ? { support } : {}),
+    ...(corrupted !== undefined ? { corrupted } : {}),
     icon,
     explicitMods: ['SHOULD_NOT_PASS'],
   },
@@ -131,13 +137,20 @@ test('account resolver persists handle and falls back when /my-account 401s whil
   assert.equal(res4.error, 'auth')
 })
 
-test('projectTabRows keeps only unpriced currency items and strips all sensitive fields', () => {
+test('projectTabRows keeps unpriced currency, uncut gems, and uncorrupted support gems while stripping sensitive fields', () => {
   const { rows, missingIds } = projectTabRows(
     {
       result: [
         rawItem(ID(1)),
         // Frame 0 stacked boss key in Fragment tab (Head of the King 4/1) MUST be kept!
         rawItem(ID(8), { stash: '24', x: 4, y: 2, typeLine: 'Head of the King', baseType: 'Head of the King', frameType: 0, stackSize: 4, maxStackSize: 1 }),
+        // Frame 5 Uncut Gem (stackSize & maxStackSize null on wire) MUST be kept with qty=1, max=0!
+        rawItem(ID(10), { stash: 'Gems', x: 1, y: 1, typeLine: 'Uncut Skill Gem (Level 20)', baseType: 'Uncut Skill Gem (Level 20)', frameType: 5, stackSize: null, maxStackSize: null }),
+        // Frame 4 uncorrupted Lineage Support Gem MUST be kept with qty=1, max=0!
+        rawItem(ID(11), { stash: 'Gems', x: 2, y: 1, typeLine: "Rakiata's Flow", baseType: "Rakiata's Flow", frameType: 4, stackSize: null, maxStackSize: null, support: true }),
+        // Frame 4 corrupted support gem and active skill gem MUST be dropped!
+        rawItem(ID(12), { stash: 'Gems', x: 3, y: 1, typeLine: "Rakiata's Flow", baseType: "Rakiata's Flow", frameType: 4, stackSize: null, maxStackSize: null, support: true, corrupted: true }),
+        rawItem(ID(13), { stash: 'Gems', x: 4, y: 1, typeLine: 'Spark', baseType: 'Spark', frameType: 4, stackSize: null, maxStackSize: null, support: false }),
         // Frame 0 unstackable normal white amulet (maxStackSize null) MUST be dropped!
         rawItem(ID(9), { frameType: 0, typeLine: 'Lunar Amulet', baseType: 'Lunar Amulet', stackSize: null, maxStackSize: null }),
         rawItem(ID(2), { frameType: 2, name: 'Wrath Heart', typeLine: 'Lunar Amulet', baseType: 'Lunar Amulet', stackSize: null, maxStackSize: null }),
@@ -148,10 +161,10 @@ test('projectTabRows keeps only unpriced currency items and strips all sensitive
         { id: ID(7), gone: true },
       ],
     },
-    [ID(1), ID(8), ID(9), ID(2), ID(3), ID(4), ID(5), ID(6), ID(7)],
+    [ID(1), ID(8), ID(10), ID(11), ID(12), ID(13), ID(9), ID(2), ID(3), ID(4), ID(5), ID(6), ID(7)],
   )
   assert.equal(missingIds.length, 0, 'null and gone:true are accepted as gone, not omitted')
-  assert.equal(rows.length, 2)
+  assert.equal(rows.length, 4)
   assert.deepEqual(rows[0], {
     stash: 'Vault',
     x: 6,
@@ -168,6 +181,14 @@ test('projectTabRows keeps only unpriced currency items and strips all sensitive
   assert.equal(rows[1].frame, 0)
   assert.equal(rows[1].qty, 4)
   assert.equal(rows[1].max, 1)
+  assert.equal(rows[2].base, 'Uncut Skill Gem (Level 20)')
+  assert.equal(rows[2].frame, 5)
+  assert.equal(rows[2].qty, 1)
+  assert.equal(rows[2].max, 0)
+  assert.equal(rows[3].base, "Rakiata's Flow")
+  assert.equal(rows[3].frame, 4)
+  assert.equal(rows[3].qty, 1)
+  assert.equal(rows[3].max, 0)
   assert.doesNotMatch(JSON.stringify(rows), /SecretPlayer|HeroChar|WHISPER|HIDEOUT|SHOULD_NOT_PASS/)
 })
 
@@ -192,6 +213,20 @@ test('tabQuery builds exact verified payload and is the only query builder omitt
   assert.deepEqual(qDefault.query.filters.misc_filters, { filters: { stack_size: { min: 1 } } })
   assert.equal(qDefault.query.filters.type_filters, undefined)
   assert.deepEqual(qDefault.sort, { indexed: 'desc' })
+
+  const qGem = supportGemQuery('Exile#1234')
+  assert.deepEqual(qGem, {
+    query: {
+      status: { option: 'any' },
+      filters: {
+        type_filters: { filters: { category: { option: 'gem.supportgem' } } },
+        misc_filters: { filters: { corrupted: { option: 'false' } } },
+        trade_filters: { filters: { account: { input: 'Exile#1234' }, sale_type: { option: 'unpriced' } } },
+      },
+    },
+    sort: { indexed: 'desc' },
+  })
+  assert.equal(MAX_GEM_IDS, 100)
 
   const tradeDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../src/trade')
   const anyStatusFiles = readdirSync(tradeDir)
@@ -277,13 +312,20 @@ function simHarness({
         if (searchStatus !== 200) {
           return { status: searchStatus, headers: {}, body: '' }
         }
-        const ss = req.body?.query?.filters?.misc_filters?.filters?.stack_size || {}
-        const minS = ss.min ?? 1
-        const maxS = ss.max ?? Infinity
-        const filtered = store.filter((e) => {
-          const q = e.item.stackSize
-          return Number.isFinite(q) && q >= minS && q <= maxS
-        })
+        const cat = req.body?.query?.filters?.type_filters?.filters?.category?.option
+        let filtered
+        if (cat === 'gem.supportgem') {
+          filtered = store.filter((e) => e.item.frameType === 4 && e.item.support === true && e.item.corrupted !== true)
+        } else {
+          const ss = req.body?.query?.filters?.misc_filters?.filters?.stack_size || {}
+          const minS = ss.min ?? 1
+          const maxS = ss.max ?? Infinity
+          filtered = store.filter((e) => {
+            if (e.item.frameType === 4) return false
+            const q = e.item.stackSize ?? (e.item.frameType === 5 ? 1 : NaN)
+            return Number.isFinite(q) && q >= minS && q <= maxS
+          })
+        }
         const sort = req.body?.sort || { indexed: 'desc' }
         const sorted = [...filtered].sort((a, b) => {
           if (sort.stack_size) {
@@ -371,7 +413,7 @@ test('42-item tab uses 1 search + 5 sequential fetches at spare 0.7 and awaits b
   assert.equal(res.total, 42)
   assert.equal(res.rows, undefined, 'raw rows stay in main memory and never cross IPC')
   const st = h.stats()
-  assert.equal(st.searchCount, 1)
+  assert.equal(st.searchCount, 2, '1 stackable search + 1 support-gem companion search')
   assert.equal(st.fetchCount, 5)
   assert.equal(st.maxInFlight, 1)
   assert.equal(st.observeRaceDetected, false)
@@ -404,7 +446,7 @@ test('101..200 items runs desc+asc union without duplicate fetches; >200 stops a
   assert.equal(r.ready, true)
   assert.equal(r.total, 147)
   assert.equal(r.count, 147)
-  assert.ok(h.stats().searchCount <= 4, `expected <=4 searches to avoid 15:60 stall, got ${h.stats().searchCount}`)
+  assert.ok(h.stats().searchCount <= 5, `expected <=5 searches (<=4 stackable + 1 gem), got ${h.stats().searchCount}`)
   assert.equal(h.stats().fetchCount, 15, 'must fetch each of the 147 items exactly once (15 batches)')
 
   const app = await h.sync.apply({ league: 'CoW' })
@@ -462,7 +504,7 @@ test('incremental 10-min poll uses 1 search + 1 fetch when 0..9 stacks change (e
   assert.equal(r2.ok, true)
   assert.equal(r2.ready, true)
   assert.equal(r2.total, 147)
-  assert.equal(h.stats().searchCount, 1, 'incremental poll must cost exactly 1 search')
+  assert.equal(h.stats().searchCount, 2, 'incremental poll costs 1 stackable search + 1 gem check')
   assert.equal(h.stats().fetchCount, 1, 'incremental poll must stop after batch 1 (1 fetch)')
 
   await h.sync.apply({ league: 'CoW' })
@@ -492,8 +534,8 @@ test('stack deletion or tab made private triggers ID-set diff reusing cached row
   assert.equal(r2.ok, true)
   assert.equal(r2.ready, true)
   assert.equal(r2.total, 44)
-  // Because 44 <= 50, Search 1 (indexed desc) ALREADY returned all 44 surviving IDs!
-  assert.equal(h.stats().searchCount, 1)
+  // Because 44 <= 50, Search 1 (indexed desc) ALREADY returned all 44 surviving IDs (+1 gem check)!
+  assert.equal(h.stats().searchCount, 2)
   assert.equal(h.stats().fetchCount, 1, 'must reuse cached surviving rows without re-fetching all 5 batches')
 
   await h.sync.apply({ league: 'CoW' })
@@ -512,7 +554,7 @@ test('stack deletion or tab made private triggers ID-set diff reusing cached row
   assert.equal(r3.ok, true)
   assert.equal(r3.ready, true)
   assert.equal(r3.total, 130)
-  assert.ok(h2.stats().searchCount <= 5, `expected <=5 searches for ID-diff, got ${h2.stats().searchCount}`)
+  assert.ok(h2.stats().searchCount <= 6, `expected <=6 searches for ID-diff + gem check, got ${h2.stats().searchCount}`)
   assert.equal(h2.stats().fetchCount, 1, 'ID-diff must reuse cached rows and cost only 1 prefix fetch')
   await h2.sync.apply({ league: 'CoW' })
   assert.equal(h2.posted[1].body.rows.length, 130)
@@ -563,7 +605,7 @@ test('local budget refusals retry up to deadline; real 429 stops immediately and
   const r2 = await h429.sync.look({ league: 'CoW' })
   assert.equal(r2.ok, true)
   assert.equal(r2.ready, true)
-  assert.equal(h429.stats().searchCount, 1, 'resume must reuse kept search without spending another search')
+  assert.equal(h429.stats().searchCount, 2, 'resume reuses kept stackable search and runs only the 1 gem companion search')
   assert.equal(h429.stats().fetchCount, 4, 'only the 2 remaining batches (10 + 5) were fetched')
 })
 
@@ -614,7 +656,7 @@ test('edge boundary reuse avoids duplicate asc searches when >=50 single-stack i
   const r = await h.sync.look({ league: 'CoW' })
   assert.equal(r.ok, true)
   assert.equal(r.count, 150)
-  assert.ok(h.stats().searchCount <= 4, `expected <=4 searches with edge reuse, got ${h.stats().searchCount}`)
+  assert.ok(h.stats().searchCount <= 5, `expected <=5 searches with edge reuse + gem check, got ${h.stats().searchCount}`)
 })
 
 test('apply({ reuse: true }) does not expire an unconsumed apply({ reuse: false }) and 401 during prefix resets account', async () => {
@@ -818,4 +860,161 @@ test('server-capped total=100 (even without inexact flag) never drops the middle
   assert.equal(rCrowd.ok, true)
   assert.equal(rCrowd.ready, false)
   assert.equal(rCrowd.state, 'crowded')
+})
+
+test('companion support-gem pass syncs Lineage gems alongside stackables, handles gem-only stashes, and degrades safely > 100 gems', async () => {
+  const clock = { t: 1700000000000 }
+  const gemA = rawItem(ID(5001), {
+    stash: 'Gems',
+    x: 0,
+    y: 0,
+    typeLine: "Rakiata's Flow",
+    baseType: "Rakiata's Flow",
+    frameType: 4,
+    stackSize: null,
+    maxStackSize: null,
+    support: true,
+    indexed: '2026-12-23T20:00:00Z',
+  })
+  const gemB = rawItem(ID(5002), {
+    stash: 'Gems',
+    x: 1,
+    y: 0,
+    typeLine: "Uhtred's Constellation",
+    baseType: "Uhtred's Constellation",
+    frameType: 4,
+    stackSize: null,
+    maxStackSize: null,
+    support: true,
+    indexed: '2026-12-23T20:05:00Z',
+  })
+  const orb = rawItem(ID(1), { stash: 'Vault', x: 6, y: 0, stackSize: 50, indexed: '2026-12-23T19:50:00Z' })
+  const uncut = rawItem(ID(2), {
+    stash: 'Gems',
+    x: 5,
+    y: 0,
+    typeLine: 'Uncut Skill Gem (Level 20)',
+    baseType: 'Uncut Skill Gem (Level 20)',
+    frameType: 5,
+    stackSize: null,
+    maxStackSize: null,
+    indexed: '2026-12-23T19:55:00Z',
+  })
+
+  // 1. Combined stackables + Lineage gems + Uncut gem
+  const h = simHarness({ items: [orb, uncut, gemA, gemB], clock })
+  const r1 = await h.sync.look({ league: 'CoW' })
+  assert.equal(r1.ok, true)
+  assert.equal(r1.ready, true)
+  assert.equal(r1.total, 4)
+  await h.sync.apply({ league: 'CoW' })
+  const bases1 = h.posted[0].body.rows.map((r) => r.base).sort()
+  assert.deepEqual(bases1, ['Exalted Orb', "Rakiata's Flow", "Uhtred's Constellation", 'Uncut Skill Gem (Level 20)'])
+
+  // 2. Unchanged incremental poll reuses cached gem rows with 0 gem fetches!
+  clock.t += 10 * 60_000
+  h.resetCounts()
+  const r2 = await h.sync.look({ league: 'CoW' })
+  assert.equal(r2.ok, true)
+  assert.equal(r2.total, 4)
+  assert.equal(h.stats().fetchCount, 1, 'only stackable prefix fetch; 0 fetches for unchanged gems')
+
+  // 3. Removing one Lineage gem drops it cleanly on next poll
+  clock.t += 10 * 60_000
+  h.setStore([orb, uncut, gemA])
+  const r3 = await h.sync.look({ league: 'CoW' })
+  assert.equal(r3.ok, true)
+  assert.equal(r3.total, 3)
+  await h.sync.apply({ league: 'CoW' })
+  const bases3 = h.posted[1].body.rows.map((r) => r.base).sort()
+  assert.deepEqual(bases3, ['Exalted Orb', "Rakiata's Flow", 'Uncut Skill Gem (Level 20)'])
+
+  // 4. Stash with ONLY Lineage gems (0 stackables) still returns ready (not none!)
+  const hGemOnly = simHarness({ items: [gemA], clock })
+  const rGemOnly = await hGemOnly.sync.look({ league: 'CoW' })
+  assert.equal(rGemOnly.ok, true)
+  assert.equal(rGemOnly.ready, true)
+  assert.equal(rGemOnly.total, 1)
+
+  // 5. >100 unpriced support gems sets gems_truncated=true without breaking stackable sync or wiping gem cache
+  const manyGems = Array.from({ length: 105 }, (_, i) => rawItem(ID(6000 + i), {
+    stash: 'GemDump',
+    x: i % 12,
+    y: Math.floor(i / 12),
+    typeLine: 'Heightened Curse',
+    baseType: 'Heightened Curse',
+    frameType: 4,
+    stackSize: null,
+    maxStackSize: null,
+    support: true,
+    indexed: new Date(Date.parse('2026-12-23T18:00:00Z') + i * 1000).toISOString(),
+  }))
+  const logs = []
+  const hMany = simHarness({ items: [orb, ...manyGems], clock, log: (l) => logs.push(l) })
+  const rMany = await hMany.sync.look({ league: 'CoW' })
+  assert.equal(rMany.ok, true)
+  assert.equal(rMany.ready, true)
+  assert.equal(rMany.total, 1)
+  await hMany.sync.apply({ league: 'CoW' })
+  assert.equal(hMany.posted[0].body.gems_truncated, true, 'crowded gem pass must signal gems_truncated to preserve synced gems')
+  assert.ok(logs.some((l) => /gems-crowded=105/.test(l)), `expected gems-crowded log, got: ${logs.join('; ')}`)
+
+  // 6. Gem-only stash with >100 support gems returns state='crowded' (NOT 'none'!)
+  const hGemOnlyCrowded = simHarness({ items: manyGems, clock })
+  const rGemCrowd = await hGemOnlyCrowded.sync.look({ league: 'CoW' })
+  assert.equal(rGemCrowd.ok, true)
+  assert.equal(rGemCrowd.ready, false)
+  assert.equal(rGemCrowd.state, 'crowded')
+
+  // 7. Server-capped total=100 (disjoint 50+50) on 120 support gems detects truncation instead of dropping middle 20
+  const gems120 = Array.from({ length: 120 }, (_, i) => rawItem(ID(7000 + i), {
+    stash: 'GemDump',
+    x: i % 12,
+    y: Math.floor(i / 12),
+    typeLine: "Rakiata's Flow",
+    baseType: "Rakiata's Flow",
+    frameType: 4,
+    stackSize: null,
+    maxStackSize: null,
+    support: true,
+    indexed: new Date(Date.parse('2026-12-23T18:00:00Z') + i * 1000).toISOString(),
+  }))
+  const hGemCap = simHarness({ items: [orb, ...gems120], totalCap: 100, capInexact: false, clock })
+  const rGemCap = await hGemCap.sync.look({ league: 'CoW' })
+  assert.equal(rGemCap.ok, true)
+  await hGemCap.sync.apply({ league: 'CoW' })
+  assert.equal(hGemCap.posted[0].body.gems_truncated, true, 'disjoint 50+50 at total=100 must signal gems_truncated')
+
+  // 8. Incremental poll with 60 unchanged support gems skips asc search (only 2 searches total: 1 stack + 1 gem desc)
+  const gems60 = gems120.slice(0, 60)
+  const h60 = simHarness({ items: [orb, ...gems60], clock })
+  assert.equal((await h60.sync.look({ league: 'CoW' })).total, 61)
+  await h60.sync.apply({ league: 'CoW' })
+  clock.t += 10 * 60_000
+  h60.resetCounts()
+  const r60Inc = await h60.sync.look({ league: 'CoW' })
+  assert.equal(r60Inc.ok, true)
+  assert.equal(r60Inc.total, 61)
+  assert.equal(h60.stats().searchCount, 2, 'unchanged 60-gem poll must skip asc gem search')
+  assert.equal(h60.stats().fetchCount, 1, 'unchanged 60-gem poll must spend 0 gem fetches')
+
+  // 9. After FULL_SYNC_MS (3h), cached gem rows expire and re-fetch (picking up a renamed stash tab)
+  clock.t += 3 * 60 * 60_000 + 1000
+  const renamedGem = rawItem(ID(7000), {
+    stash: 'RenamedGems',
+    x: 0,
+    y: 0,
+    typeLine: "Rakiata's Flow",
+    baseType: "Rakiata's Flow",
+    frameType: 4,
+    stackSize: null,
+    maxStackSize: null,
+    support: true,
+    indexed: '2026-12-23T18:00:00Z',
+  })
+  h60.setStore([orb, renamedGem, ...gems60.slice(1)])
+  const r60Full = await h60.sync.look({ league: 'CoW' })
+  assert.equal(r60Full.ok, true)
+  await h60.sync.apply({ league: 'CoW' })
+  assert.ok(h60.posted[1].body.rows.some((r) => r.stash === 'RenamedGems'), '3h full refresh must re-fetch gem rows')
 })

@@ -449,14 +449,13 @@ def test_currency_sync_meta_persists_multiple_tabs_and_stays_compatible_with_leg
     assert legacy == {"name": "Vault", "tabs": ["Vault"], "at": t0.isoformat()}
 
 
-def test_http_endpoint_uses_saved_stash_sync_tabs_setting_outside_graph_cache():
+def test_http_endpoint_auto_syncs_normal_dump_tab_with_zero_config_and_tolerates_legacy_setting():
     from app import main, settings
 
-    assert settings.DEFAULTS["stash_sync_tabs"] == []
-    assert "stash_sync_tabs" in main.SETTINGS_OUTSIDE_THE_GRAPH
+    assert "stash_sync_tabs" not in settings.DEFAULTS
+    assert "stash_sync_tabs" not in main.SETTINGS_OUTSIDE_THE_GRAPH
 
     t0 = datetime.now(UTC) - timedelta(minutes=5)
-    orig_tabs = settings.get_settings().get("stash_sync_tabs", [])
     dump_rows = [
         {
             "stash": "Dump",
@@ -477,29 +476,17 @@ def test_http_endpoint_uses_saved_stash_sync_tabs_setting_outside_graph_cache():
         "force": False,
         "server_time": None,
     }
+    orig_settings = db.kv_get("settings")
     try:
-        with (
-            _patched_registry(
-                [("exalted", "Exalted Orb"), ("chaos", "Chaos Orb")],
-                {"exalted": "Currency", "chaos": "Currency"},
-            ),
-            patch.object(arbitrage, "invalidate_caches") as inv,
+        # Legacy persisted stash_sync_tabs in user.sqlite must be tolerated cleanly without error
+        db.kv_set("settings", {**(orig_settings or {}), "stash_sync_tabs": ["OldTab"]})
+        assert isinstance(settings.get_settings(), dict)
+
+        with _patched_registry(
+            [("exalted", "Exalted Orb"), ("chaos", "Chaos Orb")],
+            {"exalted": "Currency", "chaos": "Currency"},
         ):
-            # Without custom tab configured, Dump is ignored (none)
-            settings.save_settings({"stash_sync_tabs": []})
-            r0 = client.post("/api/capital/tab", json=body)
-            assert r0.status_code == 200
-            assert r0.json()["state"] == "none"
-
-            # Saving stash_sync_tabs via PUT /api/settings does NOT invalidate route/graph caches
-            rp = client.put(
-                "/api/settings", json={"patch": {"stash_sync_tabs": ["Dump"]}}
-            )
-            assert rp.status_code == 200
-            assert rp.json()["stash_sync_tabs"] == ["Dump"]
-            assert inv.call_count == 0
-
-            # Now POST /api/capital/tab syncs Dump and surfaces tabs=['Dump']
+            # Normal Dump tab auto-syncs immediately with zero configuration!
             r1 = client.post("/api/capital/tab", json=body)
             assert r1.status_code == 200
             d1 = r1.json()
@@ -508,20 +495,14 @@ def test_http_endpoint_uses_saved_stash_sync_tabs_setting_outside_graph_cache():
             assert d1["auto_tabs"] == []
             assert d1["changed"] == {"chaos": 15.0}
 
-            # Cached reapply (reapply=True) must preserve original synced_at instead of advancing to now
-            first_at = d1["at"]
-            r2 = client.post("/api/capital/tab", json={**body, "reapply": True})
-            assert r2.status_code == 200
-            assert r2.json()["at"] == first_at
-
-            # Removing the last custom tab + reapply=True clears stale sync metadata
-            settings.save_settings({"stash_sync_tabs": []})
-            r3 = client.post("/api/capital/tab", json={**body, "reapply": True})
-            assert r3.status_code == 200
-            assert r3.json()["state"] == "none"
-            assert db.currency_sync_meta(LEAGUE) is None
+            # All tabs disappearing (rows=[]) returns state='none' and preserves holdings
+            r_none = client.post("/api/capital/tab", json={**body, "rows": []})
+            assert r_none.status_code == 200
+            assert r_none.json()["state"] == "none"
+            assert db.get_capital()["chaos"] == 15.0
     finally:
-        settings.save_settings({"stash_sync_tabs": orig_tabs})
+        db.kv_set("settings", orig_settings)
+        settings.forget_youngest()
 
 
 def test_disappeared_managed_items_clear_while_uncollected_sales_private_tabs_and_gems_survive():
@@ -622,26 +603,27 @@ def test_disappeared_managed_items_clear_while_uncollected_sales_private_tabs_an
     )
     assert db.get_capital()["divine"] == 7.0
 
-    # If Dump is removed (reapply=True passes managed=None and Dump is no longer in tabs),
-    # chaos from Dump is NOT wiped!
+    # When Dump empties/disappears while Vault remains synced, chaos from Dump drops dynamically to 0,
+    # while untracked manual holdings (atziris-communion, expedition-logbook) stay untouched!
     db.capital_from_tab(
         LEAGUE,
         "Vault",
         {"divine": (7, _iso(t0 + timedelta(minutes=8))), "exalted": (100, _iso(t0))},
         tabs=["Vault"],
         slot_tabs={"divine": ["Vault"], "exalted": ["Vault"]},
-        managed=None,
-        preserve_synced_at=True,
+        managed=managed,
         now_dt=t0 + timedelta(minutes=10),
     )
-    assert db.get_capital()["chaos"] == 20.0
+    assert "chaos" not in db.get_capital()
     assert db.get_capital()["atziris-communion"] == 1.0
     assert db.get_capital()["expedition-logbook"] == 4.0
 
 
-def test_legacy_state_without_slot_tabs_clears_only_when_all_previous_tabs_stay_synced():
+def test_legacy_state_without_slot_tabs_drops_absent_synced_slots_cleanly():
     t0 = datetime(2026, 12, 26, 1, 0, tzinfo=UTC)
-    db.set_capital({"exalted": 100, "divine": 10, "essence-of-horror": 3})
+    db.set_capital(
+        {"exalted": 100, "divine": 10, "essence-of-horror": 3, "mirror-shard": 2}
+    )
     db.kv_set(
         SYNC_KEY,
         {
@@ -660,42 +642,18 @@ def test_legacy_state_without_slot_tabs_clears_only_when_all_previous_tabs_stay_
             },
         },
     )
-    # EssTab is now missing (made private) -> neither divine nor essence-of-horror wiped via legacy fallback
-    db.capital_from_tab(
+    # Previously synced slots absent from the next sync drop to 0; manual mirror-shard stays untouched.
+    r = db.capital_from_tab(
         LEAGUE,
         "Vault",
         {"exalted": (100, _iso(t0))},
         tabs=["Vault"],
         now_dt=t0 + timedelta(minutes=1),
     )
-    assert db.get_capital()["essence-of-horror"] == 3.0
-    assert db.get_capital()["divine"] == 10.0
-
-    # Reset legacy state where both tabs stay synced -> absent essence-of-horror clears!
-    db.kv_set(
-        SYNC_KEY,
-        {
-            "last_league": LEAGUE,
-            "by_league": {
-                LEAGUE: {
-                    "tab_name": "Vault",
-                    "tabs": ["Vault", "EssTab"],
-                    "synced_at": t0.isoformat(),
-                    "slots": {"exalted": 100.0, "essence-of-horror": 3.0},
-                }
-            },
-        },
-    )
-    r = db.capital_from_tab(
-        LEAGUE,
-        "Vault",
-        {"exalted": (100, _iso(t0))},
-        tabs=["Vault", "EssTab"],
-        now_dt=t0 + timedelta(minutes=2),
-    )
-    assert "essence-of-horror" not in db.get_capital()
+    cap = db.get_capital()
+    assert cap == {"exalted": 100.0, "mirror-shard": 2.0}
+    assert r["changed"]["divine"] == 0.0
     assert r["changed"]["essence-of-horror"] == 0.0
-    assert r["previous"]["essence-of-horror"] == 3.0
 
 
 def test_http_endpoint_clears_absent_currency_tab_item_but_preserves_lineage_gem_and_logbook():
@@ -791,10 +749,10 @@ def test_absent_managed_items_never_resurrect_historical_sales_and_zero_to_n_pre
     assert db.get_capital()["divine"] == 27.0
 
 
-def test_departed_tab_holdings_survive_even_when_currency_stays_in_managed():
+def test_departed_tab_slots_drop_dynamically_without_ghosts_and_reattach_on_return():
     t0 = datetime(2026, 12, 26, 3, 0, tzinfo=UTC)
     managed = {"exalted", "divine", "chaos"}
-    # Vault (Currency) has exalted=100; Vault 2 (second Currency tab) has divine=50; Dump has chaos=20.
+    # Vault has exalted=100; Vault 2 has divine=50; Dump has chaos=20 and head-of-the-king=4.
     db.capital_from_tab(
         LEAGUE,
         "Vault",
@@ -802,16 +760,27 @@ def test_departed_tab_holdings_survive_even_when_currency_stays_in_managed():
             "exalted": (100, _iso(t0)),
             "divine": (50, _iso(t0)),
             "chaos": (20, _iso(t0)),
+            "head-of-the-king": (4, _iso(t0)),
         },
         tabs=["Vault", "Vault 2", "Dump"],
-        slot_tabs={"exalted": ["Vault"], "divine": ["Vault 2"], "chaos": ["Dump"]},
+        slot_tabs={
+            "exalted": ["Vault"],
+            "divine": ["Vault 2"],
+            "chaos": ["Dump"],
+            "head-of-the-king": ["Dump"],
+        },
         managed=managed,
         now_dt=t0,
     )
-    assert db.get_capital() == {"exalted": 100.0, "divine": 50.0, "chaos": 20.0}
+    assert db.get_capital() == {
+        "exalted": 100.0,
+        "divine": 50.0,
+        "chaos": 20.0,
+        "head-of-the-king": 4.0,
+    }
 
-    # Vault 2 goes private AND Dump is removed while Vault stays public -> divine & chaos MUST survive!
-    db.capital_from_tab(
+    # Vault 2 and Dump empty/disappear while Vault stays public -> divine, chaos, and head-of-the-king drop to 0!
+    r_drop = db.capital_from_tab(
         LEAGUE,
         "Vault",
         {"exalted": (100, _iso(t0))},
@@ -820,9 +789,16 @@ def test_departed_tab_holdings_survive_even_when_currency_stays_in_managed():
         managed=managed,
         now_dt=t0 + timedelta(minutes=1),
     )
-    assert db.get_capital() == {"exalted": 100.0, "divine": 50.0, "chaos": 20.0}
+    assert db.get_capital() == {"exalted": 100.0}
+    assert r_drop["changed"] == {"divine": 0.0, "chaos": 0.0, "head-of-the-king": 0.0}
 
-    # Next routine live poll 10m later (still only Vault public) must STILL preserve them!
+    # Manual re-entry of an unmanaged currency after drop survives future syncs!
+    db.set_capital(
+        {"exalted": 100.0, "head-of-the-king": 3.0},
+        counted=["head-of-the-king"],
+        league=LEAGUE,
+        now_dt=t0 + timedelta(minutes=5),
+    )
     db.capital_from_tab(
         LEAGUE,
         "Vault",
@@ -832,9 +808,9 @@ def test_departed_tab_holdings_survive_even_when_currency_stays_in_managed():
         managed=managed,
         now_dt=t0 + timedelta(minutes=11),
     )
-    assert db.get_capital() == {"exalted": 100.0, "divine": 50.0, "chaos": 20.0}
+    assert db.get_capital() == {"exalted": 100.0, "head-of-the-king": 3.0}
 
-    # Once player moves divine into Vault again, it re-attaches and syncs normally.
+    # Once divine returns in Vault, it syncs normally again.
     db.capital_from_tab(
         LEAGUE,
         "Vault",
@@ -845,6 +821,243 @@ def test_departed_tab_holdings_survive_even_when_currency_stays_in_managed():
         now_dt=t0 + timedelta(minutes=16),
     )
     assert db.get_capital()["divine"] == 12.0
+
+
+def test_dynamic_dump_tab_source_changes_preserve_uncollected_merchant_proceeds():
+    """Trap 1 regression: moving currency across tabs (same qty) or collecting into a new tab
+    must not jump settled[c] to site_now and wipe uncollected Merchant proceeds."""
+    t0 = datetime(2026, 12, 26, 4, 0, tzinfo=UTC)
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"chaos": (82, _iso(t0))},
+        tabs=["Vault"],
+        slot_tabs={"chaos": ["Vault"]},
+        managed={"chaos"},
+        now_dt=t0,
+        server_time=_iso(t0),
+    )
+    # 42 Chaos uncollected in Merchant at t0+1m -> total 124
+    db.sales_ingest(LEAGUE, [_sale("m1", 42, "chaos", t0 + timedelta(minutes=1))])
+    assert db.get_capital(LEAGUE)["chaos"] == 124.0
+
+    # Player moves 10 Chaos from Vault into public Dump tab (total still 82, slot_tabs changed!)
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"chaos": (82, _iso(t0 + timedelta(minutes=2)))},
+        tabs=["Vault", "Dump"],
+        slot_tabs={"chaos": ["Dump", "Vault"]},
+        managed={"chaos"},
+        now_dt=t0 + timedelta(minutes=3),
+        server_time=_iso(t0 + timedelta(minutes=3)),
+    )
+    assert db.get_capital(LEAGUE)["chaos"] == 124.0
+
+    # Player collects the 42 Chaos into Dump at t0+4m (total 124), then sells +15 Chaos at t0+5m
+    db.sales_ingest(LEAGUE, [_sale("m2", 15, "chaos", t0 + timedelta(minutes=5))])
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"chaos": (124, _iso(t0 + timedelta(minutes=4)))},
+        tabs=["Vault", "Dump"],
+        slot_tabs={"chaos": ["Dump", "Vault"]},
+        managed={"chaos"},
+        now_dt=t0 + timedelta(minutes=6),
+        server_time=_iso(t0 + timedelta(minutes=6)),
+    )
+    # Must settle m1 (t0+1m <= t0+4m) and PRESERVE m2 (+15 at t0+5m > t0+4m) -> 139!
+    assert db.get_capital(LEAGUE)["chaos"] == 139.0
+
+
+def test_gems_truncated_preserves_previously_synced_lineage_gems_while_syncing_stackables():
+    t0 = datetime.now(UTC) - timedelta(minutes=10)
+    with _patched_registry(
+        [
+            ("exalted", "Exalted Orb"),
+            ("rakias-flow", "Rakiata's Flow"),
+        ],
+        {"exalted": "Currency", "rakias-flow": "Gems"},
+    ):
+        # Sync 1: Vault has 100 Exalted, Gems has 2 Rakiata's Flow
+        r1 = client.post(
+            "/api/capital/tab",
+            json={
+                "league": LEAGUE,
+                "rows": [
+                    {
+                        "stash": "Vault",
+                        "x": 6,
+                        "y": 0,
+                        "name": "Exalted Orb",
+                        "base": "Exalted Orb",
+                        "frame": 5,
+                        "qty": 100,
+                        "max": 20,
+                        "at": _iso(t0),
+                        "icon": None,
+                    },
+                    {
+                        "stash": "Gems",
+                        "x": 0,
+                        "y": 0,
+                        "name": "Rakiata's Flow",
+                        "base": "Rakiata's Flow",
+                        "frame": 4,
+                        "qty": 1,
+                        "max": 0,
+                        "at": _iso(t0),
+                        "icon": None,
+                    },
+                    {
+                        "stash": "Gems",
+                        "x": 1,
+                        "y": 0,
+                        "name": "Rakiata's Flow",
+                        "base": "Rakiata's Flow",
+                        "frame": 4,
+                        "qty": 1,
+                        "max": 0,
+                        "at": _iso(t0),
+                        "icon": None,
+                    },
+                ],
+            },
+        )
+        assert r1.status_code == 200
+        assert db.get_capital(LEAGUE) == {"exalted": 100.0, "rakias-flow": 2.0}
+
+        # Sync 2: Gem tab becomes crowded (>100 support gems -> gems_truncated=True, 0 gem rows posted)
+        # Vault updates 100 -> 120, and Rakiata's Flow MUST NOT be wiped to 0!
+        r2 = client.post(
+            "/api/capital/tab",
+            json={
+                "league": LEAGUE,
+                "gems_truncated": True,
+                "rows": [
+                    {
+                        "stash": "Vault",
+                        "x": 6,
+                        "y": 0,
+                        "name": "Exalted Orb",
+                        "base": "Exalted Orb",
+                        "frame": 5,
+                        "qty": 120,
+                        "max": 20,
+                        "at": _iso(t0 + timedelta(minutes=5)),
+                        "icon": None,
+                    }
+                ],
+            },
+        )
+        assert r2.status_code == 200
+        assert db.get_capital(LEAGUE) == {"exalted": 120.0, "rakias-flow": 2.0}
+
+
+def test_reappearing_specialty_tab_preserves_uncollected_sales_for_zero_tabs_currency():
+    """Angle B #3 regression: specialty tab empties (moving cur to zero_tabs), Merchant sale lands,
+    then specialty tab reappears without cur -> uncollected Merchant sale must NOT be wiped!"""
+    t0 = datetime(2026, 12, 26, 5, 0, tzinfo=UTC)
+    t1 = t0 + timedelta(minutes=10)
+    t2 = t0 + timedelta(minutes=20)
+    t3 = t0 + timedelta(minutes=30)
+
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"chaos": (100, _iso(t0)), "essence-of-horror": (3, _iso(t0))},
+        tabs=["Vault", "EssTab"],
+        slot_tabs={"chaos": ["Vault"], "essence-of-horror": ["EssTab"]},
+        managed={"chaos", "essence-of-horror", "essence-of-greed"},
+        now_dt=t0,
+        server_time=_iso(t0),
+    )
+    # EssTab empties and disappears -> essence-of-horror drops to 0 in zero_tabs, settled=t1
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"chaos": (100, _iso(t0))},
+        tabs=["Vault"],
+        slot_tabs={"chaos": ["Vault"]},
+        managed={"chaos"},
+        now_dt=t1,
+        server_time=_iso(t1),
+    )
+    assert "essence-of-horror" not in db.get_capital(LEAGUE)
+
+    # Uncollected Merchant sale of +4 essence-of-horror lands at t2 > t1
+    db.sales_ingest(LEAGUE, [_sale("eh1", 4, "essence-of-horror", t2)])
+    assert db.get_capital(LEAGUE)["essence-of-horror"] == 4.0
+
+    # EssTab reappears with a different essence (essence-of-greed=1, horror still 0 in tab)
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"chaos": (100, _iso(t0)), "essence-of-greed": (1, _iso(t3))},
+        tabs=["Vault", "EssTab"],
+        slot_tabs={"chaos": ["Vault"], "essence-of-greed": ["EssTab"]},
+        managed={"chaos", "essence-of-horror", "essence-of-greed"},
+        now_dt=t3,
+        server_time=_iso(t3),
+    )
+    assert db.get_capital(LEAGUE)["essence-of-horror"] == 4.0
+
+
+def test_add_bar_delta_on_dropped_zero_tabs_currency_restores_manual_holding():
+    """Angle A #5 / C #3 regression: re-entering a dropped unmanaged non-CASH currency via the
+    Add bar (`deltas`, `counted=[]`) when pending=0 removes it from zero_tabs cleanly."""
+    t0 = datetime(2026, 12, 26, 6, 0, tzinfo=UTC)
+    t1 = t0 + timedelta(minutes=10)
+    t2 = t0 + timedelta(minutes=20)
+    t3 = t0 + timedelta(minutes=30)
+
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"chaos": (100, _iso(t0)), "head-of-the-king": (4, _iso(t0))},
+        tabs=["Vault", "Dump"],
+        slot_tabs={"chaos": ["Vault"], "head-of-the-king": ["Dump"]},
+        managed={"chaos"},
+        now_dt=t0,
+        server_time=_iso(t0),
+    )
+    # Dump empties -> head-of-the-king drops to 0 in zero_tabs
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"chaos": (100, _iso(t0))},
+        tabs=["Vault"],
+        slot_tabs={"chaos": ["Vault"]},
+        managed={"chaos"},
+        now_dt=t1,
+        server_time=_iso(t1),
+    )
+    assert "head-of-the-king" not in db.get_capital(LEAGUE)
+
+    # User manually re-adds 3 via Add bar (deltas only, counted=[])
+    db.set_capital(
+        {"chaos": 100.0, "head-of-the-king": 3.0},
+        counted=[],
+        deltas={"head-of-the-king": 3.0},
+        league=LEAGUE,
+        now_dt=t2,
+    )
+    st = (db.kv_get(SYNC_KEY) or {}).get("by_league", {}).get(LEAGUE, {})
+    assert "head-of-the-king" not in (st.get("zero_tabs") or {})
+    assert db.get_capital(LEAGUE)["head-of-the-king"] == 3.0
+
+    # Later sync without Dump leaves the manual holding untouched
+    db.capital_from_tab(
+        LEAGUE,
+        "Vault",
+        {"chaos": (100, _iso(t0))},
+        tabs=["Vault"],
+        slot_tabs={"chaos": ["Vault"]},
+        managed={"chaos"},
+        now_dt=t3,
+        server_time=_iso(t3),
+    )
+    assert db.get_capital(LEAGUE)["head-of-the-king"] == 3.0
 
 
 def test_newly_public_second_specialty_tab_suppresses_historical_sales_and_preserves_late_ingested_sales():
@@ -1176,8 +1389,7 @@ def test_legacy_v0328_upgrade_without_slot_tabs_clears_managed_currency_when_oth
             },
         },
     )
-    # Vault (Currency) stays public (`managed` covers divine/exalted) while EssTab is gone.
-    # divine must clear to 0 (never detach), while essence-of-horror stays preserved!
+    # Vault (Currency) stays public while EssTab is gone: both absent synced slots clear cleanly!
     r = db.capital_from_tab(
         LEAGUE,
         "Vault",
@@ -1189,8 +1401,9 @@ def test_legacy_v0328_upgrade_without_slot_tabs_clears_managed_currency_when_oth
     )
     cap = db.get_capital()
     assert "divine" not in cap
+    assert "essence-of-horror" not in cap
     assert r["changed"]["divine"] == 0.0
-    assert cap["essence-of-horror"] == 3.0
+    assert r["changed"]["essence-of-horror"] == 0.0
 
 
 def test_untagged_legacy_detached_managed_items_auto_heal_on_next_sync():

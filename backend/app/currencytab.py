@@ -1,11 +1,10 @@
-"""Pure public stash tab isolation, filtering, and name-to-id mapping.
+"""Pure public stash tab qualification, specialty detection, and name-to-id mapping.
 
-Takes sanitized rows fetched from the player's public unpriced stackable listings by the Electron
-main process (`desktop/src/trade/currencytab.js`), auto-detects the 8 invisible default premium
-specialty stash tabs (Currency, Breach, Delirium, Abyss, Fragments, Ritual, Expedition, Essence)
-using slot geometry and the game's own exchange categories (`currencies.Registry.groups`), merges
-any user-specified custom tab names (`stash_sync_tabs`), and sums stack counts per trade id.
-No network, no SQLite, no hand-maintained currency lists.
+Takes sanitized rows fetched from the player's public unpriced listings by the Electron main
+process (`desktop/src/trade/currencytab.js`), qualifies every public unpriced tab holding
+recognized Currency Exchange items, detects cleanly isolated specialty stash tabs (Currency,
+Breach, Delirium, Abyss, Fragments, Ritual, Expedition, Essence) for `_managed_ids` absent-item
+clearing, and sums counts per trade id. No network, no SQLite, no hand-maintained currency lists.
 """
 
 from __future__ import annotations
@@ -17,8 +16,10 @@ from .arbitrage import CASH
 from .currencies import Registry
 
 ALLOWED_FRAMES = frozenset(
-    {0, 5}
-)  # 5 = Currency, 0 = Normal (Fragments/Boss keys such as Head of the King)
+    {0, 4, 5}
+)  # 5 = Currency/Uncut Gems, 4 = Support Gems (Lineage), 0 = Normal (stacked Fragments/Boss keys)
+NORMAL_FRAME = 0
+GEM_FRAME = 4
 CURRENCY_FRAME = 5
 GRID_MAX_X = (
     23  # Quad stash tabs span columns 0..23; specialty slot tabs extend past 23
@@ -179,7 +180,7 @@ def _group_exchange_rows(rows: list[dict]) -> dict[str, list[dict]]:
         y = _parse_int(raw.get("y"), -1)
         # Normal-frame items (e.g. Fragments/Boss keys) must carry a stack cap (`max > 0`) so
         # unstackable white gear bases never enter even before Registry lookup.
-        if frame != CURRENCY_FRAME and mx <= 0:
+        if frame == NORMAL_FRAME and mx <= 0:
             continue
         if stash and qty > 0 and x >= 0 and y >= 0:
             by_stash.setdefault(stash, []).append(raw)
@@ -246,9 +247,11 @@ def _analyze_tab(
             prev_qty, prev_at = counts.get(tid, (0, None))
             counts[tid] = (prev_qty + qty, _newer_iso(prev_at, at))
         else:
-            label = str(r.get("base") or r.get("name") or "").strip()
-            if label:
-                unnamed.add(label)
+            # Non-Ange regular support gems (frame 4) are expected in gem tabs; never report as unnamed.
+            if _parse_int(r.get("frame"), -1) != GEM_FRAME:
+                label = str(r.get("base") or r.get("name") or "").strip()
+                if label:
+                    unnamed.add(label)
 
     # Currency, Essence, Delirium, and Ritual tabs are strictly 1D (`y == 0`); if a tab has
     # 1D-only specialty items on row 0 and NO overstacked 2D specialty slots at `y > 0`, any
@@ -352,13 +355,12 @@ def _managed_ids(
     }
 
 
-def _empty(state: str, skipped_shared: list[str] | None = None) -> dict:
+def _empty(state: str) -> dict:
     return {
         "state": state,
         "tab": None,
         "tabs": [],
         "auto_tabs": [],
-        "skipped_shared": list(skipped_shared or ()),
         "counts": {},
         "slot_tabs": {},
         "managed": set(),
@@ -366,59 +368,40 @@ def _empty(state: str, skipped_shared: list[str] | None = None) -> dict:
     }
 
 
-def _custom_tab_keys(custom_tabs: list[str] | tuple[str, ...] | None) -> set[str]:
-    out: set[str] = set()
-    for raw in custom_tabs or ():
-        name = str(raw or "").strip()
-        if name:
-            out.add(name.casefold())
-    return out
-
-
 def observe_rows(
     rows: list[dict],
     reg: Registry,
     groups: dict[str, str],
     *,
-    custom_tabs: list[str] | tuple[str, ...] | None = None,
     subgroups: dict[str, str] | None = None,
     include_managed: bool = True,
 ) -> dict:
-    """Identify qualifying auto-detected specialty tab(s) plus user-named custom tabs.
+    """Qualify every public unpriced tab holding recognized Currency Exchange items.
 
-    Returns `{state, tab, tabs, auto_tabs, skipped_shared, counts, slot_tabs, managed, unnamed}`:
-      - `state`: `'ok' | 'none' | 'shared' | 'busy'`
+    Returns `{state, tab, tabs, auto_tabs, counts, slot_tabs, managed, unnamed}`:
+      - `state`: `'ok' | 'none' | 'busy'`
       - `tab`: primary tab name (`tabs[0]`, kept for backwards compatibility)
       - `tabs`: ordered list of all synced tab names (Currency tab first)
-      - `auto_tabs`: subset of `tabs` that qualified via invisible specialty-tab auto-detection
-      - `skipped_shared`: auto-detected tab names skipped due to same-name collision
+      - `auto_tabs`: subset of `tabs` cleanly identified as specialty tabs for `_managed_ids`
       - `counts`: `{trade_id: (qty, newest_indexed_iso)}`
       - `slot_tabs`: `{trade_id: sorted_tab_names}` where each currency was observed
-      - `managed`: set of trade ids covered by currently synced specialty tabs
+      - `managed`: set of trade ids covered by cleanly synced specialty tabs
       - `unnamed`: sorted unique display names from qualifying tab(s) absent from the registry
     """
     home = _home_group(groups) if (reg.by_id and groups) else None
     if not home:
         return _empty("busy")
 
-    custom_keys = _custom_tab_keys(custom_tabs)
     qualifying: list[tuple[str, bool, dict]] = []
-    skipped_shared: list[str] = []
-
     for stash_name, tab_rows in _group_exchange_rows(rows).items():
         info = _analyze_tab(tab_rows, reg, groups, home, subgroups=subgroups)
-        is_custom = stash_name.casefold() in custom_keys
-        is_auto = info["auto_ok"] and not info["shared"]
-
-        if info["auto_ok"] and info["shared"] and not is_custom:
-            skipped_shared.append(stash_name)
+        if not info["counts"]:
             continue
-
-        if (is_auto or is_custom) and info["counts"]:
-            qualifying.append((stash_name, is_auto, info))
+        is_specialty = info["auto_ok"] and not info["shared"]
+        qualifying.append((stash_name, is_specialty, info))
 
     if not qualifying:
-        return _empty("shared" if skipped_shared else "none", sorted(skipped_shared))
+        return _empty("none")
 
     qualifying.sort(key=lambda t: (-t[2]["home_count"], -len(t[2]["counts"]), t[0]))
     merged: dict[str, tuple[int, str | None]] = {}
@@ -427,9 +410,9 @@ def observe_rows(
     all_unnamed: set[str] = set()
     tab_names: list[str] = []
     auto_names: list[str] = []
-    for sname, is_auto, info in qualifying:
+    for sname, is_specialty, info in qualifying:
         tab_names.append(sname)
-        if is_auto:
+        if is_specialty:
             auto_names.append(sname)
             if info["tab_kind"]:
                 synced_kinds.add(info["tab_kind"])
@@ -444,7 +427,6 @@ def observe_rows(
         "tab": tab_names[0],
         "tabs": tab_names,
         "auto_tabs": auto_names,
-        "skipped_shared": sorted(skipped_shared),
         "counts": merged,
         "slot_tabs": {tid: sorted(tset) for tid, tset in slot_tabs.items()},
         "managed": (

@@ -48,7 +48,7 @@ from . import (
 )
 from .config import INSTALL_LOG_PATH
 from .currencies import registry
-from .settings import ARBITRAGE_PRESETS, get_settings, save_settings, stash_sync_tabs
+from .settings import ARBITRAGE_PRESETS, get_settings, save_settings
 from .threadwork import finish_write
 
 logging.basicConfig(
@@ -559,6 +559,7 @@ class CapitalTabBody(BaseModel):
     server_time: str | None = None
     force: bool = False
     reapply: bool = False
+    gems_truncated: bool = False
 
 
 @app.post("/api/capital/tab")
@@ -567,24 +568,18 @@ def post_capital_tab(body: CapitalTabBody):
     league = body.league.strip()
     if not league:
         raise HTTPException(400, "league required")
-    custom_tabs = stash_sync_tabs(get_settings())
     groups, subgroups = registry.group_meta()
     obs = currencytab.observe_rows(
         body.rows,
         registry,
         groups,
-        custom_tabs=custom_tabs,
         subgroups=subgroups,
         include_managed=not body.reapply,
     )
     if obs["unnamed"]:
         devtelemetry.tlog("curtab", f"unnamed={','.join(obs['unnamed'][:10])}")
-    if obs["skipped_shared"]:
-        devtelemetry.tlog(
-            "curtab", f"skipped_shared={','.join(obs['skipped_shared'][:10])}"
-        )
     if obs["state"] != "ok":
-        if body.reapply and obs["state"] in ("none", "shared"):
+        if body.reapply and obs["state"] == "none":
             db.capital_from_tab(
                 league,
                 None,
@@ -597,11 +592,15 @@ def post_capital_tab(body: CapitalTabBody):
             "tab": None,
             "tabs": [],
             "auto_tabs": [],
-            "skipped_shared": obs["skipped_shared"],
             "at": None,
             "changed": {},
             "previous": {},
         }
+    preserve_absent = (
+        {tid for tid, grp in groups.items() if grp == "Gems"}
+        if body.gems_truncated
+        else None
+    )
     res = db.capital_from_tab(
         league,
         obs["tab"],
@@ -609,6 +608,7 @@ def post_capital_tab(body: CapitalTabBody):
         tabs=obs["tabs"],
         slot_tabs=obs["slot_tabs"],
         managed=None if body.reapply else obs["managed"],
+        preserve_absent=preserve_absent,
         preserve_synced_at=body.reapply,
         skew_s=_clock_skew(body.server_time),
         server_time=body.server_time,
@@ -628,7 +628,6 @@ def post_capital_tab(body: CapitalTabBody):
         "tab": res["tab"],
         "tabs": res["tabs"],
         "auto_tabs": obs["auto_tabs"],
-        "skipped_shared": obs["skipped_shared"],
         "at": res["at"],
         "changed": res["changed"],
         "previous": res["previous"],
@@ -677,9 +676,7 @@ class SettingsPatch(BaseModel):
 
 # Settings the market graph never reads: route results are keyed on the Stash switches and Capital is
 # not cached, so flipping one rebuilds nothing.
-SETTINGS_OUTSIDE_THE_GRAPH = frozenset(
-    {"stash_counted", "stash_unit", "stash_sync_tabs"}
-)
+SETTINGS_OUTSIDE_THE_GRAPH = frozenset({"stash_counted", "stash_unit"})
 SETTINGS_AFFECTING_ECONOMY = frozenset(
     {
         "league",

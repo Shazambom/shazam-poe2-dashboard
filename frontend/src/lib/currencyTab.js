@@ -1,4 +1,4 @@
-// Pure state & schedule logic for public specialty + custom stash tab auto-sync (StashView + background sync).
+// Pure state & schedule logic for automatic public stash tab sync (StashView + background sync).
 export const TAB_POLL_MS = 10 * 60 * 1000
 export const BG_TAB_POLL_MS = 60 * 60 * 1000
 export const DISCOVER_POLL_MS = 60 * 1000
@@ -11,17 +11,12 @@ const STRIP_BY_STATUS = {
   'not-found': {
     action: 'discover',
     actionLabel: 'Look again',
-    text: "Couldn't find any public Currency or league stash tabs yet. Check they are set to Public with no price.",
-  },
-  shared: {
-    action: 'discover',
-    actionLabel: 'Look again',
-    text: 'Give each public specialty stash tab a name no other public tab uses.',
+    text: "Couldn't find any public unpriced stash tabs yet. Check they are set to Public with no price.",
   },
   crowded: {
     action: 'discover',
     actionLabel: 'Look again',
-    text: 'Too many public unpriced stackable items to sync automatically. Make other unpriced tabs private.',
+    text: 'Too many public unpriced stackable items to sync automatically. Make large dump tabs private or priced.',
   },
 }
 
@@ -32,47 +27,9 @@ function noneStrip(tab) {
     action: 'discover',
     actionLabel: "I've made it public",
     text: tab?.name
-      ? "Your premium Currency or league stash tabs aren't public. To enable auto-sync, set them to public in game (no price)."
-      : "To enable auto-sync, set your premium Currency or league stash tabs to public in game (no price). Other players can see what's in them.",
+      ? 'No public unpriced stash tabs found. Set any stash tab to public in game (no price) to auto-sync.'
+      : "Set any stash tab to public in game (no price) to auto-sync. Other players can see what's in it.",
   }
-}
-
-export function cleanCustomTabs(list) {
-  if (!Array.isArray(list)) return []
-  const out = []
-  const seen = new Set()
-  for (const raw of list) {
-    const name = String(raw ?? '').trim()
-    if (!name) continue
-    const key = name.toLowerCase()
-    if (seen.has(key)) continue
-    seen.add(key)
-    out.push(name)
-  }
-  return out
-}
-
-export function addCustomTab(list, raw) {
-  const clean = cleanCustomTabs(list)
-  const name = String(raw ?? '').trim()
-  if (!name) return clean
-  const key = name.toLowerCase()
-  if (clean.some((t) => t.toLowerCase() === key)) return clean
-  return [...clean, name]
-}
-
-export function removeCustomTab(list, target) {
-  const key = String(target ?? '').trim().toLowerCase()
-  return cleanCustomTabs(list).filter((t) => t.toLowerCase() !== key)
-}
-
-// Single owner of whether the header "Tracked tabs" chip/manager may render.
-// Hidden outside desktop, on expired-auth strips, and while an explicit discovery check is running.
-export function canManageTabs({ desktop = false, connected = false, notice = null, status = 'idle', customTabs = [] } = {}) {
-  if (!desktop) return false
-  if (status === 'auth' || status === 'looking') return false
-  if (notice?.kind === 'chip') return true
-  return Boolean(connected || cleanCustomTabs(customTabs).length > 0)
 }
 
 // Decide what StashView should show: a header chip, a setup/error strip, or nothing (never both).
@@ -140,7 +97,7 @@ export function nextReadIn(result) {
   if (result.state === 'ok') return TAB_POLL_MS
   if (result.state === 'busy') return 60_000
   if (result.error === 'rate') return Math.max(60_000, (Number(result.retryAfter) || 60) * 1000)
-  if (result.state === 'none' || result.state === 'shared' || result.state === 'crowded' || result.error === 'auth') return null
+  if (result.state === 'none' || result.state === 'crowded' || result.error === 'auth') return null
   return TAB_POLL_MS
 }
 

@@ -423,14 +423,14 @@ def test_order_independence_all_six_permutations() -> None:
     assert outcomes == {(62.0, 82.0)}
 
 
-def test_detach_folds_pending_and_is_order_independent() -> None:
+def test_vanished_tab_drops_cleanly_and_is_order_independent() -> None:
     t0 = datetime(2026, 12, 27, 16, 0, tzinfo=UTC)
     t1 = t0 + timedelta(minutes=10)
     t2 = t0 + timedelta(minutes=20)
     t3 = t0 + timedelta(minutes=30)
 
     outcomes: list[float] = []
-    for order in ("ingest_first", "detach_first"):
+    for order in ("ingest_first", "drop_first"):
         setup_function()
         db.capital_from_tab(
             LEAGUE,
@@ -445,7 +445,7 @@ def test_detach_folds_pending_and_is_order_independent() -> None:
         if order == "ingest_first":
             db.sales_ingest(LEAGUE, [_sale("e1", t1, 2, "essence-of-horror")])
             assert db.get_capital(LEAGUE)["essence-of-horror"] == 6.0
-        # Essence tab hidden -> detaches cleanly, folding pending into base and freezing cutoff
+        # Essence tab emptied/hidden -> previously synced slot drops dynamically to 0 and settles up to t2
         db.capital_from_tab(
             LEAGUE,
             "Vault",
@@ -456,12 +456,12 @@ def test_detach_folds_pending_and_is_order_independent() -> None:
             now_dt=t2,
             server_time=t2.isoformat(),
         )
-        if order == "detach_first":
+        if order == "drop_first":
             db.sales_ingest(LEAGUE, [_sale("e1", t1, 2, "essence-of-horror")])
-        assert _raw_capital()["essence-of-horror"] == 6.0
-        assert db.get_capital(LEAGUE)["essence-of-horror"] == 6.0
+        assert "essence-of-horror" not in _raw_capital()
+        assert "essence-of-horror" not in db.get_capital(LEAGUE)
 
-        # Pre-cutoff late sale ignored; post-cutoff sale credits via manual path
+        # Pre-drop late sale ignored; post-drop sale counts via zero_tabs coverage
         db.sales_ingest(
             LEAGUE,
             [
@@ -470,7 +470,7 @@ def test_detach_folds_pending_and_is_order_independent() -> None:
             ],
         )
         outcomes.append(db.get_capital(LEAGUE)["essence-of-horror"])
-    assert outcomes == [7.0, 7.0]
+    assert outcomes == [1.0, 1.0]
 
 
 def test_league_switch_isolates_pending_sales() -> None:

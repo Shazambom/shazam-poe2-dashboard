@@ -203,7 +203,7 @@ def test_vault_fixture_selects_currency_tab_and_drops_crafting_slot_amulet():
     assert res["unnamed"] == []
 
 
-def test_dump_tab_is_ignored_beside_currency_tab_and_rejected_alone():
+def test_normal_dump_tab_auto_syncs_alone_and_sums_with_currency_tab():
     reg, groups = _make_registry()
     dump = [
         _row("Dump", "Exalted Orb", 20, x=0, y=0, max_stack=20),
@@ -212,16 +212,23 @@ def test_dump_tab_is_ignored_beside_currency_tab_and_rejected_alone():
         _row("Dump", "Vaal Orb", 10, x=0, y=3, max_stack=20),
     ]
     alone = currencytab.observe_rows(dump, reg, groups)
-    assert alone["state"] == "none"
-    assert alone["counts"] == {}
+    assert alone["state"] == "ok"
+    assert alone["tabs"] == ["Dump"]
+    assert alone["auto_tabs"] == []
+    assert alone["managed"] == set()
+    assert alone["counts"]["exalted"][0] == 20
+    assert alone["counts"]["divine"][0] == 5
 
     both = currencytab.observe_rows(_vault_rows() + dump, reg, groups)
     assert both["state"] == "ok"
     assert both["tab"] == "Vault"
-    assert both["counts"]["exalted"][0] == 248
+    assert both["tabs"] == ["Vault", "Dump"]
+    assert both["counts"]["exalted"][0] == 268
+    assert both["counts"]["divine"][0] == 164
+    assert both["slot_tabs"]["exalted"] == ["Dump", "Vault"]
 
 
-def test_top_row_only_dump_tab_with_no_slot_proof_is_rejected():
+def test_top_row_only_normal_tab_auto_syncs_without_claiming_specialty_managed():
     reg, groups = _make_registry()
     top_row_dump = [
         _row("Dump", "Exalted Orb", 20, x=0, y=0, max_stack=20),
@@ -230,8 +237,11 @@ def test_top_row_only_dump_tab_with_no_slot_proof_is_rejected():
         _row("Dump", "Vaal Orb", 10, x=3, y=0, max_stack=20),
     ]
     res = currencytab.observe_rows(top_row_dump, reg, groups)
-    assert res["state"] == "none"
-    assert res["counts"] == {}
+    assert res["state"] == "ok"
+    assert res["tabs"] == ["Dump"]
+    assert res["auto_tabs"] == []
+    assert res["managed"] == set()
+    assert res["counts"]["exalted"][0] == 20
 
 
 def test_overstacked_essence_tab_with_one_crafting_slot_orb_is_rejected():
@@ -249,22 +259,35 @@ def test_overstacked_essence_tab_with_one_crafting_slot_orb_is_rejected():
     assert res["counts"]["chaos"][0] == 1
 
 
-def test_overstacked_socketables_runes_tab_is_ignored_unless_named():
+def test_socketables_uncut_gems_and_lineage_support_gems_auto_sync_without_config():
     reg, groups = _make_registry()
-    runes_tab = [
+    reg.by_id["uncut-skill-gem-20"] = currencies.Currency(
+        "uncut-skill-gem-20", "Uncut Skill Gem (Level 20)"
+    )
+    reg.by_id["rakias-flow"] = currencies.Currency("rakias-flow", "Rakiata's Flow")
+    groups["uncut-skill-gem-20"] = "Uncut Gems"
+    groups["rakias-flow"] = "Gems"
+    reg._stems_n = -1
+    rows = [
         _row("Runes", "Iron Rune", 45, x=1, y=0, max_stack=10),
         _row("Runes", "Soul Core of Azcapa", 12, x=30, y=0, max_stack=10),
+        _row("Gems", "Uncut Skill Gem (Level 20)", 1, x=0, y=0, max_stack=0, frame=5),
+        _row("Gems", "Rakiata's Flow", 1, x=1, y=0, max_stack=0, frame=4),
+        _row("Gems", "Rakiata's Flow", 1, x=2, y=0, max_stack=0, frame=4),
+        # Non-Ange regular support gem must be ignored without polluting unnamed
+        _row("Gems", "Heightened Curse", 1, x=3, y=0, max_stack=0, frame=4),
+        # Tab holding ONLY non-Ange regular support gems must not qualify at all
+        _row("JunkGems", "Heightened Curse", 1, x=0, y=0, max_stack=0, frame=4),
     ]
-    alone = currencytab.observe_rows(runes_tab, reg, groups)
-    assert alone["state"] == "none"
-    assert alone["counts"] == {}
-
-    named = currencytab.observe_rows(runes_tab, reg, groups, custom_tabs=["  runes  "])
-    assert named["state"] == "ok"
-    assert named["tabs"] == ["Runes"]
-    assert named["auto_tabs"] == []
-    assert named["counts"]["iron-rune"][0] == 45
-    assert named["counts"]["soul-core-of-azcapa"][0] == 12
+    res = currencytab.observe_rows(rows, reg, groups)
+    assert res["state"] == "ok"
+    assert set(res["tabs"]) == {"Runes", "Gems"}
+    assert "JunkGems" not in res["tabs"]
+    assert res["counts"]["iron-rune"][0] == 45
+    assert res["counts"]["soul-core-of-azcapa"][0] == 12
+    assert res["counts"]["uncut-skill-gem-20"][0] == 1
+    assert res["counts"]["rakias-flow"][0] == 2
+    assert res["unnamed"] == []
 
 
 def test_all_eight_default_specialty_tabs_auto_detect_including_2d_and_frame0_boss_keys():
@@ -322,7 +345,7 @@ def test_all_eight_default_specialty_tabs_auto_detect_including_2d_and_frame0_bo
     assert res["counts"]["omen-of-recombination"][0] == 1
 
 
-def test_custom_tab_names_sync_2d_dump_tab_sum_without_double_counting_and_ignore_gear():
+def test_2d_dump_tab_auto_syncs_alongside_currency_tab_and_ignores_gear():
     reg, groups = _make_registry()
     dump = [
         _row(
@@ -330,7 +353,7 @@ def test_custom_tab_names_sync_2d_dump_tab_sum_without_double_counting_and_ignor
         ),
         _row("Dump", "Chaos Orb", 5, x=1, y=5, max_stack=20, at="2026-12-23T22:12:00Z"),
         _row("Dump", "Head of the King", 1, x=2, y=3, max_stack=1, frame=0),
-        # Non-exchange items must never enter counts even in a named custom tab
+        # Non-exchange items must never enter counts even in a public normal tab
         _row(
             "Dump",
             "Wrath Heart",
@@ -353,73 +376,58 @@ def test_custom_tab_names_sync_2d_dump_tab_sum_without_double_counting_and_ignor
         ),
         _row("Dump", "Inscribed Ultimatum", 1, x=5, y=3, max_stack=0, frame=5),
     ]
-    # Passing "vault" (already auto-detected) and "dump" must not double-count Vault
-    res = currencytab.observe_rows(
-        _vault_rows() + dump, reg, groups, custom_tabs=["  dump ", "VAULT"]
-    )
+    res = currencytab.observe_rows(_vault_rows() + dump, reg, groups)
     assert res["state"] == "ok"
     assert set(res["tabs"]) == {"Vault", "Dump"}
     assert res["auto_tabs"] == ["Vault"]
     assert res["counts"]["chaos"] == (71, "2026-12-23T22:20:00Z")  # 51 + 15 + 5
-    assert res["counts"]["exalted"][0] == 248  # not doubled!
+    assert res["counts"]["exalted"][0] == 248
     assert res["counts"]["head-of-the-king"][0] == 1
     assert all("amulet" not in k and "ultimatum" not in k for k in res["counts"])
 
 
-def test_colliding_auto_tab_is_skipped_when_other_clean_specialty_tabs_exist():
+def test_same_name_public_tabs_sum_cleanly_while_failing_closed_on_managed_specialty():
     reg, groups = _make_registry()
+    subgroups = {"exalted": "Currency", "divine": "Currency", "chaos": "Currency"}
+    reg.by_id["mirror"] = currencies.Currency("mirror", "Mirror of Kalandra")
+    groups["mirror"] = "Currency"
+    subgroups["mirror"] = "Currency"
+    reg._stems_n = -1
+
+    # Duplicate (x, y) slot on "23" sums both tabs and abstains from Essence managed voting
     rows = _vault_rows() + [
-        # Colliding Essence tab (duplicate (x, y) slot)
         _row("23", "Perfect Essence of Enhancement", 21, x=49, y=0, max_stack=10),
         _row("23", "Perfect Essence of Enhancement", 5, x=49, y=0, max_stack=10),
     ]
-    res = currencytab.observe_rows(rows, reg, groups)
+    res = currencytab.observe_rows(rows, reg, groups, subgroups=subgroups)
     assert res["state"] == "ok"
-    assert res["tabs"] == ["Vault"]
-    assert res["skipped_shared"] == ["23"]
-    assert (
-        res["counts"]["perfect-essence-of-enhancement"][0] == 2
-    )  # only Vault's 2, not colliding 23
+    assert set(res["tabs"]) == {"Vault", "23"}
+    assert res["auto_tabs"] == ["Vault"]
+    assert res["counts"]["perfect-essence-of-enhancement"][0] == 28  # 2 + 21 + 5
+    assert "mirror" in res["managed"]
 
-
-def test_colliding_1d_essence_or_delirium_tab_with_2d_normal_tab_returns_shared():
-    reg, groups = _make_registry()
-    essence_collision = [
-        _row("23", "Perfect Essence of Enhancement", 21, x=49, y=0, max_stack=10),
-        _row("23", "Chaos Orb", 10, x=0, y=5, max_stack=20),
-    ]
-    res1 = currencytab.observe_rows(essence_collision, reg, groups)
-    assert res1["state"] == "shared"
-    assert res1["counts"] == {}
-
-    delirium_collision = [
-        _row("Delirium", "Diluted Liquid Greed", 5, x=49, y=0, max_stack=10),
-        _row("Delirium", "Chaos Orb", 10, x=1, y=5, max_stack=20),
-    ]
-    res2 = currencytab.observe_rows(delirium_collision, reg, groups)
-    assert res2["state"] == "shared"
-    assert res2["counts"] == {}
-
-
-def test_two_tabs_sharing_same_name_returns_shared_and_writes_nothing():
-    reg, groups = _make_registry()
-    rows = _vault_rows() + [
-        # Duplicate slot coordinate (x=6, y=0) proves two public tabs share the name "Vault"
-        _row("Vault", "Chaos Orb", 10, x=6, y=0, max_stack=20),
-    ]
-    res = currencytab.observe_rows(rows, reg, groups)
-    assert res["state"] == "shared"
-    assert res["counts"] == {}
-
-
-def test_same_name_mixed_with_2d_grid_row_returns_shared():
-    reg, groups = _make_registry()
-    rows = _vault_rows() + [
+    # 1D Currency tab + 2D normal tab sharing name "Vault": sums both, abstains from managed Currency
+    mixed = _vault_rows() + [
         _row("Vault", "Chaos Orb", 10, x=1, y=4, max_stack=20),
     ]
-    res = currencytab.observe_rows(rows, reg, groups)
-    assert res["state"] == "shared"
-    assert res["counts"] == {}
+    res_mixed = currencytab.observe_rows(mixed, reg, groups, subgroups=subgroups)
+    assert res_mixed["state"] == "ok"
+    assert res_mixed["tabs"] == ["Vault"]
+    assert res_mixed["auto_tabs"] == []
+    assert res_mixed["counts"]["chaos"][0] == 61  # 51 + 10
+    assert "mirror" not in res_mixed["managed"]
+
+    # Sparse 1D currency + 2D normal tab sharing name "Stash": sums cleanly
+    sparse_mixed = [
+        _row("Stash", "Exalted Orb", 50, x=6, y=0, max_stack=20),
+        _row("Stash", "Chaos Orb", 10, x=0, y=5, max_stack=20),
+    ]
+    res_sm = currencytab.observe_rows(sparse_mixed, reg, groups, subgroups=subgroups)
+    assert res_sm["state"] == "ok"
+    assert res_sm["tabs"] == ["Stash"]
+    assert res_sm["counts"]["exalted"][0] == 50
+    assert res_sm["counts"]["chaos"][0] == 10
+    assert "mirror" not in res_sm["managed"]
 
 
 def test_two_genuine_currency_tabs_are_summed_with_newest_timestamp():
@@ -509,18 +517,6 @@ def test_empty_registry_returns_busy_not_none():
     reg._stems_n = -1
     res = currencytab.observe_rows(_vault_rows(), reg, {})
     assert res["state"] == "busy"
-    assert res["counts"] == {}
-
-
-def test_sparse_currency_tab_colliding_with_2d_tab_is_flagged_shared():
-    reg, groups = _make_registry()
-    rows = [
-        _row("Stash", "Exalted Orb", 50, x=6, y=0, max_stack=20),
-        _row("Stash", "Chaos Orb", 10, x=0, y=5, max_stack=20),
-    ]
-    res = currencytab.observe_rows(rows, reg, groups)
-    assert res["state"] == "shared"
-    assert res["skipped_shared"] == ["Stash"]
     assert res["counts"] == {}
 
 

@@ -20,6 +20,7 @@ const { TRADE_BASE, TRADE_API, FETCH_MAX } = require('./urls.js')
 const TAB_SPARE = 0.7              // measured: 0.5 starves live pings ~3.8s on 6:4:10; 0.7 leaves 0.0s
 const PAGE_MAX = 50                // measured live on pathofexile2.com: search returns at most 50 ids
 const MAX_TAB_IDS = 300            // exact 30-fetch burst ceiling of 100:300:300 at spare: 0.7
+const MAX_GEM_IDS = 2 * PAGE_MAX   // exact desc+asc union ceiling for non-stackable support gems
 const MAX_SEARCH_CALLS = 16        // hard cap on searches per look
 const READ_DEADLINE_MS = 180_000   // max wall time waiting on our own budget per look
 const WAIT_CAP_MS = 10_000
@@ -29,6 +30,7 @@ const FULL_SYNC_MS = 3 * 60 * 60_000
 const DELTA_OVERLAP_MS = 60_000
 const MAX_CURSORS = 4
 const CURRENCY_FRAME = 5
+const GEM_FRAME = 4
 const NORMAL_FRAME = 0
 
 /** @type {import('./budget.js').Budgeted} */
@@ -64,6 +66,28 @@ function tabQuery(account, opts = {}) {
   }
 }
 
+// Companion query for unpriced, uncorrupted support gems (captures Lineage Support Gems tradable
+// with Ange; regular support gems are filtered out by the backend Registry lookup).
+function supportGemQuery(account, { dir = 'desc' } = {}) {
+  const sortDir = dir === 'asc' ? 'asc' : 'desc'
+  return {
+    query: {
+      status: { option: 'any' },
+      filters: {
+        type_filters: { filters: { category: { option: 'gem.supportgem' } } },
+        misc_filters: { filters: { corrupted: { option: 'false' } } },
+        trade_filters: {
+          filters: {
+            account: { input: account },
+            sale_type: { option: 'unpriced' },
+          },
+        },
+      },
+    },
+    sort: { indexed: sortDir },
+  }
+}
+
 const str = (v) => (typeof v === 'string' ? v.trim() : '')
 
 function validExchangeItem(x) {
@@ -71,9 +95,11 @@ function validExchangeItem(x) {
   const ls = x.listing
   const it = x.item
   if (!ls || !it || ls.price != null) return false
-  if ((it.frameType !== CURRENCY_FRAME && it.frameType !== NORMAL_FRAME) || str(it.name) || it.identified === false) {
+  if (it.frameType !== CURRENCY_FRAME && it.frameType !== NORMAL_FRAME && it.frameType !== GEM_FRAME) {
     return false
   }
+  if (str(it.name) || it.identified === false) return false
+  if (it.frameType === GEM_FRAME && (!it.support || it.corrupted === true)) return false
   return !(Array.isArray(it.sockets) && it.sockets.length > 0)
 }
 
@@ -86,9 +112,11 @@ function validStashCoords(stashObj) {
 }
 
 function itemQuantities(it) {
-  const max = Number.isFinite(Number(it.maxStackSize)) ? Math.max(0, Math.trunc(Number(it.maxStackSize))) : 0
-  if (it.frameType !== CURRENCY_FRAME && max <= 0) return null
-  const qty = Number.isFinite(Number(it.stackSize)) ? Math.trunc(Number(it.stackSize)) : (max > 0 ? 1 : 0)
+  const rawMax = it.maxStackSize
+  const max = rawMax != null && Number.isFinite(Number(rawMax)) ? Math.max(0, Math.trunc(Number(rawMax))) : 0
+  if (it.frameType === NORMAL_FRAME && max <= 0) return null
+  const rawQty = it.stackSize
+  const qty = rawQty != null && Number.isFinite(Number(rawQty)) ? Math.trunc(Number(rawQty)) : 1
   return qty > 0 ? { qty, max } : null
 }
 
@@ -284,8 +312,6 @@ function makeCurrencyTabReader({
 
   function checkRootTotal(total, lg, cursorKey) {
     if (total === 0) {
-      clearLeagueCache(lg, cursorKey)
-      log('look status=200 total=0 state=none')
       return { ok: true, ready: false, state: 'none', total: 0 }
     }
     if (total > MAX_TAB_IDS) {
@@ -325,27 +351,31 @@ function makeCurrencyTabReader({
     }
   }
 
-  async function runSearch(acct, qOpts, ctx, onLocalWait = null) {
+  async function runTradeSearch(body, stepLabel, ctx, onLocalWait = null) {
     if (ctx.searchState.count >= MAX_SEARCH_CALLS) return INCOMPLETE
     ctx.searchState.count++
     const res = await budgetedLoop(SEARCH_POLICY, {
-      method: 'POST', path: ctx.searchPath, body: tabQuery(acct, qOpts), referer: ctx.home,
+      method: 'POST', path: ctx.searchPath, body, referer: ctx.home,
     }, ctx.signal, ctx.deadline, onLocalWait)
     if (!res.ok) {
       if (res.error === 'auth') noteAuthFailure(ctx.cursorKey)
-      log(`look status=${res.status ?? res.error} step=search`)
+      log(`look status=${res.status ?? res.error} step=${stepLabel}`)
     }
     return res
   }
 
-  function handleFetchFailure(f, allowLocalWait, cursorKey) {
+  function runSearch(acct, qOpts, ctx, onLocalWait = null) {
+    return runTradeSearch(tabQuery(acct, qOpts), 'search', ctx, onLocalWait)
+  }
+
+  function handleFetchFailure(f, allowLocalWait, cursorKey, clearCursor) {
     if (!allowLocalWait && f.error === 'rate' && f.status == null) return { skipped: true }
     if (f.error === 'auth') noteAuthFailure(cursorKey)
-    else if (f.status === 400 || f.status === 404) cursors.delete(cursorKey)
+    else if (clearCursor && (f.status === 400 || f.status === 404)) cursors.delete(cursorKey)
     return { err: f }
   }
 
-  async function fetchOneBatch(batch, searchId, rowsById, ctx, allowLocalWait = true) {
+  async function fetchOneBatch(batch, searchId, rowsById, ctx, allowLocalWait = true, clearCursor = true) {
     if (ctx.signal.aborted || sessionGen !== ctx.startGen) return { err: CANCELLED }
     const req = {
       method: 'GET',
@@ -356,10 +386,10 @@ function makeCurrencyTabReader({
       ? await budgetedLoop(FETCH_POLICY, req, ctx.signal, ctx.deadline)
       : await budgeted(bDeps, FETCH_POLICY, req, { spare: TAB_SPARE })
     if (ctx.signal.aborted || sessionGen !== ctx.startGen) return { err: CANCELLED }
-    if (!f.ok) return handleFetchFailure(f, allowLocalWait, ctx.cursorKey)
+    if (!f.ok) return handleFetchFailure(f, allowLocalWait, ctx.cursorKey, clearCursor)
     const { mapped, missingIds } = projectTabRows(f.data, batch)
     if (missingIds.length > 0) {
-      cursors.delete(ctx.cursorKey)
+      if (clearCursor) cursors.delete(ctx.cursorKey)
       return { err: INCOMPLETE }
     }
     for (let j = 0; j < batch.length; j++) rowsById.set(batch[j], mapped[j] || null)
@@ -504,23 +534,161 @@ function makeCurrencyTabReader({
     return splitSubRange(lo, hi, loRes.pivot, hiRes.pivot, pDesc, pAsc, ctx)
   }
 
-  function finishReady(lg, cursorKey, rowsById, orderedIds, dateHeader, startGen, fullAt, mode = 'full', apiTotal = null) {
-    const allRows = orderedIds.map((id) => rowsById.get(id)).filter(Boolean)
+  function runGemSearch(acct, dir, ctx) {
+    return runTradeSearch(supportGemQuery(acct, { dir }), 'gem-search', ctx)
+  }
+
+  async function fetchGemBatches(ids, searchId, gemRowsById, ctx) {
+    let dateHeader = null
+    for (let i = 0; i < ids.length; i += FETCH_MAX) {
+      const batch = ids.slice(i, i + FETCH_MAX)
+      const r = await fetchOneBatch(batch, searchId, gemRowsById, ctx, true, false)
+      if (r.err) return { err: r.err }
+      if (r.date) dateHeader = r.date
+    }
+    return { date: dateHeader }
+  }
+
+  function emptyGems(dateHeader, crowded = false, total = 0) {
+    return { ok: true, crowded, total, ids: [], rowsById: new Map(), date: dateHeader }
+  }
+
+  function canReuseMidRangeGems(pDesc, cachedGemRows, full) {
+    if (full || !cachedGemRows || pDesc.inexact) return false
+    if (pDesc.total <= PAGE_MAX || pDesc.total > MAX_GEM_IDS) return false
+    for (const row of cachedGemRows.values()) if (row == null) return false
+    let newIds = 0
+    for (const id of pDesc.ids) if (!cachedGemRows.has(id)) newIds++
+    return newIds < PAGE_MAX && cachedGemRows.size + newIds === pDesc.total
+  }
+
+  async function appendAscGemIds(idToSearch, pDesc, ctx, dateHeader) {
+    const sAsc = await runGemSearch(ctx.acct, 'asc', ctx)
+    if (!sAsc.ok) return { err: sAsc }
+    const nextDate = sAsc.date || dateHeader
+    const pAsc = searchIdsOf(sAsc.data)
+    if (pAsc.total > MAX_GEM_IDS) {
+      log(`look gems-crowded=${pAsc.total}`)
+      return { crowded: true, total: pAsc.total, date: nextDate }
+    }
+    if (!validSearchId(pAsc.searchId)) return { err: INCOMPLETE }
+    for (const id of pAsc.ids) if (!idToSearch.has(id)) idToSearch.set(id, pAsc.searchId)
+    const shortPage = pDesc.ids.length < PAGE_MAX || pAsc.ids.length < PAGE_MAX
+    const hasOverlap = idToSearch.size < pDesc.ids.length + pAsc.ids.length
+    if ((pDesc.inexact || pAsc.inexact || !shortPage) && !hasOverlap) {
+      const tot = Math.max(pDesc.total, pAsc.total, idToSearch.size)
+      log(`look gems-crowded=${tot}`)
+      return { crowded: true, total: tot, date: nextDate }
+    }
+    return { date: nextDate }
+  }
+
+  async function fetchMissingGems(idToSearch, cachedGemRows, full, ctx, dateHeader) {
+    const gemRowsById = new Map()
+    const missingBySearch = new Map()
+    for (const [id, sid] of idToSearch) {
+      const cached = !full ? cachedGemRows?.get(id) : null
+      if (cached != null) {
+        gemRowsById.set(id, cached)
+      } else {
+        const list = missingBySearch.get(sid) || []
+        list.push(id)
+        missingBySearch.set(sid, list)
+      }
+    }
+    let nextDate = dateHeader
+    for (const [sid, ids] of missingBySearch) {
+      const r = await fetchGemBatches(ids, sid, gemRowsById, ctx)
+      if (r.err) return { err: r.err }
+      if (r.date) nextDate = r.date
+    }
+    return { ok: true, crowded: false, total: idToSearch.size, ids: [...idToSearch.keys()], rowsById: gemRowsById, date: nextDate }
+  }
+
+  async function fetchSupportGems(ctx, cachedGemRows, full) {
+    const sDesc = await runGemSearch(ctx.acct, 'desc', ctx)
+    if (!sDesc.ok) return { err: sDesc }
+    const pDesc = searchIdsOf(sDesc.data)
+    let dateHeader = sDesc.date || null
+    if (pDesc.total === 0) return emptyGems(dateHeader)
+    if (pDesc.total > MAX_GEM_IDS) {
+      log(`look gems-crowded=${pDesc.total}`)
+      return emptyGems(dateHeader, true, pDesc.total)
+    }
+    if (!validSearchId(pDesc.searchId)) return { err: INCOMPLETE }
+
+    const idToSearch = new Map(pDesc.ids.map((id) => [id, pDesc.searchId]))
+    if (canReuseMidRangeGems(pDesc, cachedGemRows, full)) {
+      for (const id of cachedGemRows.keys()) if (!idToSearch.has(id)) idToSearch.set(id, pDesc.searchId)
+      return fetchMissingGems(idToSearch, cachedGemRows, full, ctx, dateHeader)
+    }
+    if ((pDesc.total > PAGE_MAX || pDesc.inexact) && pDesc.ids.length >= PAGE_MAX) {
+      const asc = await appendAscGemIds(idToSearch, pDesc, ctx, dateHeader)
+      if (asc.err) return { err: asc.err }
+      if (asc.crowded) return emptyGems(asc.date, true, asc.total)
+      dateHeader = asc.date
+    }
+    return fetchMissingGems(idToSearch, cachedGemRows, full, ctx, dateHeader)
+  }
+
+  function finishReady(
+    lg,
+    cursorKey,
+    stackRowsById,
+    stackIds,
+    gemRowsById,
+    gemIds,
+    dateHeader,
+    startGen,
+    fullAt,
+    mode = 'full',
+    apiTotal = null,
+    gemsTruncated = false,
+    keepGemCache = null,
+  ) {
+    const allRows = []
+    const seen = new Set()
+    for (const id of stackIds) {
+      seen.add(id)
+      const row = stackRowsById.get(id)
+      if (row) allRows.push(row)
+    }
+    let addedGems = 0
+    for (const id of gemIds) {
+      if (seen.has(id)) continue
+      seen.add(id)
+      addedGems++
+      const row = gemRowsById.get(id)
+      if (row) allRows.push(row)
+    }
     const t = now()
-    const total = orderedIds.length
-    const payload = { rows: allRows, serverTime: toIsoDate(dateHeader), total, at: t, gen: startGen, consumed: false }
+    const stackTotal = stackIds.length
+    const total = stackTotal + addedGems
+    const payload = {
+      rows: allRows,
+      serverTime: toIsoDate(dateHeader),
+      total,
+      gemsTruncated: Boolean(gemsTruncated),
+      at: t,
+      gen: startGen,
+      consumed: false,
+    }
     cursors.delete(cursorKey)
     completed.set(lg, payload)
+    const nextGemCache = gemsTruncated && keepGemCache
+      ? new Map(keepGemCache)
+      : new Map(gemIds.map((id) => [id, gemRowsById.get(id) ?? null]))
     snapshots.set(cursorKey, {
-      rowsById: new Map(orderedIds.map((id) => [id, rowsById.get(id) ?? null])),
-      total,
-      maxIndexedMs: maxIndexedMsOf(rowsById),
+      rowsById: new Map(stackIds.map((id) => [id, stackRowsById.get(id) ?? null])),
+      gemRowsById: nextGemCache,
+      total: stackTotal,
+      maxIndexedMs: maxIndexedMsOf(stackRowsById),
       date: dateHeader,
       fullAt,
       at: t,
       gen: startGen,
     })
-    const apiSuffix = apiTotal != null && apiTotal !== total ? ` apiTotal=${apiTotal}` : ''
+    const apiSuffix = apiTotal != null && apiTotal !== stackTotal ? ` apiTotal=${apiTotal}` : ''
     log(`look status=200 total=${total} rows=${allRows.length} mode=${mode}${apiSuffix}`)
     return { ok: true, ready: true, state: 'ready', total, count: allRows.length }
   }
@@ -571,10 +739,14 @@ function makeCurrencyTabReader({
     const fetchErr = await fetchPending(diffCur, ctx)
     if (fetchErr) return { done: fetchErr }
     return {
-      done: finishReady(
-        ctx.lg, ctx.cursorKey, diffCur.rowsById, [...diffCur.ids],
-        diffCur.date || dateHeader, ctx.startGen, snap.fullAt, 'del', diffCur.total,
-      ),
+      stack: {
+        rowsById: diffCur.rowsById,
+        ids: [...diffCur.ids],
+        date: diffCur.date || dateHeader,
+        fullAt: snap.fullAt,
+        mode: 'del',
+        apiTotal: diffCur.total,
+      },
     }
   }
 
@@ -599,10 +771,14 @@ function makeCurrencyTabReader({
       const merged = new Map(snap.rowsById)
       for (const [id, row] of pref.freshRowsById) merged.set(id, row)
       return {
-        done: finishReady(
-          ctx.lg, ctx.cursorKey, merged, [...merged.keys()],
-          pref.dateHeader, ctx.startGen, snap.fullAt, 'inc', p1.total,
-        ),
+        stack: {
+          rowsById: merged,
+          ids: [...merged.keys()],
+          date: pref.dateHeader,
+          fullAt: snap.fullAt,
+          mode: 'inc',
+          apiTotal: p1.total,
+        },
       }
     }
     return reconcileDeleted(p1, snap, pref.freshRowsById, pref.dateHeader, ctx)
@@ -641,10 +817,35 @@ function makeCurrencyTabReader({
     const snap = full ? null : freshSnapshotFor(ctx.cursorKey, ctx.startGen)
     if (snap) {
       const inc = await tryIncremental(snap, ctx)
-      if (inc.done) return { done: inc.done }
+      if (inc.done || inc.stack) return inc
       seededRows = inc.fallback || null
     }
     return buildFullCursor(ctx, seededRows)
+  }
+
+  async function resolveStackables(ctx, full) {
+    const resolved = await resolveCursor(ctx, full)
+    if (resolved.stack) return { stack: resolved.stack }
+    if (resolved.done) {
+      if (resolved.done.state !== 'none') return { done: resolved.done }
+      // 0 stackables: still check for public unpriced Lineage Support Gems before reporting none.
+      return { stack: { rowsById: new Map(), ids: [], date: null, fullAt: now(), mode: 'full', apiTotal: 0 } }
+    }
+    const cur = resolved.cur
+    const fetchErr = await fetchPending(cur, ctx)
+    if (fetchErr) return { done: fetchErr }
+    if (ctx.signal.aborted || sessionGen !== ctx.startGen) return { done: CANCELLED }
+    return { stack: { rowsById: cur.rowsById, ids: [...cur.ids], date: cur.date, fullAt: now(), mode: 'full', apiTotal: cur.total } }
+  }
+
+  function finishEmptyLook(lg, cursorKey, gems) {
+    clearLeagueCache(lg, cursorKey)
+    if (gems.crowded) {
+      log(`look status=200 total=${gems.total} state=crowded`)
+      return { ok: true, ready: false, state: 'crowded', total: gems.total }
+    }
+    log('look status=200 total=0 state=none')
+    return { ok: true, ready: false, state: 'none', total: 0 }
   }
 
   async function runLook(lg, signal, startGen, full = false) {
@@ -664,13 +865,33 @@ function makeCurrencyTabReader({
     pruneMap(snapshots, now(), FULL_SYNC_MS)
     pruneMap(completed, now(), SNAPSHOT_REUSE_MS)
 
-    const resolved = await resolveCursor(ctx, full)
-    if (resolved.done) return resolved.done
-    const cur = resolved.cur
-    const fetchErr = await fetchPending(cur, ctx)
-    if (fetchErr) return fetchErr
+    const freshSnap = full ? null : freshSnapshotFor(cursorKey, startGen)
+    const cachedGemRows = freshSnap?.gemRowsById || null
+    const stackRes = await resolveStackables(ctx, full)
+    if (stackRes.done) return stackRes.done
+    const { stack } = stackRes
+
+    const gems = await fetchSupportGems(ctx, cachedGemRows, full)
+    if (gems.err) return gems.err
     if (signal.aborted || sessionGen !== startGen) return CANCELLED
-    return finishReady(lg, cursorKey, cur.rowsById, [...cur.ids], cur.date, startGen, now(), 'full', cur.total)
+    if (stack.ids.length === 0 && gems.ids.length === 0) {
+      return finishEmptyLook(lg, cursorKey, gems)
+    }
+    return finishReady(
+      lg,
+      cursorKey,
+      stack.rowsById,
+      stack.ids,
+      gems.rowsById,
+      gems.ids,
+      gems.date || stack.date,
+      startGen,
+      stack.fullAt,
+      stack.mode,
+      stack.apiTotal,
+      Boolean(gems.crowded),
+      cachedGemRows,
+    )
   }
 
   /** @param {{ league?: string, full?: boolean }} [p] */
@@ -723,6 +944,7 @@ function makeCurrencyTabReader({
         server_time: advanceIso(kept.serverTime, now() - kept.at),
         force: Boolean(p.force),
         reapply: reuse,
+        gems_truncated: Boolean(kept.gemsTruncated),
       })
       if (!reuse) kept.consumed = true
       log(formatApplyLog(data))
@@ -754,7 +976,9 @@ function makeCurrencyTabReader({
 module.exports = {
   TAB_SPARE,
   MAX_TAB_IDS,
+  MAX_GEM_IDS,
   tabQuery,
+  supportGemQuery,
   projectTabRows,
   makeCurrencyTabReader,
 }
