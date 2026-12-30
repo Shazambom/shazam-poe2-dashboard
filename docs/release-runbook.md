@@ -180,8 +180,9 @@ Check these every time; each one has cost a deploy before. (The general rules ev
 - **Version and tag:** a beta is `x.y.z-beta.N` in `desktop/package.json` (bare-semver tag); stable is `x.y.z`
   (tag `desktop-v…`). Bump, commit on `main`, then run — the script pushes `main` itself.
 - **Run it in the background and wait on its own lines**, anchored to the line start: `^watching Windows CI run`,
-  `^release .* is live`, `^FATAL`, `^EXIT`. Never match loose words (a test's name contains "missing"), and never
-  chain sleeps.
+  `^release .* is live`, `^FATAL`, `^EXIT`. Use a PID-aware waiter (`os.kill(pid, 0)`) rather than `tail -F | awk`
+  (which hangs after `EXIT` because `tail -F` only gets `SIGPIPE` on a later write). Never match loose words (a
+  test's name contains "missing"), and never chain sleeps.
 - **Lint-rule changes land on `main` only by the owner.** If the release diff touches `ops/lint/`, `ops/lint.sh`,
   `ops/audit.sh` or another guard-protected path, ask the owner, push `main` with their OK, and only then publish.
 - **Unpatched CVEs require active per-run acknowledgement (owner, 2026-12-23).** Never add a permanent
@@ -310,6 +311,13 @@ Check these every time; each one has cost a deploy before. (The general rules ev
 - **Two drafts share a tag** (`ensure-draft` refuses): delete the stray one in the GitHub UI.
 
 ## Lessons from deploys
+
+- **2026-12-30, 0.3.31-beta.1: use a PID-aware log waiter, run `ops/lint.sh` + `ops/audit.sh` before publishing, and
+  re-check cold PyInstaller sidecar smoke timeouts.** `tail -F | awk '/^EXIT / { exit }'` stayed open after `EXIT 1`
+  waiting for another write to trigger `SIGPIPE`; wait on both the log and child PID instead. Running `ops/lint.sh`
+  (including `pyright`) and `ops/audit.sh` before starting `publish-github.sh` catches dependency and type failures
+  without burning full test-gate cycles. On macOS, a fresh onefile `poe2arb-backend --sidecar` unpack can exceed
+  `build-backend.sh`'s 10s watchdog smoke timeout on first run and pass immediately on retry (~7s).
 
 - **2026-12-29, 0.3.30-beta.2: parallelize local gates, cache Windows CI, and overlap local Mac upload with CI.**
   GitHub's hosted macOS pools (`macos-15` and `macos-latest`) queued 10+ minutes without allocating a runner while
