@@ -915,7 +915,7 @@ var require_object_hash = __commonJS({
   }
 });
 
-// ../../../../../../../private/tmp/arbiter-release/desktop/src/vendor/ee2-query/entry.js
+// ../../../../../../../private/tmp/arbiter-deploy-0.3.31-beta.1/desktop/src/vendor/ee2-query/entry.js
 var entry_exports = {};
 __export(entry_exports, {
   ItemCategory: () => ItemCategory,
@@ -1156,7 +1156,6 @@ function itemIsModifiable(item) {
 }
 
 // src/assets/data/index.ts
-var ITEM_DROP;
 var CLIENT_STRINGS;
 var CLIENT_STRINGS_REF;
 var APP_PATRONS;
@@ -1389,7 +1388,6 @@ function stat(text) {
 }
 async function init(lang) {
   CLIENT_STRINGS_REF = await (0, import_client_string_loader.loadClientStrings)("en");
-  ITEM_DROP = await (await fetch(`${"ee2data://"}data/item-drop.json`)).json();
   APP_PATRONS = await (await fetch(`${"ee2data://"}data/patrons.json`)).json();
   await loadForLang(lang);
   let failed = false;
@@ -3714,6 +3712,12 @@ function parseModifiers(section, item) {
 function applyAugmentSockets(item) {
   performance.mark("applyAugmentSockets");
   if (item.augmentSockets) {
+    const incRoll = item.statsByType.filter(
+      (calc) => calc.stat.ref === "#% increased effect of Socketed Augment Items" || calc.stat.ref === "#% increased effect of Socketed Runes" || calc.stat.ref === "#% increased effect of Socketed Soul Cores"
+    ).reduce(
+      (prev, val) => prev + val.sources.reduce((p, v) => p + (v.contributes?.value ?? 0), 0),
+      0
+    );
     const augmentMods = item.newMods.filter(
       (mod) => mod.info.type === "rune" /* Augment */
     );
@@ -3721,7 +3725,11 @@ function applyAugmentSockets(item) {
     let statCombinations = combinations(augmentStats).filter((f) => f.length).toSorted((a, b) => b.length - a.length);
     const augs = [];
     for (let i = 0; i < statCombinations.length; ) {
-      const foundAugs = determineAugments(augmentMods[0], statCombinations[i]);
+      const foundAugs = determineAugments(
+        augmentMods[0],
+        statCombinations[i],
+        incRoll
+      );
       if (foundAugs.length) {
         augs.push(foundAugs);
         for (const combStat of statCombinations[i]) {
@@ -3747,13 +3755,15 @@ function applyAugmentSockets(item) {
         augments.push(null);
       }
     }
-    item.augmentSockets.empty = augments.filter(
-      (augment) => augment === null
-    ).length;
+    item.augmentSockets.empty = Math.min(
+      augments.filter((augment) => augment === null).length,
+      item.augmentSockets.current
+    );
     item.augmentSockets.augments = augments;
-    item.augmentSockets.available = augments.filter(
-      (aug) => aug == null || !aug.socketBound
-    ).length;
+    item.augmentSockets.available = Math.min(
+      augments.filter((aug) => aug == null || !aug.socketBound).length,
+      item.augmentSockets.current
+    );
   }
   if (item.augmentSockets && (item.augmentSockets.empty === item.augmentSockets.normal || item.augmentSockets.empty === item.augmentSockets.current && item.augmentSockets.current > item.augmentSockets.normal) && item.rarity !== "Unique" /* Unique */) {
     const augmentBases = getSavedAugments(item);
@@ -4279,7 +4289,7 @@ function modifiedBfs(remaining, combo, available) {
     const result = modifiedBfs(remaining - augValue, combo, available);
     combo.pop();
     if (result) {
-      if (!best || result.length < best.length) {
+      if (!best || result.length < best.length && result.length) {
         best = result;
       } else if (result.length === best.length) {
         const resultMax = Math.max(
@@ -4302,7 +4312,7 @@ function modifiedBfs(remaining, combo, available) {
   }
   return best?.toSorted((a, b) => b - a) ?? null;
 }
-function determineAugments(mod, statCalcs) {
+function determineAugments(mod, statCalcs, rollIncr) {
   if (mod.info.type !== "rune" /* Augment */) return [];
   const augmentAppliedValue = statCalcs.map((s) => s.sources[0].contributes?.value).filter((v) => v !== void 0);
   const allTradeIds = statCalcs.map(
@@ -4319,18 +4329,23 @@ function determineAugments(mod, statCalcs) {
     (augGroup) => augGroup.filter((aug) => morePossibleAugments.has(aug.refName))
   ).find((f) => f.length);
   if (!possibleAugments) return [];
+  const augmentsWithIncr = possibleAugments.map((aug) => {
+    if (!rollIncr) return aug;
+    aug.values = aug.values.map((v) => Math.floor(v * (1 + rollIncr / 100)));
+    return aug;
+  });
   if (!augmentAppliedValue || !augmentAppliedValue.length) {
-    const singleAugment = possibleAugments[0];
+    const singleAugment = augmentsWithIncr[0];
     return [ITEM_BY_REF("ITEM", singleAugment.refName)[0]];
   }
   if (augmentAppliedValue.length > 1) {
-    const likelyAugment = possibleAugments.find(
+    const likelyAugment = augmentsWithIncr.find(
       (aug) => new Set(aug.values).intersection(new Set(augmentAppliedValue)).size === augmentAppliedValue.length
     );
     if (!likelyAugment) return [];
     return [ITEM_BY_REF("ITEM", likelyAugment.refName)[0]];
   }
-  const availableAugmentValues = possibleAugments.map((augment) => {
+  const availableAugmentValues = augmentsWithIncr.map((augment) => {
     if (augment.values.length === 1) return augment.values[0];
     if ((augment.baseStat.match(/#/g) || []).length > 1) {
       const sum = augment.values.reduce((a, b) => a + b, 0);
@@ -4340,7 +4355,7 @@ function determineAugments(mod, statCalcs) {
   }).toSorted((a, b) => b - a);
   const likelyValues = modifiedBfs(augmentAppliedValue[0], [], availableAugmentValues) ?? [];
   return likelyValues.map((v) => {
-    const augment = possibleAugments.find(
+    const augment = augmentsWithIncr.find(
       (aug) => aug.values.some((augVal) => augVal === v) || avg(aug.values) === v
     );
     return ITEM_BY_REF("ITEM", augment.refName)[0];
@@ -4495,6 +4510,22 @@ var ResourceHandle = class {
 
 // src/web/price-check/trade/common.ts
 var import_Config5 = require("../shims/config.js");
+var CURRENCY_CONVERSION = [
+  ["greater-orb-of-transmutation", "G. transmute"],
+  ["perfect-orb-of-transmutation", "P. transmute"],
+  ["greater-orb-of-augmentation", "G. aug"],
+  ["perfect-orb-of-augmentation", "P. aug"],
+  ["greater-chaos-orb", "G. chaos"],
+  ["perfect-chaos-orb", "P. chaos"],
+  ["greater-regal-orb", "G. regal"],
+  ["perfect-regal-orb", "P. regal"],
+  ["greater-exalted-orb", "G. exalted"],
+  ["perfect-exalted-orb", "P. exalted"]
+];
+var CONVERT_CURRENCY = Object.fromEntries(CURRENCY_CONVERSION);
+var CONVERT_CURRENCY_REV = Object.fromEntries(
+  CURRENCY_CONVERSION.map(([key, value]) => [value, key])
+);
 function apiToSatisfySearch(item, stats, filters) {
   if (stats.some((s) => !s.disabled)) {
     return "trade";
@@ -5528,6 +5559,11 @@ function buildMageBloodNotFilter(duplicateStat, legacyOfStats, qAnd) {
       return countFilter;
     }
   }
+  if (dupCount !== 1 && dupCount !== 2) {
+    throw new Error(
+      `Unsupported dupCount: ${dupCount}, this should be unreachable`
+    );
+  }
   qAnd.filters.push(
     ...legacyOfStats.map((s) => buildFilterWithValue(s, void 0))
   );
@@ -5536,10 +5572,10 @@ function buildMageBloodNotFilter(duplicateStat, legacyOfStats, qAnd) {
   const legacyTradeIds = someLegacy.sources[0].stat.stat.matchers.map(
     (m) => `${tradeId}|${m.value}`
   );
-  countFilter.value = {
-    min: 1
-  };
   if (dupCount === 1) {
+    countFilter.value = {
+      min: 1
+    };
     countFilter.filters.push(
       ...legacyTradeIds.map((id) => ({
         id,
@@ -5548,14 +5584,16 @@ function buildMageBloodNotFilter(duplicateStat, legacyOfStats, qAnd) {
     );
     return countFilter;
   }
-  if (dupCount === 2) {
-    countFilter.filters.push(
-      ...legacyTradeIds.map((id) => ({
-        id,
-        value: { min: 1 }
-      }))
-    );
-  }
+  countFilter.value = {
+    min: 2,
+    max: 2
+  };
+  countFilter.filters.push(
+    ...legacyTradeIds.map((id) => ({
+      id,
+      value: { min: 1, max: 3 }
+    }))
+  );
   return countFilter;
 }
 
