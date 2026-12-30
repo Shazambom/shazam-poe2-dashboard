@@ -54,3 +54,7 @@ If so, add the rule here, dated, in the same change as the corrected notes.
 - **2026-10-05 (0.3.14): a new default that replaces users' saved values is not announced.** The Balanced preset
   replaced every user's Arbitrage settings on upgrade; the owner left that out of the notes ("Leave out the reset of
   settings"). Announce what players gain, not that a better default overwrote their old numbers.
+- **2026-12-30 (0.3.31): describe a generalized feature at its general scope, not as a list of examples.** Naming
+  specific item categories ("Uncut and Lineage Support Gems", "Socketables, Logbooks, and dump tabs") made a general
+  change (auto-syncing any public unpriced stash tab) read like narrow one-off additions. State the general capability
+  once instead of enumerating examples.
