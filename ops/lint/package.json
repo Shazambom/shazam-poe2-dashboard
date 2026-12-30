@@ -37,8 +37,9 @@
   },
   "overrides": {
     "katex": "0.19.1",
+    "minimatch": "11.0.31",
     "eslint-plugin-sonarjs": {
-      "minimatch": "11.0.10"
+      "minimatch": "11.0.31"
     }
   }
 }
