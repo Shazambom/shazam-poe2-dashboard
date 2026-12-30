@@ -312,6 +312,12 @@ Check these every time; each one has cost a deploy before. (The general rules ev
 
 ## Lessons from deploys
 
+- **2026-12-30, 0.3.31: bump `desktop/package-lock.json` with `desktop/package.json`, and re-run isolated Vitest
+  flakes before retrying.** When a version bump leaves `desktop/package-lock.json` on the old version, `lint: lockfiles`
+  fails; update both together. If `frontend/test/lifecycle/stash-history.test.jsx` flakes under parallel `ops/tests.sh`
+  CPU load on the post-EE2-sync gate, verify it passes alone, commit the already-staged EE2 sync, and re-run so the
+  retry runs one test pass instead of two.
+
 - **2026-12-30, 0.3.31-beta.1: use a PID-aware log waiter, run `ops/lint.sh` + `ops/audit.sh` before publishing, and
   re-check cold PyInstaller sidecar smoke timeouts.** `tail -F | awk '/^EXIT / { exit }'` stayed open after `EXIT 1`
   waiting for another write to trigger `SIGPIPE`; wait on both the log and child PID instead. Running `ops/lint.sh`
