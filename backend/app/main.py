@@ -596,10 +596,8 @@ def post_capital_tab(body: CapitalTabBody):
             "changed": {},
             "previous": {},
         }
-    preserve_absent = (
-        {tid for tid, grp in groups.items() if grp == "Gems"}
-        if body.gems_truncated
-        else None
+    preserve_absent = currencytab.preserve_absent_ids(
+        groups, gems_truncated=body.gems_truncated
     )
     res = db.capital_from_tab(
         league,

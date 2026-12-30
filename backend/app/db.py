@@ -824,6 +824,22 @@ def _sold_after(sold_iso: Any, cutoff_dt: datetime, skew_s: float) -> bool:
     return sold is not None and sold - timedelta(seconds=skew_s) > cutoff_dt
 
 
+def _is_zero_tab_candidate(
+    cur: str,
+    zero_tabs: Any,
+    slots_map: dict[str, Any],
+    ms_map: dict[str, Any],
+    next_held: dict[str, float],
+) -> bool:
+    return (
+        isinstance(zero_tabs, dict)
+        and cur in zero_tabs
+        and cur not in slots_map
+        and cur not in ms_map
+        and next_held.get(cur, 0.0) > 0
+    )
+
+
 def _restore_added_zero_tabs(
     c: sqlite3.Connection,
     entry: dict[str, Any],
@@ -834,7 +850,7 @@ def _restore_added_zero_tabs(
     stamps: dict[str, str],
     *,
     eff_skew: float,
-    now_iso: str,
+    now: datetime,
 ) -> tuple[bool, bool]:
     zero_tabs = entry.get("zero_tabs")
     if not isinstance(zero_tabs, dict) or not zero_tabs:
@@ -844,27 +860,35 @@ def _restore_added_zero_tabs(
     candidates = {
         cur
         for cur in delta_map
-        if cur in zero_tabs
-        and cur not in slots_map
-        and cur not in ms_map
-        and existing.get(cur, 0.0) <= 0
-        and next_held.get(cur, 0.0) > 0
+        if existing.get(cur, 0.0) <= 0
+        and _is_zero_tab_candidate(cur, zero_tabs, slots_map, ms_map, next_held)
     }
     if not candidates:
         return False, False
     cutoffs = _site_cutoffs(entry, candidates, stamps, skew_s=eff_skew)
     pending, _ = _pending_from_cutoffs(c, active_lg, cutoffs)
     settled = entry.setdefault("settled", {})
+    pc_curs = _pc_clock_set(entry, candidates)
     state_dirty = False
     stamps_dirty = False
     for cur in candidates:
         if pending.get(cur, 0.0) > 0:
             continue
+        settled_iso = settled.pop(cur, None)
         zero_tabs.pop(cur, None)
-        settled.pop(cur, None)
-        stamps[cur] = now_iso
         state_dirty = True
-        stamps_dirty = True
+        if _fold_and_freeze_to_manual(
+            c,
+            stamps,
+            cur,
+            settled_iso=settled_iso,
+            settled_pc_clock=(cur in pc_curs),
+            pending_amt=0.0,
+            max_sale_site_dt=None,
+            skew_s=eff_skew,
+            fallback_dt=now,
+        ):
+            stamps_dirty = True
     return state_dirty, stamps_dirty
 
 
@@ -888,13 +912,7 @@ def _apply_counted_sync_state(
     slots_map = entry.get("slots") or {}
     ms_map = entry.get("managed_since") or {}
     for cur in counted_set:
-        if (
-            isinstance(zero_tabs, dict)
-            and cur in zero_tabs
-            and cur not in slots_map
-            and cur not in ms_map
-            and next_held.get(cur, 0.0) > 0
-        ):
+        if _is_zero_tab_candidate(cur, zero_tabs, slots_map, ms_map, next_held):
             # Manually re-entered after a public tab drop -> restore as manual holding.
             zero_tabs.pop(cur, None)
             settled.pop(cur, None)
@@ -983,7 +1001,7 @@ def set_capital(
                 next_held,
                 stamps,
                 eff_skew=eff_skew,
-                now_iso=now_iso,
+                now=now,
             )
             if d_stamps:
                 _kv_write(c, COUNTED_AT, stamps)

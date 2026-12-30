@@ -1222,3 +1222,54 @@ def test_get_capital_memo_ignores_rolled_back_tx() -> None:
     except RuntimeError:
         pass
     assert db.get_capital(LEAGUE)["chaos"] == 10.0
+
+
+def test_add_bar_restore_after_zero_tab_drop_preserves_late_merchant_sales() -> None:
+    """Fable #1: restoring a dropped zero_tabs currency via Add-bar +delta must freeze at the
+    settled cutoff (not now_iso) so late-ingested Merchant sales after the drop still credit."""
+    t0 = datetime(2026, 12, 27, 16, 0, tzinfo=UTC)
+    t_drop = t0 + timedelta(minutes=10)
+    t_sale = t0 + timedelta(minutes=15)
+    t_add = t0 + timedelta(minutes=20)
+
+    outcomes: list[float] = []
+    for order in ("ingest_first", "add_first"):
+        setup_function()
+        # Initial sync covers divine in Dump and exalted in Vault (neither managed).
+        db.capital_from_tab(
+            LEAGUE,
+            "Vault",
+            {"divine": (5, t0.isoformat()), "exalted": (100, t0.isoformat())},
+            tabs=["Vault", "Dump"],
+            slot_tabs={"divine": ["Dump"], "exalted": ["Vault"]},
+            managed=set(),
+            now_dt=t0,
+            server_time=t0.isoformat(),
+        )
+        # Dump tab empties -> divine drops to 0 into zero_tabs, settled at t_drop.
+        db.capital_from_tab(
+            LEAGUE,
+            "Vault",
+            {"exalted": (100, t0.isoformat())},
+            tabs=["Vault"],
+            slot_tabs={"exalted": ["Vault"]},
+            managed=set(),
+            now_dt=t_drop,
+            server_time=t_drop.isoformat(),
+        )
+        assert "divine" not in db.get_capital(LEAGUE)
+
+        if order == "ingest_first":
+            db.sales_ingest(LEAGUE, [_sale("late1", t_sale, 4, "divine")])
+        db.set_capital(
+            {"exalted": 100.0},
+            [],
+            deltas={"divine": 3.0},
+            league=LEAGUE,
+            now_dt=t_add,
+        )
+        if order == "add_first":
+            db.sales_ingest(LEAGUE, [_sale("late1", t_sale, 4, "divine")])
+        outcomes.append(db.get_capital(LEAGUE)["divine"])
+
+    assert outcomes == [7.0, 7.0], f"order-dependent Add-bar restore: {outcomes}"

@@ -104,12 +104,17 @@ class Policy:
         return min(1.0, max(used, default=0.0))
 
     def _spare_wait(self, spare: float, now: float) -> float:
-        """Seconds until every window has `spare` of its share free again (0 when it has)."""
+        """Seconds until every window has its required share free again (0 when it has).
+        Short burst windows (< 60 s) keep the full `spare` headroom so live pings stay instant;
+        long windows (>= 60 s) cap spare at `self.safety` so multi-batch reads fit one window."""
         elapsed = now - self.last_states_at
         waits = [
             win - elapsed
             for hits, win, lim in self.last_states
-            if lim and elapsed < win and 1 - hits / lim < spare
+            if lim
+            and elapsed < win
+            and 1 - hits / lim
+            < (min(spare, self.safety) if win >= PRESSURE_MIN_WINDOW_S else spare)
         ]
         return max(1.0, min(*waits, 30.0)) if waits else 0.0
 

@@ -220,6 +220,30 @@ def test_a_spare_request_goes_through_with_headroom():
     )
 
 
+def test_long_window_spare_caps_at_policy_safety_while_burst_stays_strict():
+    p = _fresh("trade-fetch")
+    # Burst windows (<60s) enforce full spare=0.7 (3/6 = 50% free < 70% -> refused).
+    _observe(p, "3:4:0,1:12:0,20:300:0", limits="6:4:60,16:12:120,100:300:300")
+    r_burst = client.post(
+        "/api/ratelimits/acquire", json={"policy": "trade-fetch", "spare": 0.7}
+    ).json()
+    assert r_burst["ok"] is False
+
+    # Long windows (>=60s) cap spare at policy.safety (0.5): 40/100 (60% free >= 50%) is admitted,
+    # while 51/100 (49% free < 50%) is refused.
+    _observe(p, "1:4:0,1:12:0,40:300:0", limits="6:4:60,16:12:120,100:300:300")
+    r_long_ok = client.post(
+        "/api/ratelimits/acquire", json={"policy": "trade-fetch", "spare": 0.7}
+    ).json()
+    assert r_long_ok["ok"] is True
+
+    _observe(p, "1:4:0,1:12:0,51:300:0", limits="6:4:60,16:12:120,100:300:300")
+    r_long_full = client.post(
+        "/api/ratelimits/acquire", json={"policy": "trade-fetch", "spare": 0.7}
+    ).json()
+    assert r_long_full["ok"] is False
+
+
 # Found measuring "Find cheapest" (2026-10-03): the site's real rules, halved, are not a rate list pyrate-limiter accepts
 # (it wants longer windows to have larger limits and a lower rate), so building the limiter threw and the policy kept
 # its defaults while reporting the new rules. Search: 3/5s 8/10s 15/60s 60/300s 600/3h → halved 1/5s 4/10s …; fetch has

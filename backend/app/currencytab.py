@@ -29,7 +29,8 @@ MIN_HOME_ITEMS = 3  # Core Currency-category items that identify a 1D Currency t
 # Game-derived `Registry.groups()` labels for the 8 invisible default premium specialty tabs
 # (Currency, Breach, Delirium, Abyss, Fragments, Ritual, Expedition, Essences), plus the two
 # trade-site fallback labels used by Expedition artifacts and Omen of Recombination when absent
-# from `CurrencyExchange`. Socketables (Runes, Soul Cores, Idols) stay opt-in via custom tab names.
+# from `CurrencyExchange`. Socketables (Runes, Soul Cores, Idols) sync automatically from any
+# public unpriced tab holding them, while staying outside specialty `_managed_ids` clearing.
 DEFAULT_SPECIALTY_GROUPS = frozenset(
     {
         "Currency",
@@ -61,9 +62,21 @@ _CANONICAL_SPECIALTY_KINDS = frozenset(
     }
 )
 
-# Metadata path prefixes that belong to the opt-in Socketables stash tab (Runes, Soul Cores,
-# Abyssal Eyes, Raven-Touched Shard, etc.) even when GGG files them under a league category.
+# Metadata path prefixes that belong to the Socketables stash tab (Runes, Soul Cores,
+# Abyssal Eyes, Raven-Touched Shard, etc.) even when GGG files them under a league category;
+# excluded from specialty `_managed_ids` clearing while still syncing automatically when seen.
 _EXCLUDED_META_PREFIXES = ("Metadata/Items/SoulCores/",)
+GEM_GROUP = "Gems"
+
+
+def preserve_absent_ids(
+    groups: dict[str, str], *, gems_truncated: bool = False
+) -> set[str] | None:
+    """Currencies whose absent stacks must be preserved when the companion gem pass degraded."""
+    if not gems_truncated:
+        return None
+    return {tid for tid, grp in groups.items() if grp == GEM_GROUP}
+
 
 # Strictly stackable Currency Exchange `(category, subcategory) -> required specialty tab kind(s)`.
 # A currency is `managed` (safe to zero when absent) only once EVERY listed tab kind is actively

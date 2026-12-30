@@ -37,6 +37,8 @@ const rawItem = (id, {
   sockets = undefined,
   support = undefined,
   corrupted = undefined,
+  reqLvl = undefined,
+  category = undefined,
   indexed = '2026-12-23T22:10:03Z',
   icon = 'https://web.poecdn.com/gen/image/abc/Exalt.png',
 } = {}) => ({
@@ -61,6 +63,8 @@ const rawItem = (id, {
     ...(sockets !== undefined ? { sockets } : {}),
     ...(support !== undefined ? { support } : {}),
     ...(corrupted !== undefined ? { corrupted } : {}),
+    ...(reqLvl !== undefined ? { reqLvl } : {}),
+    ...(category !== undefined ? { category } : {}),
     icon,
     explicitMods: ['SHOULD_NOT_PASS'],
   },
@@ -220,6 +224,7 @@ test('tabQuery builds exact verified payload and is the only query builder omitt
       status: { option: 'any' },
       filters: {
         type_filters: { filters: { category: { option: 'gem.supportgem' } } },
+        req_filters: { filters: { lvl: { min: 60 } } },
         misc_filters: { filters: { corrupted: { option: 'false' } } },
         trade_filters: { filters: { account: { input: 'Exile#1234' }, sale_type: { option: 'unpriced' } } },
       },
@@ -313,9 +318,15 @@ function simHarness({
           return { status: searchStatus, headers: {}, body: '' }
         }
         const cat = req.body?.query?.filters?.type_filters?.filters?.category?.option
+        const minLvl = req.body?.query?.filters?.req_filters?.filters?.lvl?.min ?? 0
+        const term = req.body?.query?.term || ''
         let filtered
         if (cat === 'gem.supportgem') {
-          filtered = store.filter((e) => e.item.frameType === 4 && e.item.support === true && e.item.corrupted !== true)
+          filtered = store.filter((e) => {
+            if (e.item.frameType !== 4 || e.item.support !== true || e.item.corrupted === true) return false
+            const lvl = e.item.reqLvl ?? 65
+            return lvl >= minLvl
+          })
         } else {
           const ss = req.body?.query?.filters?.misc_filters?.filters?.stack_size || {}
           const minS = ss.min ?? 1
@@ -323,7 +334,13 @@ function simHarness({
           filtered = store.filter((e) => {
             if (e.item.frameType === 4) return false
             const q = e.item.stackSize ?? (e.item.frameType === 5 ? 1 : NaN)
-            return Number.isFinite(q) && q >= minS && q <= maxS
+            if (!Number.isFinite(q) || q < minS || q > maxS) return false
+            if (cat) {
+              const itemCat = e.item.category || (/^Uncut /.test(e.item.baseType || '') ? 'gem' : 'currency')
+              if (itemCat !== cat) return false
+            }
+            if (term && !(e.item.baseType || '').includes(term)) return false
+            return true
           })
         }
         const sort = req.body?.sort || { indexed: 'desc' }
@@ -453,8 +470,8 @@ test('101..200 items runs desc+asc union without duplicate fetches; >200 stops a
   assert.equal(app.ok, true)
   assert.equal(h.posted[0].body.rows.length, 147)
 
-  // > MAX_TAB_IDS (300) stops immediately as crowded in 1 search, 0 fetches
-  assert.equal(MAX_TAB_IDS, 300)
+  // > MAX_TAB_IDS (450) stops immediately as crowded in 1 search, 0 fetches
+  assert.equal(MAX_TAB_IDS, 450)
   const hCrowded = simHarness({ items: items147, totalOverride: MAX_TAB_IDS + 10 })
   const rc = await hCrowded.sync.look({ league: 'CoW' })
   assert.equal(rc.ok, true)
@@ -849,8 +866,8 @@ test('server-capped total=100 (even without inexact flag) never drops the middle
   assert.equal(xs.has(1), false, 'deleted item 1 must be removed')
   assert.equal(xs.has(901), true, 'added item 901 must be present')
 
-  // > MAX_TAB_IDS (310 items) under totalCap=100 still aborts cleanly as crowded
-  const items310 = Array.from({ length: 310 }, (_, i) => rawItem(ID(i + 1), {
+  // > MAX_TAB_IDS (460 items) under totalCap=100 still aborts cleanly as crowded
+  const items310 = Array.from({ length: MAX_TAB_IDS + 10 }, (_, i) => rawItem(ID(i + 1), {
     x: i + 1,
     stackSize: 1 + i,
     indexed: new Date(Date.parse('2026-12-23T18:00:00Z') + i * 30_000).toISOString(),
@@ -1017,4 +1034,149 @@ test('companion support-gem pass syncs Lineage gems alongside stackables, handle
   assert.equal(r60Full.ok, true)
   await h60.sync.apply({ league: 'CoW' })
   assert.ok(h60.posted[1].body.rows.some((r) => r.stash === 'RenamedGems'), '3h full refresh must re-fetch gem rows')
+})
+
+test('stack_size=1 > 100 splits cleanly by category and Uncut Gem term, and supportGemQuery isolates Lineage gems via lvl>=60', async () => {
+  const clock = { t: 1700000000000 }
+  // 1. Live-stash shape: 38 stack-1 currencies + 95 Uncut Gems = 133 stack-1 items + 5 regular lvl-1 support gems + 4 Lineage lvl-65 gems
+  const stack1Cur = Array.from({ length: 38 }, (_, i) => rawItem(ID(100 + i), {
+    stash: 'Vault', x: i, y: 0, stackSize: 1, maxStackSize: 20, typeLine: `Orb ${i}`, baseType: `Orb ${i}`,
+    indexed: new Date(Date.parse('2026-12-23T18:00:00Z') + i * 1000).toISOString(),
+  }))
+  const uncut95 = Array.from({ length: 95 }, (_, i) => {
+    const kind = i < 52 ? 'Uncut Skill Gem (Level 18)' : i < 65 ? 'Uncut Spirit Gem (Level 18)' : 'Uncut Support Gem (Level 5)'
+    return rawItem(ID(300 + i), {
+      stash: 'Skill Gems', x: i, y: 0, frameType: 5, stackSize: null, maxStackSize: null, typeLine: kind, baseType: kind,
+      indexed: new Date(Date.parse('2026-12-23T19:00:00Z') + i * 1000).toISOString(),
+    })
+  })
+  const regularSup = Array.from({ length: 120 }, (_, i) => rawItem(ID(500 + i), {
+    stash: 'Skill Gems', x: i % 12, y: Math.floor(i / 12), frameType: 4, stackSize: null, maxStackSize: null,
+    typeLine: `Embitter ${i}`, baseType: `Embitter ${i}`, support: true, reqLvl: 1,
+  }))
+  const lineage4 = Array.from({ length: 4 }, (_, i) => rawItem(ID(700 + i), {
+    stash: 'Skill Gems', x: i, y: 1, frameType: 4, stackSize: null, maxStackSize: null,
+    typeLine: "Daresso's Passion", baseType: "Daresso's Passion", support: true, reqLvl: 65,
+  }))
+
+  const hLive = simHarness({ items: [...stack1Cur, ...uncut95, ...regularSup, ...lineage4], clock })
+  const res = await hLive.sync.look({ league: 'CoW' })
+  assert.equal(res.ok, true)
+  assert.equal(res.ready, true)
+  assert.equal(res.total, 38 + 95 + 4, 'must capture all 133 stack-1 items + 4 Lineage gems while ignoring 120 regular support gems')
+  await hLive.sync.apply({ league: 'CoW' })
+  assert.equal(hLive.posted[0].body.gems_truncated, false)
+  assert.equal(supportGemQuery('Exile#1234').query.filters.req_filters.filters.lvl.min, 60)
+
+  // 1b. Skewed 256-item stash (133 at stack=1 + 123 at stacks 2..117) peels stack=1 directly instead of bisecting 6x
+  const stack2To117 = Array.from({ length: 123 }, (_, i) => rawItem(ID(1500 + i), {
+    stash: 'Vault', x: i % 24, y: Math.floor(i / 24), stackSize: 2 + (i % 116), maxStackSize: 20,
+    typeLine: `Orb ${i}`, baseType: `Orb ${i}`,
+    indexed: new Date(Date.parse('2026-12-23T17:00:00Z') + i * 1000).toISOString(),
+  }))
+  const hSkew = simHarness({ items: [...stack1Cur, ...uncut95, ...stack2To117, ...lineage4], clock })
+  const rSkew = await hSkew.sync.look({ league: 'CoW' })
+  assert.equal(rSkew.ok, true)
+  assert.equal(rSkew.total, 260)
+  assert.ok(hSkew.stats().searchCount <= 11, `peeling stack=1 must avoid binary bisection chain (got ${hSkew.stats().searchCount} searches)`)
+
+  // 2. >100 Uncut Gems in category:gem (70 Skill + 30 Spirit + 40 Support = 140) splits by Uncut Gem term
+  const uncut140 = [
+    ...Array.from({ length: 70 }, (_, i) => rawItem(ID(1000 + i), {
+      stash: 'Skill Gems', x: i, y: 0, frameType: 5, stackSize: null, maxStackSize: null,
+      typeLine: 'Uncut Skill Gem (Level 19)', baseType: 'Uncut Skill Gem (Level 19)',
+      indexed: new Date(Date.parse('2026-12-23T18:00:00Z') + i * 1000).toISOString(),
+    })),
+    ...Array.from({ length: 30 }, (_, i) => rawItem(ID(1100 + i), {
+      stash: 'Skill Gems', x: i, y: 1, frameType: 5, stackSize: null, maxStackSize: null,
+      typeLine: 'Uncut Spirit Gem (Level 19)', baseType: 'Uncut Spirit Gem (Level 19)',
+      indexed: new Date(Date.parse('2026-12-23T19:00:00Z') + i * 1000).toISOString(),
+    })),
+    ...Array.from({ length: 40 }, (_, i) => rawItem(ID(1200 + i), {
+      stash: 'Skill Gems', x: i, y: 2, frameType: 5, stackSize: null, maxStackSize: null,
+      typeLine: 'Uncut Support Gem (Level 5)', baseType: 'Uncut Support Gem (Level 5)',
+      indexed: new Date(Date.parse('2026-12-23T20:00:00Z') + i * 1000).toISOString(),
+    })),
+  ]
+  const h140 = simHarness({ items: [...stack1Cur.slice(0, 10), ...uncut140], clock })
+  const r140 = await h140.sync.look({ league: 'CoW' })
+  assert.equal(r140.ok, true)
+  assert.equal(r140.total, 150, '10 stack-1 currencies + 140 Uncut Gems must enumerate cleanly via term split')
+})
+
+test('Fable #2/#3/#4: bad 200 search fails incomplete, tied gem pages mark gems_truncated, and gem errors degrade gracefully', async () => {
+  const clock = { t: 1700000000000 }
+  const orb = rawItem(ID(1), { stash: 'Vault', x: 1, y: 0, stackSize: 10, typeLine: 'Divine Orb', baseType: 'Divine Orb' })
+  const lineage = rawItem(ID(2), {
+    stash: 'Skill Gems', x: 0, y: 0, frameType: 4, stackSize: null, maxStackSize: null,
+    typeLine: "Rakiata's Flow", baseType: "Rakiata's Flow", support: true,
+  })
+
+  // Fable #2: malformed 200 ({} with total=0 and missing id) on stack search returns INCOMPLETE (never state='none')
+  const hBadStack = makeCurrencyTabReader({
+    request: async () => ({ status: 200, headers: {}, body: '{}' }),
+    budget: { acquire: async () => {}, observe: () => Promise.resolve() },
+    account: { resolve: async () => ({ ok: true, account: 'Exile#1234' }), reset() {} },
+    backendUrl: () => 'http://127.0.0.1:8210',
+    postBackend: async () => ({}),
+    wait: async () => {},
+    ready: async () => 'ok',
+  })
+  const rBad = await hBadStack.look({ league: 'CoW' })
+  assert.equal(rBad.ok, false)
+  assert.equal(rBad.error, 'incomplete')
+
+  // Fable #4 (also covers malformed 200 on gem search): gem error degrades gracefully, landing stackables with gems_truncated=true
+  let reqN = 0
+  const logs = []
+  const posted = []
+  const hDeg = makeCurrencyTabReader({
+    request: async (req) => {
+      reqN++
+      if (req.method === 'POST' && req.body?.query?.filters?.type_filters?.filters?.category?.option === 'gem.supportgem') {
+        return { status: 500, headers: {}, body: '' }
+      }
+      if (req.method === 'POST') {
+        return { status: 200, headers: { date: 'Wed, 23 Dec 2026 22:14:00 GMT' }, body: JSON.stringify({ id: `s_${reqN}`, result: [orb.id], total: 1 }) }
+      }
+      return { status: 200, headers: { date: 'Wed, 23 Dec 2026 22:14:05 GMT' }, body: JSON.stringify({ result: [orb] }) }
+    },
+    budget: { acquire: async () => {}, observe: () => Promise.resolve() },
+    account: { resolve: async () => ({ ok: true, account: 'Exile#1234' }), reset() {} },
+    backendUrl: () => 'http://127.0.0.1:8210',
+    postBackend: async (_u, body) => { posted.push(body); return { state: 'ok', tab: 'Vault', tabs: ['Vault'], at: '2026-12-23T22:15:00Z', changed: {}, previous: {} } },
+    wait: async () => {},
+    ready: async () => 'ok',
+    log: (l) => logs.push(l),
+  })
+  const rDeg = await hDeg.look({ league: 'CoW' })
+  assert.equal(rDeg.ok, true)
+  assert.equal(rDeg.ready, true)
+  assert.equal(rDeg.total, 1)
+  await hDeg.apply({ league: 'CoW' })
+  assert.equal(posted[0].gems_truncated, true, 'gem HTTP 500 must land stackables with gems_truncated=true')
+  assert.ok(logs.some((l) => /gem-degraded/.test(l)), `expected gem-degraded log, got: ${logs.join('; ')}`)
+
+  // Fable #3: 80 gems sharing one indexed timestamp where desc and asc return the same 50 IDs marks gems_truncated=true
+  const tied80 = Array.from({ length: 80 }, (_, i) => rawItem(ID(8000 + i), {
+    stash: 'Skill Gems', x: i % 12, y: Math.floor(i / 12), frameType: 4, stackSize: null, maxStackSize: null,
+    typeLine: "Rakiata's Flow", baseType: "Rakiata's Flow", support: true,
+    indexed: '2026-12-23T18:00:00Z',
+  }))
+  const hTied = simHarness({ items: [orb, ...tied80], clock })
+  const rTied = await hTied.sync.look({ league: 'CoW' })
+  assert.equal(rTied.ok, true)
+  await hTied.sync.apply({ league: 'CoW' })
+  assert.equal(hTied.posted[0].body.gems_truncated, true, '50 unique < 80 total on tied gem pages must signal gems_truncated=true')
+
+  // Gem-only account reuses cached gem rows on subsequent poll (0 gem fetches)
+  const hGemOnly = simHarness({ items: [lineage], clock })
+  assert.equal((await hGemOnly.sync.look({ league: 'CoW' })).total, 1)
+  await hGemOnly.sync.apply({ league: 'CoW' })
+  clock.t += 10 * 60_000
+  hGemOnly.resetCounts()
+  const rGem2 = await hGemOnly.sync.look({ league: 'CoW' })
+  assert.equal(rGem2.ok, true)
+  assert.equal(rGem2.total, 1)
+  assert.equal(hGemOnly.stats().fetchCount, 0, 'unchanged gem-only poll must spend 0 gem fetches')
 })

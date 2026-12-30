@@ -353,32 +353,25 @@ app, no new outbound call (the invite opens in the OS browser); nothing can bill
   pre-split profiles (stripping baked-in credits while preserving post-sync manual recounts and healing
   untagged beta.1..3 `detached` ghosts).
   Tests: `backend/tests/test_sales_credit.py`, `backend/tests/test_sales_pool.py`, `backend/tests/test_stash_player_sim.py`.
-- **Public stash tab auto-sync (2026-12-23; expanded 2026-12-24)** — `desktop/src/trade/currencytab.js` searches the
+- **Public stash tab auto-sync (2026-12-23; expanded 2026-12-30)** — `desktop/src/trade/currencytab.js` searches the
   signed-in account's unpriced public stackable items (`status: any`, `sale_type: unpriced`, `misc_filters.stack_size >= 1`,
-  no category filter — captures currency and stacked fragments/boss keys in one query space while excluding gear,
-  tablets, and waystones) through the shared `account.js` resolver (which persists the resolved account handle to
-  `userData/trade-account.json` and trusts it via `proxy.hasTrustedTradeSession()` when `www.pathofexile.com`'s
-  session-scoped cookie drops on restart, resetting on connect/disconnect/401) and `budget.js` (`spare: 0.7`, `MAX_TAB_IDS = 300`,
-  50-id PoE2 page cap via `sort: stack_size` keyset pagination interleaved with 10-item fetches, incremental
-  `indexed: desc` 1-search+1-fetch steady-state polling with deletion ID-diff cache reuse, 5 min resume cursor, and
-  0-request cached snapshot reapply on custom tab edits), and posts minimal `{stash, x, y, qty, max, name, base, frame, icon, at}`
-  rows to `POST /api/capital/tab`. `backend/app/currencytab.py` auto-detects the 8 invisible default premium specialty
-  tabs (Currency, Breach, Delirium, Abyss, Fragments, Ritual, Expedition, Essences via `slot_proof` `qty > max` or
-  `y == 0 and x > 23` plus game-derived `Registry.groups()`, supporting 2D specialty layouts and `frameType: 0` boss
-  keys) and merges any user-named extra tabs from settings `stash_sync_tabs` (`SETTINGS_OUTSIDE_THE_GRAPH`).
-  `db.capital_from_tab` upserts seen currencies into the Vault base (`capital`) and clears absent ones only
-  when either (1) the item disappeared from still-synced source tab(s) (`slot_tabs` / `zero_tabs` /
-  `detached_tabs` in `USER_KV` key `currency_sync_state`) or (2) it belongs to a covered stackable specialty
-  subcategory in `currencytab._SUBGROUP_TABS` (matched against `gold_fees_meta` via `Registry.group_meta`,
-  excluding `Metadata/Items/SoulCores/` socketables such as Abyssal Eyes and Raven-Touched Shard), never
-  touching user-managed items (Lineage support gems, uncut gems, runes, soul cores, idols, waystones,
-  unstackable logbooks/reliquary keys, or items from tabs made private/collided/removed). Per-currency
-  site-clock `settled` cutoffs (plus `slot_at` monotonic `indexed` checks and `last_skew_s` calibration)
-  keep uncollected Merchant sales intact across unrelated tab activity and settle each currency only on a
-  real count change, vanish, or coverage change. Tests: `backend/tests/test_currencytab.py`,
-  `backend/tests/test_capital_from_tab.py`, `backend/tests/test_sales_pool.py`, `backend/tests/test_stash_player_sim.py`,
-  `desktop/test/currencytab.test.mjs`, `frontend/test/currency-tab.test.mjs`,
-  `frontend/test/lifecycle/stash-currency-tab.test.jsx`.
+  splitting fixed `stack_size` buckets >100 by `type_filters.category` `currency`/`gem`/`map` and `gem` by Uncut Gem type —
+  capturing currency, uncut gems, socketables, and stacked fragments/boss keys while excluding gear, tablets, and waystones)
+  plus a companion `category: gem.supportgem` + `req_filters.lvl >= 60` + `corrupted: false` pass for Lineage Support Gems,
+  through the shared `account.js` resolver (`userData/trade-account.json`) and `budget.js` (`spare: 0.7` on burst windows,
+  capped at policy `safety: 0.5` on long windows, `MAX_TAB_IDS = 450`, 50-id PoE2 page cap via `sort: stack_size` keyset
+  pagination interleaved with 10-item fetches, incremental `indexed: desc` steady-state polling with deletion ID-diff cache
+  reuse, and graceful `gems_truncated` degradation on gem-pass failures), and posts minimal `{stash, x, y, qty, max, name,
+  base, frame, icon, at}` rows to `POST /api/capital/tab`. `backend/app/currencytab.py` qualifies every public unpriced tab
+  holding recognized Currency Exchange items automatically (no `stash_sync_tabs` config, no Undo toast, read-only synced-tabs
+  popover in `CurrencyTabNotice.jsx`), detects cleanly isolated specialty tabs for `_managed_ids` absent-item clearing, and
+  sums counts per trade id. `db.capital_from_tab` upserts seen currencies into the Vault base (`capital`), dynamically drops
+  previously synced stacks absent from all active public tabs (preserving `Gems` when `gems_truncated=True`, never wiping
+  when all tabs disappear at once, and keeping manual holdings safe), and uses per-currency site-clock `settled` cutoffs
+  (plus `slot_at` monotonic `indexed` checks and `last_skew_s` calibration) to keep uncollected Merchant sales intact across
+  unrelated tab activity. Tests: `backend/tests/test_currencytab.py`, `backend/tests/test_capital_from_tab.py`,
+  `backend/tests/test_sales_pool.py`, `backend/tests/test_stash_player_sim.py`, `desktop/test/currencytab.test.mjs`,
+  `frontend/test/currency-tab.test.mjs`, `frontend/test/lifecycle/stash-currency-tab.test.jsx`.
 - **Stash groups (2026-10-03)** — holdings group by the game's own Currency Exchange category:
   `currencies.Registry.groups()` reads gamedata's `gold_fees_meta` by metadata id and serves it as
   `group` on `/api/currencies`; an item the exchange doesn't list keeps the trade site's category. No
