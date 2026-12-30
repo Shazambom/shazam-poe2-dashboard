@@ -826,14 +826,13 @@ def _sold_after(sold_iso: Any, cutoff_dt: datetime, skew_s: float) -> bool:
 
 def _is_zero_tab_candidate(
     cur: str,
-    zero_tabs: Any,
+    zero_tabs: dict[str, Any],
     slots_map: dict[str, Any],
     ms_map: dict[str, Any],
     next_held: dict[str, float],
 ) -> bool:
     return (
-        isinstance(zero_tabs, dict)
-        and cur in zero_tabs
+        cur in zero_tabs
         and cur not in slots_map
         and cur not in ms_map
         and next_held.get(cur, 0.0) > 0
@@ -912,7 +911,9 @@ def _apply_counted_sync_state(
     slots_map = entry.get("slots") or {}
     ms_map = entry.get("managed_since") or {}
     for cur in counted_set:
-        if _is_zero_tab_candidate(cur, zero_tabs, slots_map, ms_map, next_held):
+        if isinstance(zero_tabs, dict) and _is_zero_tab_candidate(
+            cur, zero_tabs, slots_map, ms_map, next_held
+        ):
             # Manually re-entered after a public tab drop -> restore as manual holding.
             zero_tabs.pop(cur, None)
             settled.pop(cur, None)
