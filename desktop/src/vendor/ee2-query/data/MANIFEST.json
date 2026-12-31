@@ -2,7 +2,7 @@
  "ee2Tag": "v1.0.106",
  "ee2Commit": "298f4f71187a",
  "modules": [
-  "../../../../../../../private/tmp/arbiter-pub-0332b1/desktop/src/vendor/ee2-query/entry.js",
+  "../../../../../../../private/tmp/arbiter-pub-0332/desktop/src/vendor/ee2-query/entry.js",
   "src/assets/data/index.ts",
   "src/assets/data/interfaces.ts",
   "src/parser/ParsedItem.ts",
@@ -39,11 +39,11 @@
   "src/web/price-check/trade/pathofexile-trade.ts",
   "src/web/price-check/trends/getDetailsId.ts"
  ],
- "syncedAt": "2026-12-31T15:17:05.532Z",
+ "syncedAt": "2026-12-31T15:54:37.487Z",
  "files": {
   "vendor/bundle.cjs": {
-   "sha256": "8cf7b05b88384e18d39c702838bc1a30ae52088a8068319bf9613dcc7438f1cf",
-   "bytes": 275971
+   "sha256": "d6342888b137b086f1ad33a831ac14edbe70ef3437ca3d43483da0a7a4247e77",
+   "bytes": 275969
   },
   "vendor/bundle.d.cts": {
    "sha256": "fa29697534a83b39b164f2c1d0940eebe5c959b18a1265684640a8ced0a6e17d",
