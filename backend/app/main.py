@@ -569,11 +569,31 @@ def post_capital_tab(body: CapitalTabBody):
     if not league:
         raise HTTPException(400, "league required")
     groups, subgroups = registry.group_meta()
+    g = None
+    allowed_exchange: frozenset[str] | None = None
+    if body.rows and currencytab.is_ready(registry, groups):
+        gd_ids: frozenset[str] | None = None
+        try:
+            gd_ids = gamedata.exchange_trade_ids(league)
+        except Exception as exc:
+            log.warning("stash tab gamedata exchange lookup failed: %s", exc)
+        priced_ids: frozenset[str] | None = None
+        try:
+            g = arbitrage.cached_graph()
+            priced_ids = arbitrage.priced_trade_ids(g, league)
+        except Exception as exc:
+            log.warning("stash tab exchange graph lookup failed: %s", exc)
+            g = None
+        if gd_ids and priced_ids:
+            allowed_exchange = gd_ids | priced_ids
+        else:
+            allowed_exchange = gd_ids or priced_ids
     obs = currencytab.observe_rows(
         body.rows,
         registry,
         groups,
         subgroups=subgroups,
+        exchange_ids=allowed_exchange,
         include_managed=not body.reapply,
     )
     if obs["unnamed"]:
@@ -599,6 +619,8 @@ def post_capital_tab(body: CapitalTabBody):
     preserve_absent = currencytab.preserve_absent_ids(
         groups, gems_truncated=body.gems_truncated
     )
+    if obs.get("unverified_normal"):
+        preserve_absent = (preserve_absent or set()) | obs["unverified_normal"]
     res = db.capital_from_tab(
         league,
         obs["tab"],
@@ -616,8 +638,8 @@ def post_capital_tab(body: CapitalTabBody):
         arbitrage.invalidate_caches()
     recorded = False
     try:
-        g = arbitrage.cached_graph()
-        recorded = stashhistory.record(league, res["totals"], g, g.values())
+        hist_g = g if g is not None else arbitrage.cached_graph()
+        recorded = stashhistory.record(league, res["totals"], hist_g, hist_g.values())
     except Exception as exc:
         log.warning("stash history record failed: %s", exc)
         devtelemetry.tlog("stashhist", f"record-error={exc}")

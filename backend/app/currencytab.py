@@ -123,34 +123,63 @@ def _icon_art(icon: str | None) -> str | None:
     return catalog.art_of(path)
 
 
-def resolve_name(row: dict, reg: Registry) -> str | None:
+def _pick_id(
+    ids: list[str],
+    row: dict,
+    reg: Registry,
+    preferred_ids: set[str] | frozenset[str] | None,
+) -> tuple[str, bool]:
+    """Resolve tie among `ids` sharing a display name.
+
+    Checks exact CDN icon art FIRST (lazy — only when `len(ids) > 1`) so an untradable
+    item with a distinct icon never resolves wrongly to a differently-iconed exchange item,
+    then prefers `preferred_ids`, then static trade IDs.
+    """
+    if len(ids) == 1:
+        return ids[0], False
+    row_art = _icon_art(row.get("icon"))
+    if row_art:
+        art_matches = [
+            tid
+            for tid in ids
+            if (cur := reg.by_id.get(tid)) is not None
+            and _icon_art(cur.icon) == row_art
+        ]
+        if len(art_matches) == 1:
+            return art_matches[0], True
+        if art_matches:
+            ids = art_matches
+    if preferred_ids is not None:
+        pref = [tid for tid in ids if tid in preferred_ids]
+        if pref:
+            ids = pref
+    static_matches = [tid for tid in ids if reg.is_static(tid)]
+    return (static_matches[0] if static_matches else ids[0]), False
+
+
+def resolve_name(
+    row: dict,
+    reg: Registry,
+    *,
+    preferred_ids: set[str] | frozenset[str] | None = None,
+) -> str | None:
     """Map a fetched item row (`base` then `name`) to an Arbiter trade id via the live registry."""
     candidates = []
     for key in ("base", "name"):
         val = str(row.get(key) or "").strip().lower()
         if val and val not in candidates:
             candidates.append(val)
+    fallback: str | None = None
     for cname in candidates:
         ids = reg.ids_named(cname)
         if not ids:
             continue
-        if len(ids) == 1:
-            return ids[0]
-        row_art = _icon_art(row.get("icon"))
-        if row_art:
-            art_matches = [
-                tid
-                for tid in ids
-                if (cur := reg.by_id.get(tid)) is not None
-                and _icon_art(cur.icon) == row_art
-            ]
-            if len(art_matches) == 1:
-                return art_matches[0]
-            if art_matches:
-                ids = art_matches
-        static_matches = [tid for tid in ids if reg.is_static(tid)]
-        return static_matches[0] if static_matches else ids[0]
-    return None
+        picked, art_pinned = _pick_id(ids, row, reg, preferred_ids)
+        if art_pinned or preferred_ids is None or picked in preferred_ids:
+            return picked
+        if fallback is None:
+            fallback = picked
+    return fallback
 
 
 def _newer_iso(a: str | None, b: str | None) -> str | None:
@@ -167,6 +196,11 @@ def _home_group(groups: dict[str, str]) -> str | None:
         if grp:
             return grp
     return None
+
+
+def is_ready(reg: Registry, groups: dict[str, str]) -> bool:
+    """True when the currency registry and home group are populated enough to classify tabs."""
+    return bool(reg.by_id and groups and _home_group(groups))
 
 
 def _parse_int(val: object, default: int = -1) -> int:
@@ -188,16 +222,78 @@ def _group_exchange_rows(rows: list[dict]) -> dict[str, list[dict]]:
             continue
         stash = str(raw.get("stash") or "").strip()
         qty = _parse_int(raw.get("qty"), 0)
-        mx = _parse_int(raw.get("max"), 0)
         x = _parse_int(raw.get("x"), -1)
         y = _parse_int(raw.get("y"), -1)
-        # Normal-frame items (e.g. Fragments/Boss keys) must carry a stack cap (`max > 0`) so
-        # unstackable white gear bases never enter even before Registry lookup.
-        if frame == NORMAL_FRAME and mx <= 0:
-            continue
         if stash and qty > 0 and x >= 0 and y >= 0:
             by_stash.setdefault(stash, []).append(raw)
     return by_stash
+
+
+def _record_kind_vote(
+    kind_tids: dict[str, set[str]],
+    tid: str,
+    grp: str,
+    home: str,
+    reg: Registry,
+    subgroups: dict[str, str] | None,
+) -> None:
+    if _is_excluded_meta(reg.by_id.get(tid)):
+        return
+    if grp in (home, "Essences"):
+        kind_tids.setdefault(grp, set()).add(tid)
+    elif subgroups is not None:
+        sub = subgroups.get(tid)
+        need = _SUBGROUP_TABS.get((grp, sub)) if sub else None
+        if need and len(need) == 1:
+            kind_tids.setdefault(next(iter(need)), set()).add(tid)
+    elif grp in _CANONICAL_SPECIALTY_KINDS:
+        kind_tids.setdefault(grp, set()).add(tid)
+
+
+def _is_unverified_unstacked_normal(
+    frame: int,
+    mx: int,
+    tid: str | None,
+    exchange_ids: set[str] | frozenset[str] | None,
+) -> bool:
+    # Unstacked normal-frame items (frame=0, max<=0: white gear, waystones, single-unit
+    # boss keys like Breachlord Sac) are admitted ONLY when proven tradable via exchange_ids.
+    return (
+        frame == NORMAL_FRAME
+        and mx <= 0
+        and (not tid or exchange_ids is None or tid not in exchange_ids)
+    )
+
+
+def _record_mapped_row(
+    tid: str,
+    qty: int,
+    y: int,
+    at: str | None,
+    *,
+    reg: Registry,
+    groups: dict[str, str],
+    home: str,
+    subgroups: dict[str, str] | None,
+    seen_groups: set[str],
+    flat_row_groups: set[str],
+    home_ids: set[str],
+    specialty_ids: set[str],
+    kind_tids: dict[str, set[str]],
+    counts: dict[str, tuple[int, str | None]],
+) -> None:
+    grp = groups.get(tid)
+    if grp:
+        seen_groups.add(grp)
+        if y == 0:
+            flat_row_groups.add(grp)
+        if grp == home:
+            home_ids.add(tid)
+        if grp in DEFAULT_SPECIALTY_GROUPS:
+            specialty_ids.add(tid)
+            _record_kind_vote(kind_tids, tid, grp, home, reg, subgroups)
+    prev_qty, prev_at = counts.get(tid, (0, None))
+    counts[tid] = (prev_qty + qty, _newer_iso(prev_at, at))
 
 
 def _analyze_tab(
@@ -206,6 +302,7 @@ def _analyze_tab(
     groups: dict[str, str],
     home: str,
     subgroups: dict[str, str] | None = None,
+    exchange_ids: set[str] | frozenset[str] | None = None,
 ) -> dict:
     has_y_gt_0 = False
     has_overstack = False
@@ -220,12 +317,22 @@ def _analyze_tab(
     overstack_2d = False
     counts: dict[str, tuple[int, str | None]] = {}
     unnamed: set[str] = set()
+    ignored_non_home = 0
+    ignored_distinct: set[str] = set()
+    ignored_gems = 0
+    unverified_normal: set[str] = set()
 
     for r in tab_rows:
+        frame = _parse_int(r.get("frame"), -1)
+        mx = _parse_int(r.get("max"), 0)
+        tid = resolve_name(r, reg, preferred_ids=exchange_ids)
+        if _is_unverified_unstacked_normal(frame, mx, tid, exchange_ids):
+            if tid and exchange_ids is None:
+                unverified_normal.add(tid)
+            continue
         x = _parse_int(r.get("x"), -1)
         y = _parse_int(r.get("y"), -1)
         qty = _parse_int(r.get("qty"), 0)
-        mx = _parse_int(r.get("max"), 0)
         at = str(r.get("at") or "").strip() or None
         has_y_gt_0 = has_y_gt_0 or y != 0
         has_dup_slot = has_dup_slot or (x, y) in seen_xy
@@ -236,35 +343,35 @@ def _analyze_tab(
             overstack_2d = True
         has_wide_x = has_wide_x or (y == 0 and x > GRID_MAX_X)
 
-        tid = resolve_name(r, reg)
         if tid:
-            grp = groups.get(tid)
-            if grp:
-                seen_groups.add(grp)
-                if y == 0:
-                    flat_row_groups.add(grp)
-                if grp == home:
-                    home_ids.add(tid)
-                if grp in DEFAULT_SPECIALTY_GROUPS:
-                    specialty_ids.add(tid)
-                    if not _is_excluded_meta(reg.by_id.get(tid)):
-                        if grp in (home, "Essences"):
-                            kind_tids.setdefault(grp, set()).add(tid)
-                        elif subgroups is not None:
-                            sub = subgroups.get(tid)
-                            need = _SUBGROUP_TABS.get((grp, sub)) if sub else None
-                            if need and len(need) == 1:
-                                kind_tids.setdefault(next(iter(need)), set()).add(tid)
-                        elif grp in _CANONICAL_SPECIALTY_KINDS:
-                            kind_tids.setdefault(grp, set()).add(tid)
-            prev_qty, prev_at = counts.get(tid, (0, None))
-            counts[tid] = (prev_qty + qty, _newer_iso(prev_at, at))
+            if exchange_ids is not None and tid not in exchange_ids:
+                ignored_distinct.add(tid)
+                if groups.get(tid) != home:
+                    ignored_non_home += 1
+                continue
+            _record_mapped_row(
+                tid,
+                qty,
+                y,
+                at,
+                reg=reg,
+                groups=groups,
+                home=home,
+                subgroups=subgroups,
+                seen_groups=seen_groups,
+                flat_row_groups=flat_row_groups,
+                home_ids=home_ids,
+                specialty_ids=specialty_ids,
+                kind_tids=kind_tids,
+                counts=counts,
+            )
+        elif frame == GEM_FRAME:
+            ignored_non_home += 1
+            ignored_gems += 1
         else:
-            # Non-Ange regular support gems (frame 4) are expected in gem tabs; never report as unnamed.
-            if _parse_int(r.get("frame"), -1) != GEM_FRAME:
-                label = str(r.get("base") or r.get("name") or "").strip()
-                if label:
-                    unnamed.add(label)
+            label = str(r.get("base") or r.get("name") or "").strip()
+            if label:
+                unnamed.add(label)
 
     # Currency, Essence, Delirium, and Ritual tabs are strictly 1D (`y == 0`); if a tab has
     # 1D-only specialty items on row 0 and NO overstacked 2D specialty slots at `y > 0`, any
@@ -284,14 +391,17 @@ def _analyze_tab(
     shared = has_dup_slot or (is_flat_only and has_y_gt_0)
     mapped_n = len(counts)
     slot_proof = has_overstack or has_wide_x
-    specialty_majority = len(specialty_ids) > 0 and len(specialty_ids) * 2 >= mapped_n
+    specialty_majority = (
+        len(specialty_ids) > 0
+        and len(specialty_ids) * 2 >= mapped_n + len(ignored_distinct) + ignored_gems
+    )
     tab_kind = _pick_tab_kind(
         kind_tids,
         home,
         is_currency_tab=is_currency_tab,
         has_y_gt_0=has_y_gt_0,
         home_count=len(home_ids),
-        non_home_total=(mapped_n - len(home_ids)) + len(unnamed),
+        non_home_total=(mapped_n - len(home_ids)) + len(unnamed) + ignored_non_home,
     )
 
     return {
@@ -301,6 +411,7 @@ def _analyze_tab(
         "tab_kind": tab_kind,
         "counts": counts,
         "unnamed": unnamed,
+        "unverified_normal": unverified_normal,
     }
 
 
@@ -354,6 +465,7 @@ def _managed_ids(
     groups: dict[str, str],
     home: str,
     subgroups: dict[str, str] | None,
+    exchange_ids: set[str] | frozenset[str] | None = None,
 ) -> set[str]:
     """Currency IDs belonging to an actively synced specialty tab (safe to zero when absent)."""
     if not synced_kinds:
@@ -362,7 +474,8 @@ def _managed_ids(
     return {
         tid
         for tid, cur in reg.by_id.items()
-        if not _is_excluded_meta(cur)
+        if (exchange_ids is None or tid in exchange_ids)
+        and not _is_excluded_meta(cur)
         and (grp := groups.get(tid))
         and _is_managed(grp, subs.get(tid), home, synced_kinds)
     }
@@ -378,6 +491,7 @@ def _empty(state: str) -> dict:
         "slot_tabs": {},
         "managed": set(),
         "unnamed": [],
+        "unverified_normal": set(),
     }
 
 
@@ -387,6 +501,7 @@ def observe_rows(
     groups: dict[str, str],
     *,
     subgroups: dict[str, str] | None = None,
+    exchange_ids: set[str] | frozenset[str] | None = None,
     include_managed: bool = True,
 ) -> dict:
     """Qualify every public unpriced tab holding recognized Currency Exchange items.
@@ -406,8 +521,19 @@ def observe_rows(
         return _empty("busy")
 
     qualifying: list[tuple[str, bool, dict]] = []
+    all_unverified: set[str] = set()
     for stash_name, tab_rows in _group_exchange_rows(rows).items():
-        info = _analyze_tab(tab_rows, reg, groups, home, subgroups=subgroups)
+        info = _analyze_tab(
+            tab_rows,
+            reg,
+            groups,
+            home,
+            subgroups=subgroups,
+            exchange_ids=exchange_ids,
+        )
+        # Collect unverified normal-frame IDs even when a tab holds only unstacked normal items
+        # (empty `counts`), so `exchange_ids=None` fallback never wipes prior holdings.
+        all_unverified.update(info["unverified_normal"])
         if not info["counts"]:
             continue
         is_specialty = info["auto_ok"] and not info["shared"]
@@ -435,6 +561,19 @@ def observe_rows(
             merged[tid] = (prev_qty + qty, _newer_iso(prev_at, at))
             slot_tabs.setdefault(tid, set()).add(sname)
 
+    managed = (
+        _managed_ids(
+            synced_kinds,
+            reg,
+            groups,
+            home,
+            subgroups,
+            exchange_ids=exchange_ids,
+        )
+        - all_unverified
+        if include_managed
+        else set()
+    )
     return {
         "state": "ok",
         "tab": tab_names[0],
@@ -442,10 +581,7 @@ def observe_rows(
         "auto_tabs": auto_names,
         "counts": merged,
         "slot_tabs": {tid: sorted(tset) for tid, tset in slot_tabs.items()},
-        "managed": (
-            _managed_ids(synced_kinds, reg, groups, home, subgroups)
-            if include_managed
-            else set()
-        ),
+        "managed": managed,
         "unnamed": sorted(all_unnamed),
+        "unverified_normal": all_unverified,
     }

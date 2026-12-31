@@ -400,3 +400,31 @@ def fees() -> dict:
     }
     _fees_cache = (ver, res)
     return res
+
+
+def exchange_trade_ids(league: str) -> frozenset[str] | None:
+    """Trade ids enabled on Ange's Currency Exchange (`CurrencyExchange.datc64`) for `league`.
+
+    Returns `None` when `gold_fees_meta` is not loaded or `<50%` of enabled entries resolve
+    through `registry.meta_to_trade` (preventing a sparse cold-start bridge from wiping holdings).
+    """
+    from .currencies import registry
+    from .leaguehistory import is_permanent_league
+
+    by_meta = fees().get("by_meta") or {}
+    if not by_meta:
+        return None
+    flag = "standard" if is_permanent_league(league) else "challenge"
+    enabled_metas = [
+        meta
+        for meta, e in by_meta.items()
+        if isinstance(e, dict) and e.get(flag) is not False
+    ]
+    if not enabled_metas:
+        return None
+    out = frozenset(
+        tid for meta in enabled_metas if (tid := registry.resolve_meta(meta))
+    )
+    if len(out) * 2 < len(enabled_metas):
+        return None
+    return out

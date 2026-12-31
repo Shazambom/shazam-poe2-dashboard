@@ -24,7 +24,20 @@ const MAX_GEM_IDS = 2 * PAGE_MAX   // exact desc+asc union ceiling for non-stack
 const MAX_SEARCH_CALLS = 24        // hard cap on searches per look (inside 30/5m search budget at safety 0.5)
 const LINEAGE_MIN_LVL = 60         // Lineage Support Gems require level 65; regular support gems have no >=60 level requirement
 const STACK_CATEGORIES = Object.freeze(['currency', 'gem', 'map'])
+// All 8 PoE2 map.* subcategories, Ange-relevant first so rootTotalReached() short-circuits before
+// non-Ange categories when none match stack_size>=1, while keeping the partition 100% lossless.
+const MAP_SUBCATEGORIES = Object.freeze([
+  'map.fragment', 'map.bosskey', 'map.breachstone', 'map.logbook',
+  'map.waystone', 'map.tablet', 'map.barya', 'map.ultimatum',
+])
 const UNCUT_GEM_TERMS = Object.freeze(['Uncut Skill Gem', 'Uncut Spirit Gem', 'Uncut Support Gem'])
+const GEM_LEVEL_MIN = 1
+const GEM_LEVEL_MAX = 20
+const GEM_ATTRS = Object.freeze(['str', 'dex', 'int'])
+const MAX_ATTR_GEM_IDS = GEM_ATTRS.length * MAX_GEM_IDS
+const INDEXED_WINDOWS = Object.freeze([
+  '1hour', '3hours', '12hours', '1day', '3days', '1week', '2weeks', '1month', '2months',
+])
 const READ_DEADLINE_MS = 180_000   // max wall time waiting on our own budget per look
 const WAIT_CAP_MS = 10_000
 const CURSOR_TTL_MS = 5 * 60_000
@@ -35,6 +48,7 @@ const MAX_CURSORS = 4
 const CURRENCY_FRAME = 5
 const GEM_FRAME = 4
 const NORMAL_FRAME = 0
+const ALLOWED_FRAMES = new Set([CURRENCY_FRAME, NORMAL_FRAME, GEM_FRAME])
 
 /** @type {import('./budget.js').Budgeted} */
 const INCOMPLETE = Object.freeze({ ok: false, error: 'incomplete' })
@@ -56,14 +70,21 @@ function tabQuery(account, opts = {}) {
   const o = typeof opts === 'string' ? { dir: opts } : (opts || {})
   const sortKey = o.sortBy === 'stack_size' ? 'stack_size' : 'indexed'
   const sortDir = o.dir === 'asc' ? 'asc' : 'desc'
+  const miscFilters = { stack_size: stackSizeFilter(o.stackMin, o.stackMax) }
+  if (o.gemMin != null || o.gemMax != null) {
+    miscFilters.gem_level = {
+      ...(o.gemMin != null ? { min: o.gemMin } : {}),
+      ...(o.gemMax != null ? { max: o.gemMax } : {}),
+    }
+  }
+  const tradeFilters = {
+    account: { input: account },
+    sale_type: { option: 'unpriced' },
+  }
+  if (o.indexed) tradeFilters.indexed = { option: o.indexed }
   const filters = {
-    misc_filters: { filters: { stack_size: stackSizeFilter(o.stackMin, o.stackMax) } },
-    trade_filters: {
-      filters: {
-        account: { input: account },
-        sale_type: { option: 'unpriced' },
-      },
-    },
+    misc_filters: { filters: miscFilters },
+    trade_filters: { filters: tradeFilters },
   }
   if (o.category) filters.type_filters = { filters: { category: { option: o.category } } }
   const query = { status: { option: 'any' }, filters }
@@ -73,14 +94,16 @@ function tabQuery(account, opts = {}) {
 
 // Companion query for unpriced, uncorrupted Lineage Support Gems (req_filters.lvl >= 60 excludes
 // ordinary support gems so a full Skill Gems tab never crowds out Lineage gems).
-function supportGemQuery(account, { dir = 'desc' } = {}) {
+function supportGemQuery(account, { dir = 'desc', attr = null } = {}) {
   const sortDir = dir === 'asc' ? 'asc' : 'desc'
+  const reqFilters = { lvl: { min: LINEAGE_MIN_LVL } }
+  if (attr && GEM_ATTRS.includes(attr)) reqFilters[attr] = { min: 1 }
   return {
     query: {
       status: { option: 'any' },
       filters: {
         type_filters: { filters: { category: { option: 'gem.supportgem' } } },
-        req_filters: { filters: { lvl: { min: LINEAGE_MIN_LVL } } },
+        req_filters: { filters: reqFilters },
         misc_filters: { filters: { corrupted: { option: 'false' } } },
         trade_filters: {
           filters: {
@@ -95,17 +118,25 @@ function supportGemQuery(account, { dir = 'desc' } = {}) {
 }
 
 const str = (v) => (typeof v === 'string' ? v.trim() : '')
+const nonNegInt = (v) =>
+  v != null && Number.isFinite(Number(v)) ? Math.max(0, Math.trunc(Number(v))) : 0
+
+function validFrameItem(it) {
+  if (!ALLOWED_FRAMES.has(it.frameType)) return false
+  if (it.frameType === GEM_FRAME && !it.support) return false
+  if (it.frameType !== CURRENCY_FRAME && it.corrupted === true) return false
+  // Single-unit (qty=1) normal-frame boss keys / pinnacle fragments / reliquary keys (e.g.
+  // Breachlord Sac) omit stackSize/maxStackSize on GGG's wire and carry ilvl === 0; white gear
+  // and waystones carry ilvl > 0 (or lack ilvl in synthetic non-exchange fixtures).
+  if (it.frameType === NORMAL_FRAME && nonNegInt(it.maxStackSize) === 0 && it.ilvl !== 0) return false
+  return true
+}
 
 function validExchangeItem(x) {
   if (!x || x.gone === true) return false
-  const ls = x.listing
-  const it = x.item
+  const { listing: ls, item: it } = x
   if (!ls || !it || ls.price != null) return false
-  if (it.frameType !== CURRENCY_FRAME && it.frameType !== NORMAL_FRAME && it.frameType !== GEM_FRAME) {
-    return false
-  }
-  if (str(it.name) || it.identified === false) return false
-  if (it.frameType === GEM_FRAME && (!it.support || it.corrupted === true)) return false
+  if (str(it.name) || it.identified === false || !validFrameItem(it)) return false
   return !(Array.isArray(it.sockets) && it.sockets.length > 0)
 }
 
@@ -118,9 +149,7 @@ function validStashCoords(stashObj) {
 }
 
 function itemQuantities(it) {
-  const rawMax = it.maxStackSize
-  const max = rawMax != null && Number.isFinite(Number(rawMax)) ? Math.max(0, Math.trunc(Number(rawMax))) : 0
-  if (it.frameType === NORMAL_FRAME && max <= 0) return null
+  const max = nonNegInt(it.maxStackSize)
   const rawQty = it.stackSize
   const qty = rawQty != null && Number.isFinite(Number(rawQty)) ? Math.trunc(Number(rawQty)) : 1
   return qty > 0 ? { qty, max } : null
@@ -458,16 +487,104 @@ function makeCurrencyTabReader({
     return { page: searchIdsOf(res.data) }
   }
 
-  async function splitFixedStack(lo, ctx, bucket) {
-    const subBuckets = !bucket?.category
-      ? STACK_CATEGORIES.map((category) => ({ category }))
-      : bucket.category === 'gem' && !bucket.term
-        ? UNCUT_GEM_TERMS.map((term) => ({ category: 'gem', term }))
-        : null
-    if (!subBuckets) return { done: INCOMPLETE }
+  function nextFixedSubBuckets(bucket) {
+    if (!bucket?.category) return STACK_CATEGORIES.map((category) => ({ category }))
+    if (bucket.category === 'map') return MAP_SUBCATEGORIES.map((category) => ({ category }))
+    if (bucket.category !== 'gem') return null
+    if (!bucket.term) return UNCUT_GEM_TERMS.map((term) => ({ category: 'gem', term }))
+    const gMin = bucket.gemMin ?? GEM_LEVEL_MIN
+    const gMax = bucket.gemMax ?? GEM_LEVEL_MAX
+    if (bucket.gemMin != null && gMin >= gMax) return null
+    const mid = Math.floor((gMin + gMax) / 2)
+    return [
+      { ...bucket, gemMin: gMin, gemMax: mid },
+      { ...bucket, gemMin: mid + 1, gemMax: gMax },
+    ]
+  }
+
+  async function fetchBucketAscPage(lo, ctx, onCooldown, bucket) {
+    const res = await searchBucketSide(lo, lo, 'asc', ctx, onCooldown, null, bucket)
+    if (res.done) return res
+    if (!validSearchId(res.page.searchId)) return { done: INCOMPLETE }
+    addPageIds(ctx.cur, res.page.ids)
+    if (ctx.cur.ids.size > MAX_TAB_IDS) {
+      return { done: checkRootTotal(ctx.cur.ids.size, ctx.lg, ctx.cursorKey) }
+    }
+    return { page: res.page }
+  }
+
+  // Binary-pruned indexed window peel when targetTotal > 100 is exact and trusted (1-3 searches).
+  async function peelTrustedWindows(lo, ctx, onCooldown, bucket, bucketSeen, targetTotal) {
+    const isComplete = () => rootTotalReached(ctx.cur) || bucketSeen.size >= targetTotal
+    const walk = async (wLo, wHi) => {
+      if (wLo > wHi || isComplete()) return { ok: true }
+      const mid = Math.floor((wLo + wHi) / 2)
+      const wRes = await fetchBucketAscPage(lo, ctx, onCooldown, { ...(bucket || {}), indexed: INDEXED_WINDOWS[mid] })
+      if (wRes.done) return wRes
+      const wPage = wRes.page
+      for (const id of wPage.ids) bucketSeen.add(id)
+      if (isComplete()) return { ok: true }
+      if (!wPage.inexact && wPage.total <= PAGE_MAX) return walk(mid + 1, wHi)
+      if (!wPage.inexact && wPage.total >= targetTotal) return walk(wLo, mid - 1)
+      const left = await walk(wLo, mid - 1)
+      return left.done ? left : walk(mid + 1, wHi)
+    }
+    const r = await walk(0, INDEXED_WINDOWS.length - 1)
+    if (r.done) return r
+    return isComplete() ? { ok: true } : { done: INCOMPLETE }
+  }
+
+  // Overlap-bridged peel when total is server-capped at 100 or inexact: proves zero gaps from pDesc to pAsc.
+  async function peelCappedWindows(lo, ctx, onCooldown, bucket, pDesc, ascPage, targetTotal) {
+    const covered = new Set(pDesc.ids)
+    const seen = new Set([...pDesc.ids, ...ascPage.ids])
+    const bridged = () => ascPage.ids.some((id) => covered.has(id))
+    // If pDesc and pAsc already overlapped before any window peel yet failed recordAscPage
+    // (e.g. >50 timestamp-tied items under server-capped total=100, or inexact), indexed
+    // windows cannot separate tied items — fail closed immediately.
+    if (bridged()) return { done: INCOMPLETE }
+    for (const win of INDEXED_WINDOWS) {
+      const wRes = await fetchBucketAscPage(lo, ctx, onCooldown, { ...(bucket || {}), indexed: win })
+      if (wRes.done) return wRes
+      const wIds = wRes.page.ids
+      for (const id of wIds) seen.add(id)
+      if (wIds.length > 0 && wIds.some((id) => covered.has(id))) {
+        for (const id of wIds) covered.add(id)
+      }
+      if (bridged() && seen.size >= targetTotal) return { ok: true }
+    }
+    return { done: INCOMPLETE }
+  }
+
+  // Peel >100 leaf buckets (e.g. stack_size=1 currencies deposited across sessions/days) using
+  // GGG's 9 cumulative `indexed` time windows sorted oldest-first; fail closed unless complete.
+  async function peelIndexedWindows(lo, ctx, bucket, pDesc, pAsc) {
+    if (!pDesc) return { done: INCOMPLETE }
+    const onCooldown = makeCooldownDrainer(ctx)
+    const asc = pAsc ? { page: pAsc } : await fetchBucketAscPage(lo, ctx, onCooldown, bucket)
+    if (asc.done) return asc
+    const bucketSeen = new Set([...pDesc.ids, ...asc.page.ids])
+    const targetTotal = Math.min(pDesc.total, asc.page.total)
+    const inexact = Boolean(pDesc.inexact || asc.page.inexact)
+    const trusted = !inexact && targetTotal > 2 * PAGE_MAX
+    if (trusted) return peelTrustedWindows(lo, ctx, onCooldown, bucket, bucketSeen, targetTotal)
+    return peelCappedWindows(lo, ctx, onCooldown, bucket, pDesc, asc.page, targetTotal)
+  }
+
+  function isGemLevelSplit(bucket, subBuckets) {
+    return bucket?.category === 'gem' && Boolean(bucket?.term) && subBuckets.length === 2
+  }
+
+  async function splitFixedStack(lo, ctx, bucket, pDesc = null, pAsc = null) {
+    const subBuckets = nextFixedSubBuckets(bucket)
+    if (!subBuckets) return peelIndexedWindows(lo, ctx, bucket, pDesc, pAsc)
+    const gemBisect = isGemLevelSplit(bucket, subBuckets)
+    let reuseNext = null
     for (const sub of subBuckets) {
-      const r = await enumerateRange(lo, lo, false, ctx, null, sub)
+      if (rootTotalReached(ctx.cur)) return { ok: true }
+      const r = await enumerateRange(lo, lo, false, ctx, reuseNext, sub)
       if (r.done) return r
+      reuseNext = gemBisect && r.empty && pDesc ? { desc: pDesc, asc: null } : null
     }
     return { ok: true }
   }
@@ -484,7 +601,6 @@ function makeCurrencyTabReader({
       const reuseAsc = canReuse && pLo === lo ? pAsc : null
       return enumerateRange(pLo, pHi, false, ctx, { desc: reuseDesc, asc: reuseAsc }, bucket)
     }
-    if (hi != null && lo >= hi) return splitFixedStack(lo, ctx, bucket)
     const mid = pickSplitMid(lo, hi, pLo)
     const left = await enumerateRange(lo, mid, false, ctx, null, bucket)
     if (left.done) return left
@@ -535,7 +651,7 @@ function makeCurrencyTabReader({
   }
 
   async function resolveAndSplit(lo, hi, pDesc, pAsc, ctx, bucket) {
-    if (hi != null && lo >= hi) return splitFixedStack(lo, ctx, bucket)
+    if (hi != null && lo >= hi) return splitFixedStack(lo, ctx, bucket, pDesc, pAsc)
     const { cur, knownRows } = ctx
     const hiRes = await resolvePivot(pDesc.ids, pDesc.searchId, cur, knownRows, ctx)
     if (hiRes.err) return { done: hiRes.err }
@@ -548,20 +664,25 @@ function makeCurrencyTabReader({
     return hi != null && lo >= hi && total > 2 * PAGE_MAX
   }
 
+  function isExactEmpty(page) {
+    return page.total === 0 && !page.inexact
+  }
+
   // Enumerate all IDs in [lo, hi] using keyset stack_size pagination (<=4 searches for 147 items),
-  // falling back to category and Uncut Gem term splits if a single stack_size bucket exceeds 100.
+  // falling back to category, map subcategory, gem_level, and indexed-window splits past 100.
   async function enumerateRange(lo, hi, isRoot, ctx, reused = null, bucket = null) {
     const { cur, lg, cursorKey } = ctx
     const onCooldown = makeCooldownDrainer(ctx)
+    const reuse = reused || {}
 
-    const desc = await searchBucketSide(lo, hi, 'desc', ctx, onCooldown, reused?.desc || null, bucket)
+    const desc = await searchBucketSide(lo, hi, 'desc', ctx, onCooldown, reuse.desc, bucket)
     if (desc.done) return desc
-    const dStep = recordDescRoot(desc.page, isRoot, cur, lg, cursorKey, Boolean(reused?.desc))
+    const dStep = recordDescRoot(desc.page, isRoot, cur, lg, cursorKey, Boolean(reuse.desc))
     if (dStep.done) return { done: dStep.done }
-    if (dStep.skip) return { ok: true }
-    if (fixedBucketOverflows(lo, hi, desc.page.total)) return splitFixedStack(lo, ctx, bucket)
+    if (dStep.skip) return { ok: true, empty: isExactEmpty(desc.page) }
+    if (fixedBucketOverflows(lo, hi, desc.page.total)) return splitFixedStack(lo, ctx, bucket, desc.page, null)
 
-    const asc = await searchBucketSide(lo, hi, 'asc', ctx, onCooldown, reused?.asc || null, bucket)
+    const asc = await searchBucketSide(lo, hi, 'asc', ctx, onCooldown, reuse.asc, bucket)
     if (asc.done) return asc
     const aStep = recordAscPage(asc.page, desc.page, cur, lg, cursorKey, reused)
     if (aStep.done) return { done: aStep.done }
@@ -570,8 +691,8 @@ function makeCurrencyTabReader({
     return resolveAndSplit(lo, hi, desc.page, asc.page, ctx, bucket)
   }
 
-  function runGemSearch(acct, dir, ctx) {
-    return runTradeSearch(supportGemQuery(acct, { dir }), 'gem-search', ctx)
+  function runGemSearch(acct, dir, ctx, attr = null) {
+    return runTradeSearch(supportGemQuery(acct, { dir, attr }), 'gem-search', ctx)
   }
 
   async function fetchGemBatches(ids, searchId, gemRowsById, ctx) {
@@ -591,32 +712,31 @@ function makeCurrencyTabReader({
 
   function canReuseMidRangeGems(pDesc, cachedGemRows, full) {
     if (full || !cachedGemRows || pDesc.inexact) return false
-    if (pDesc.total <= PAGE_MAX || pDesc.total > MAX_GEM_IDS) return false
+    if (pDesc.total <= PAGE_MAX || pDesc.total > MAX_ATTR_GEM_IDS) return false
     for (const row of cachedGemRows.values()) if (row == null) return false
     let newIds = 0
     for (const id of pDesc.ids) if (!cachedGemRows.has(id)) newIds++
     return newIds < PAGE_MAX && cachedGemRows.size + newIds === pDesc.total
   }
 
-  async function appendAscGemIds(idToSearch, pDesc, ctx, dateHeader) {
-    const sAsc = await runGemSearch(ctx.acct, 'asc', ctx)
+  async function appendAscGemIds(idToSearch, pDesc, ctx, dateHeader, attr = null) {
+    const sAsc = await runGemSearch(ctx.acct, 'asc', ctx, attr)
     if (!sAsc.ok) return { err: sAsc }
     const nextDate = sAsc.date || dateHeader
     const pAsc = searchIdsOf(sAsc.data)
     if (!validSearchId(pAsc.searchId)) return { err: INCOMPLETE }
     if (pAsc.total > MAX_GEM_IDS) {
-      log(`look gems-crowded=${pAsc.total}`)
-      return { crowded: true, total: pAsc.total, date: nextDate }
+      return { crowded: true, total: pAsc.total, inexact: pAsc.inexact, date: nextDate }
     }
+    const bucketSeen = new Set([...pDesc.ids, ...pAsc.ids])
     for (const id of pAsc.ids) if (!idToSearch.has(id)) idToSearch.set(id, pAsc.searchId)
     const expectedTotal = Math.min(pDesc.total, pAsc.total)
     const shortPage = pDesc.ids.length < PAGE_MAX || pAsc.ids.length < PAGE_MAX
-    const hasOverlap = idToSearch.size < pDesc.ids.length + pAsc.ids.length
-    const complete = !pDesc.inexact && !pAsc.inexact && idToSearch.size >= expectedTotal && (shortPage || hasOverlap)
+    const hasOverlap = bucketSeen.size < pDesc.ids.length + pAsc.ids.length
+    const complete = !pDesc.inexact && !pAsc.inexact && bucketSeen.size >= expectedTotal && (shortPage || hasOverlap)
     if (!complete) {
-      const tot = Math.max(pDesc.total, pAsc.total, idToSearch.size)
-      log(`look gems-crowded=${tot}`)
-      return { crowded: true, total: tot, date: nextDate }
+      const tot = Math.max(pDesc.total, pAsc.total, bucketSeen.size)
+      return { crowded: true, total: tot, inexact: pDesc.inexact || pAsc.inexact, date: nextDate }
     }
     return { date: nextDate }
   }
@@ -643,6 +763,49 @@ function makeCurrencyTabReader({
     return { ok: true, crowded: false, total: idToSearch.size, ids: [...idToSearch.keys()], rowsById: gemRowsById, date: nextDate }
   }
 
+  function crowdedGems(dateHeader, total) {
+    log(`look gems-crowded=${total}`)
+    return emptyGems(dateHeader, true, total)
+  }
+
+  function needsAscGemPage(page) {
+    return (page.total > PAGE_MAX || page.inexact) && page.ids.length >= PAGE_MAX
+  }
+
+  async function collectAttrGems(attr, idToSearch, ctx, dateIn) {
+    const sD = await runGemSearch(ctx.acct, 'desc', ctx, attr)
+    if (!sD.ok) return { err: sD }
+    let dateHeader = sD.date || dateIn
+    const pD = searchIdsOf(sD.data)
+    if (!validSearchId(pD.searchId)) return { err: INCOMPLETE }
+    if (pD.total === 0) return { date: dateHeader }
+    if (pD.total > MAX_GEM_IDS) return { crowded: true, date: dateHeader }
+    for (const id of pD.ids) if (!idToSearch.has(id)) idToSearch.set(id, pD.searchId)
+    if (needsAscGemPage(pD)) {
+      const asc = await appendAscGemIds(idToSearch, pD, ctx, dateHeader, attr)
+      if (asc.err) return { err: asc.err }
+      dateHeader = asc.date
+      if (asc.crowded) return { crowded: true, date: dateHeader }
+    }
+    return { date: dateHeader }
+  }
+
+  async function fetchSupportGemsByAttr(rootTotal, rootExact, ctx, cachedGemRows, full, dateIn) {
+    // Only trust str/dex/int union when rootTotal is exact and > MAX_GEM_IDS (so idToSearch.size < rootTotal
+    // mathematically catches any attribute-less gems; server-capped 100 or inexact roots fail safe).
+    if (!rootExact) return crowdedGems(dateIn, rootTotal)
+    const idToSearch = new Map()
+    let dateHeader = dateIn
+    for (const attr of GEM_ATTRS) {
+      const r = await collectAttrGems(attr, idToSearch, ctx, dateHeader)
+      if (r.err) return { err: r.err }
+      dateHeader = r.date
+      if (r.crowded) return crowdedGems(dateHeader, rootTotal)
+    }
+    if (idToSearch.size < rootTotal) return crowdedGems(dateHeader, rootTotal)
+    return fetchMissingGems(idToSearch, cachedGemRows, full, ctx, dateHeader)
+  }
+
   async function fetchSupportGems(ctx, cachedGemRows, full) {
     const sDesc = await runGemSearch(ctx.acct, 'desc', ctx)
     if (!sDesc.ok) return { err: sDesc }
@@ -650,20 +813,21 @@ function makeCurrencyTabReader({
     let dateHeader = sDesc.date || null
     if (!validSearchId(pDesc.searchId)) return { err: INCOMPLETE }
     if (pDesc.total === 0) return emptyGems(dateHeader)
-    if (pDesc.total > MAX_GEM_IDS) {
-      log(`look gems-crowded=${pDesc.total}`)
-      return emptyGems(dateHeader, true, pDesc.total)
-    }
-
     const idToSearch = new Map(pDesc.ids.map((id) => [id, pDesc.searchId]))
     if (canReuseMidRangeGems(pDesc, cachedGemRows, full)) {
       for (const id of cachedGemRows.keys()) if (!idToSearch.has(id)) idToSearch.set(id, pDesc.searchId)
       return fetchMissingGems(idToSearch, cachedGemRows, full, ctx, dateHeader)
     }
-    if ((pDesc.total > PAGE_MAX || pDesc.inexact) && pDesc.ids.length >= PAGE_MAX) {
+    if (pDesc.total > MAX_GEM_IDS) {
+      return fetchSupportGemsByAttr(pDesc.total, !pDesc.inexact, ctx, cachedGemRows, full, dateHeader)
+    }
+    if (needsAscGemPage(pDesc)) {
       const asc = await appendAscGemIds(idToSearch, pDesc, ctx, dateHeader)
       if (asc.err) return { err: asc.err }
-      if (asc.crowded) return emptyGems(asc.date, true, asc.total)
+      if (asc.crowded) {
+        const rootExact = !pDesc.inexact && !asc.inexact && asc.total > MAX_GEM_IDS
+        return fetchSupportGemsByAttr(asc.total, rootExact, ctx, cachedGemRows, full, asc.date)
+      }
       dateHeader = asc.date
     }
     return fetchMissingGems(idToSearch, cachedGemRows, full, ctx, dateHeader)

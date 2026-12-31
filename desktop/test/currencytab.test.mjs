@@ -37,7 +37,10 @@ const rawItem = (id, {
   sockets = undefined,
   support = undefined,
   corrupted = undefined,
+  ilvl = undefined,
   reqLvl = undefined,
+  reqAttrs = undefined,
+  gemLevel = undefined,
   category = undefined,
   indexed = '2026-12-23T22:10:03Z',
   icon = 'https://web.poecdn.com/gen/image/abc/Exalt.png',
@@ -63,7 +66,10 @@ const rawItem = (id, {
     ...(sockets !== undefined ? { sockets } : {}),
     ...(support !== undefined ? { support } : {}),
     ...(corrupted !== undefined ? { corrupted } : {}),
+    ...(ilvl !== undefined ? { ilvl } : {}),
     ...(reqLvl !== undefined ? { reqLvl } : {}),
+    ...(reqAttrs !== undefined ? { reqAttrs } : {}),
+    ...(gemLevel !== undefined ? { gemLevel } : {}),
     ...(category !== undefined ? { category } : {}),
     icon,
     explicitMods: ['SHOULD_NOT_PASS'],
@@ -148,6 +154,10 @@ test('projectTabRows keeps unpriced currency, uncut gems, and uncorrupted suppor
         rawItem(ID(1)),
         // Frame 0 stacked boss key in Fragment tab (Head of the King 4/1) MUST be kept!
         rawItem(ID(8), { stash: '24', x: 4, y: 2, typeLine: 'Head of the King', baseType: 'Head of the King', frameType: 0, stackSize: 4, maxStackSize: 1 }),
+        // Frame 0 single-unit pinnacle key (Breachlord Sac: stackSize/maxStackSize omitted, ilvl=0) MUST be kept!
+        rawItem(ID(14), { stash: '24', x: 0, y: 2, typeLine: 'Breachlord Sac', baseType: 'Breachlord Sac', frameType: 0, stackSize: null, maxStackSize: null, ilvl: 0 }),
+        // Frame 0 corrupted item (even ilvl=0) MUST be dropped (not tradable on Currency Exchange)!
+        rawItem(ID(15), { stash: '24', x: 1, y: 2, typeLine: 'Breachlord Sac', baseType: 'Breachlord Sac', frameType: 0, stackSize: null, maxStackSize: null, ilvl: 0, corrupted: true }),
         // Frame 5 Uncut Gem (stackSize & maxStackSize null on wire) MUST be kept with qty=1, max=0!
         rawItem(ID(10), { stash: 'Gems', x: 1, y: 1, typeLine: 'Uncut Skill Gem (Level 20)', baseType: 'Uncut Skill Gem (Level 20)', frameType: 5, stackSize: null, maxStackSize: null }),
         // Frame 4 uncorrupted Lineage Support Gem MUST be kept with qty=1, max=0!
@@ -155,8 +165,10 @@ test('projectTabRows keeps unpriced currency, uncut gems, and uncorrupted suppor
         // Frame 4 corrupted support gem and active skill gem MUST be dropped!
         rawItem(ID(12), { stash: 'Gems', x: 3, y: 1, typeLine: "Rakiata's Flow", baseType: "Rakiata's Flow", frameType: 4, stackSize: null, maxStackSize: null, support: true, corrupted: true }),
         rawItem(ID(13), { stash: 'Gems', x: 4, y: 1, typeLine: 'Spark', baseType: 'Spark', frameType: 4, stackSize: null, maxStackSize: null, support: false }),
-        // Frame 0 unstackable normal white amulet (maxStackSize null) MUST be dropped!
-        rawItem(ID(9), { frameType: 0, typeLine: 'Lunar Amulet', baseType: 'Lunar Amulet', stackSize: null, maxStackSize: null }),
+        // Frame 0 unstackable normal items (ilvl > 0 or omitted, maxStackSize null) MUST be dropped!
+        rawItem(ID(9), { frameType: 0, typeLine: 'Lunar Amulet', baseType: 'Lunar Amulet', stackSize: null, maxStackSize: null, ilvl: 82 }),
+        rawItem(ID(16), { frameType: 0, typeLine: 'Waystone (Tier 15)', baseType: 'Waystone (Tier 15)', stackSize: null, maxStackSize: null, ilvl: 79 }),
+        rawItem(ID(17), { frameType: 0, typeLine: 'Synthetic Unstackable', baseType: 'Synthetic Unstackable', stackSize: null, maxStackSize: null }),
         rawItem(ID(2), { frameType: 2, name: 'Wrath Heart', typeLine: 'Lunar Amulet', baseType: 'Lunar Amulet', stackSize: null, maxStackSize: null }),
         rawItem(ID(3), { price: { type: '~b/o', amount: 5, currency: 'divine' } }),
         rawItem(ID(4), { identified: false }),
@@ -165,10 +177,10 @@ test('projectTabRows keeps unpriced currency, uncut gems, and uncorrupted suppor
         { id: ID(7), gone: true },
       ],
     },
-    [ID(1), ID(8), ID(10), ID(11), ID(12), ID(13), ID(9), ID(2), ID(3), ID(4), ID(5), ID(6), ID(7)],
+    [ID(1), ID(8), ID(14), ID(15), ID(10), ID(11), ID(12), ID(13), ID(9), ID(16), ID(17), ID(2), ID(3), ID(4), ID(5), ID(6), ID(7)],
   )
   assert.equal(missingIds.length, 0, 'null and gone:true are accepted as gone, not omitted')
-  assert.equal(rows.length, 4)
+  assert.equal(rows.length, 5)
   assert.deepEqual(rows[0], {
     stash: 'Vault',
     x: 6,
@@ -185,14 +197,18 @@ test('projectTabRows keeps unpriced currency, uncut gems, and uncorrupted suppor
   assert.equal(rows[1].frame, 0)
   assert.equal(rows[1].qty, 4)
   assert.equal(rows[1].max, 1)
-  assert.equal(rows[2].base, 'Uncut Skill Gem (Level 20)')
-  assert.equal(rows[2].frame, 5)
+  assert.equal(rows[2].base, 'Breachlord Sac')
+  assert.equal(rows[2].frame, 0)
   assert.equal(rows[2].qty, 1)
   assert.equal(rows[2].max, 0)
-  assert.equal(rows[3].base, "Rakiata's Flow")
-  assert.equal(rows[3].frame, 4)
+  assert.equal(rows[3].base, 'Uncut Skill Gem (Level 20)')
+  assert.equal(rows[3].frame, 5)
   assert.equal(rows[3].qty, 1)
   assert.equal(rows[3].max, 0)
+  assert.equal(rows[4].base, "Rakiata's Flow")
+  assert.equal(rows[4].frame, 4)
+  assert.equal(rows[4].qty, 1)
+  assert.equal(rows[4].max, 0)
   assert.doesNotMatch(JSON.stringify(rows), /SecretPlayer|HeroChar|WHISPER|HIDEOUT|SHOULD_NOT_PASS/)
 })
 
@@ -255,6 +271,7 @@ test('tabQuery builds exact verified payload and is the only query builder omitt
  *   backendResp?: Record<string, any>,
  *   clock?: { t: number },
  *   log?: (line: string) => void,
+ *   onSearchResponse?: ((payload: any, body: any) => void) | null,
  * }} [o]
  */
 function simHarness({
@@ -273,6 +290,7 @@ function simHarness({
   backendResp = { state: 'ok', tab: 'Vault', tabs: ['Vault'], at: '2026-12-23T22:15:00Z', changed: { exalted: 248 }, previous: { exalted: 200 } },
   clock = { t: 1700000000000 },
   log = () => {},
+  onSearchResponse = null,
 } = {}) {
   let store = [...items]
   let cap = totalCap
@@ -318,30 +336,60 @@ function simHarness({
           return { status: searchStatus, headers: {}, body: '' }
         }
         const cat = req.body?.query?.filters?.type_filters?.filters?.category?.option
-        const minLvl = req.body?.query?.filters?.req_filters?.filters?.lvl?.min ?? 0
+        const reqF = req.body?.query?.filters?.req_filters?.filters || {}
+        const minLvl = reqF.lvl?.min ?? 0
         const term = req.body?.query?.term || ''
+        const idxOpt = req.body?.query?.filters?.trade_filters?.filters?.indexed?.option
+        const IDX_MS = {
+          '1hour': 3600e3,
+          '3hours': 3 * 3600e3,
+          '12hours': 12 * 3600e3,
+          '1day': 24 * 3600e3,
+          '3days': 3 * 24 * 3600e3,
+          '1week': 7 * 24 * 3600e3,
+          '2weeks': 14 * 24 * 3600e3,
+          '1month': 30 * 24 * 3600e3,
+          '2months': 60 * 24 * 3600e3,
+        }
+        const simNowMs = Date.parse('2026-12-23T22:14:00Z')
         let filtered
         if (cat === 'gem.supportgem') {
           filtered = store.filter((e) => {
             if (e.item.frameType !== 4 || e.item.support !== true || e.item.corrupted === true) return false
             const lvl = e.item.reqLvl ?? 65
-            return lvl >= minLvl
+            if (lvl < minLvl) return false
+            for (const attr of ['str', 'dex', 'int']) {
+              if (reqF[attr]?.min != null && (e.item.reqAttrs?.[attr] ?? 0) < reqF[attr].min) return false
+            }
+            return true
           })
         } else {
-          const ss = req.body?.query?.filters?.misc_filters?.filters?.stack_size || {}
+          const miscF = req.body?.query?.filters?.misc_filters?.filters || {}
+          const ss = miscF.stack_size || {}
           const minS = ss.min ?? 1
           const maxS = ss.max ?? Infinity
+          const gl = miscF.gem_level || null
           filtered = store.filter((e) => {
             if (e.item.frameType === 4) return false
-            const q = e.item.stackSize ?? (e.item.frameType === 5 ? 1 : NaN)
+            const q = e.item.stackSize ?? (e.item.frameType === 5 || (e.item.frameType === 0 && e.item.ilvl === 0) ? 1 : NaN)
             if (!Number.isFinite(q) || q < minS || q > maxS) return false
+            if (gl) {
+              const gLvl = e.item.gemLevel
+              if (!Number.isFinite(gLvl)) return false
+              if (gl.min != null && gLvl < gl.min) return false
+              if (gl.max != null && gLvl > gl.max) return false
+            }
             if (cat) {
               const itemCat = e.item.category || (/^Uncut /.test(e.item.baseType || '') ? 'gem' : 'currency')
-              if (itemCat !== cat) return false
+              if (itemCat !== cat && !itemCat.startsWith(`${cat}.`)) return false
             }
             if (term && !(e.item.baseType || '').includes(term)) return false
             return true
           })
+        }
+        if (idxOpt && IDX_MS[idxOpt]) {
+          const cutoff = simNowMs - IDX_MS[idxOpt]
+          filtered = filtered.filter((e) => Date.parse(e.listing.indexed) >= cutoff)
         }
         const sort = req.body?.sort || { indexed: 'desc' }
         const sorted = [...filtered].sort((a, b) => {
@@ -357,6 +405,7 @@ function simHarness({
         const tot = totalOverride ?? (capped ? cap : sorted.length)
         const payload = { id: `s_${searchCount}`, result: sorted.slice(0, 50).map((e) => e.id), total: tot }
         if (capFlagsInexact && (capped || (cap != null && sorted.length === cap))) payload.inexact = true
+        if (onSearchResponse) onSearchResponse(payload, req.body)
         return {
           status: 200,
           headers: { date: 'Wed, 23 Dec 2026 22:14:00 GMT' },
@@ -1179,4 +1228,282 @@ test('Fable #2/#3/#4: bad 200 search fails incomplete, tied gem pages mark gems_
   assert.equal(rGem2.ok, true)
   assert.equal(rGem2.total, 1)
   assert.equal(hGemOnly.stats().fetchCount, 0, 'unchanged gem-only poll must spend 0 gem fetches')
+})
+
+test('stack_size=1 > 100 in map splits into Ange map subcategories while skipping waystones/tablets', async () => {
+  const clock = { t: 1700000000000 }
+  const t0 = Date.parse('2026-12-23T20:00:00Z')
+  const items = [
+    ...Array.from({ length: 70 }, (_, i) => rawItem(ID(10000 + i), {
+      stash: '24', x: i % 12, y: 2, frameType: 0, ilvl: 0, stackSize: null, maxStackSize: null,
+      category: 'map.fragment', typeLine: 'Breachlord Sac', baseType: 'Breachlord Sac',
+      indexed: new Date(t0 + i * 1000).toISOString(),
+    })),
+    ...Array.from({ length: 60 }, (_, i) => rawItem(ID(10100 + i), {
+      stash: '24', x: i % 12, y: 1, frameType: 0, ilvl: 0, stackSize: 1, maxStackSize: 1,
+      category: 'map.bosskey', typeLine: 'Head of the King', baseType: 'Head of the King',
+      indexed: new Date(t0 + 100_000 + i * 1000).toISOString(),
+    })),
+    ...Array.from({ length: 20 }, (_, i) => rawItem(ID(10200 + i), {
+      stash: '24', x: i % 12, y: 0, frameType: 0, ilvl: 0, stackSize: 1, maxStackSize: 1,
+      category: 'map.breachstone', typeLine: 'Breachstone', baseType: 'Breachstone',
+      indexed: new Date(t0 + 200_000 + i * 1000).toISOString(),
+    })),
+    ...Array.from({ length: 25 }, (_, i) => rawItem(ID(10300 + i), {
+      stash: 'Maps', x: i % 12, y: 0, frameType: 0, ilvl: 79, stackSize: 1, maxStackSize: null,
+      category: 'map.waystone', typeLine: 'Waystone (Tier 15)', baseType: 'Waystone (Tier 15)',
+      indexed: new Date(t0 + 300_000 + i * 1000).toISOString(),
+    })),
+  ]
+  const h = simHarness({ items, clock })
+  const res = await h.sync.look({ league: 'CoW' })
+  assert.equal(res.ok, true)
+  assert.equal(res.ready, true)
+  assert.equal(res.count, 150, 'must enumerate all 150 Ange map items (70 fragments + 60 bosskeys + 20 breachstones)')
+  await h.sync.apply({ league: 'CoW' })
+  assert.equal(h.posted[0].body.rows.length, 150)
+  assert.ok(h.posted[0].body.rows.every((r) => r.base !== 'Waystone (Tier 15)'))
+})
+
+test('stack_size=1 > 100 within one Uncut Gem term bisects cleanly by gem_level', async () => {
+  const clock = { t: 1700000000000 }
+  const t0 = Date.parse('2026-12-23T20:00:00Z')
+  const items = [
+    ...Array.from({ length: 70 }, (_, i) => rawItem(ID(11000 + i), {
+      stash: 'Skill Gems', x: i % 24, y: 0, frameType: 5, stackSize: null, maxStackSize: null,
+      category: 'gem', gemLevel: 18, typeLine: 'Uncut Skill Gem (Level 18)', baseType: 'Uncut Skill Gem (Level 18)',
+      indexed: new Date(t0 + i * 1000).toISOString(),
+    })),
+    ...Array.from({ length: 60 }, (_, i) => rawItem(ID(11100 + i), {
+      stash: 'Skill Gems', x: i % 24, y: 1, frameType: 5, stackSize: null, maxStackSize: null,
+      category: 'gem', gemLevel: 19, typeLine: 'Uncut Skill Gem (Level 19)', baseType: 'Uncut Skill Gem (Level 19)',
+      indexed: new Date(t0 + 100_000 + i * 1000).toISOString(),
+    })),
+  ]
+  const h = simHarness({ items, clock })
+  const res = await h.sync.look({ league: 'CoW' })
+  assert.equal(res.ok, true)
+  assert.equal(res.ready, true)
+  assert.equal(res.total, 130, '130 Uncut Skill Gems across levels 18-19 must bisect cleanly via gem_level')
+})
+
+test('stack_size=1 > 100 in currency peels via indexed windows and fails closed when inseparable', async () => {
+  const clock = { t: 1700000000000 }
+  const simNow = Date.parse('2026-12-23T22:14:00Z')
+  // (a) 135 stack-1 currencies deposited across 4 time bands (30 within 30m, 35 at 6h, 35 at 2d, 35 at 10d)
+  const bands = [
+    { count: 30, ageMs: 20 * 60_000 },
+    { count: 35, ageMs: 6 * 3600_000 },
+    { count: 35, ageMs: 2 * 24 * 3600_000 },
+    { count: 35, ageMs: 10 * 24 * 3600_000 },
+  ]
+  let idx = 0
+  const spreadItems = bands.flatMap(({ count, ageMs }) => Array.from({ length: count }, (_, j) => rawItem(ID(12000 + idx++), {
+    stash: 'Vault', x: idx % 24, y: 0, frameType: 5, stackSize: 1, maxStackSize: 20,
+    category: 'currency', typeLine: `Orb ${idx}`, baseType: `Orb ${idx}`,
+    indexed: new Date(simNow - ageMs - j * 1000).toISOString(),
+  })))
+  const hSpread = simHarness({ items: spreadItems, clock })
+  const rSpread = await hSpread.sync.look({ league: 'CoW' })
+  assert.equal(rSpread.ok, true, 'indexed window peeling must recover all 135 multi-session stack-1 currencies')
+  assert.equal(rSpread.ready, true)
+  assert.equal(rSpread.total, 135)
+
+  // (b) 120 stack-1 currencies ALL dumped in the last 10 minutes cannot be split by indexed windows -> fail closed!
+  const burstItems = Array.from({ length: 120 }, (_, i) => rawItem(ID(12500 + i), {
+    stash: 'Vault', x: i % 24, y: 0, frameType: 5, stackSize: 1, maxStackSize: 20,
+    category: 'currency', typeLine: `Burst Orb ${i}`, baseType: `Burst Orb ${i}`,
+    indexed: new Date(simNow - 5 * 60_000 - i * 1000).toISOString(),
+  }))
+  const hBurst = simHarness({ items: burstItems, clock })
+  const rBurst = await hBurst.sync.look({ league: 'CoW' })
+  assert.equal(rBurst.ok, false, 'inseparable >100 same-hour currency pile must fail closed, never truncate')
+  assert.equal(rBurst.error, 'incomplete')
+})
+
+test('Lineage Support Gems > 100 split by str/dex/int attributes, deduplicate dual-attr, and fail safe on attr-less gems', async () => {
+  const clock = { t: 1700000000000 }
+  const t0 = Date.parse('2026-12-23T18:00:00Z')
+  const orb = rawItem(ID(1), { stash: 'Vault', x: 1, y: 0, stackSize: 10, typeLine: 'Divine Orb', baseType: 'Divine Orb' })
+  const mkGem = (id, name, reqAttrs, i) => rawItem(ID(id), {
+    stash: 'Skill Gems', x: i % 12, y: Math.floor(i / 12), frameType: 4,
+    stackSize: null, maxStackSize: null, support: true, reqLvl: 65, reqAttrs,
+    typeLine: name, baseType: name, indexed: new Date(t0 + i * 1000).toISOString(),
+  })
+
+  // (a) 50 str + 45 dex + 30 int + 5 dual (str+dex) = 130 unique Lineage gems > 100 -> all 130 synced cleanly!
+  const gems130 = [
+    ...Array.from({ length: 50 }, (_, i) => mkGem(13000 + i, "Atalui's Bloodletting", { str: 100 }, i)),
+    ...Array.from({ length: 45 }, (_, i) => mkGem(13100 + i, "Rakiata's Flow", { dex: 100 }, 50 + i)),
+    ...Array.from({ length: 30 }, (_, i) => mkGem(13200 + i, "Dialla's Desire", { int: 100 }, 95 + i)),
+    ...Array.from({ length: 5 }, (_, i) => mkGem(13300 + i, "Vorana's Siege", { str: 50, dex: 50 }, 125 + i)),
+  ]
+  const h130 = simHarness({ items: [orb, ...gems130], clock })
+  const r130 = await h130.sync.look({ league: 'CoW' })
+  assert.equal(r130.ok, true)
+  assert.equal(r130.ready, true)
+  assert.equal(r130.total, 131, '1 orb + 130 deduplicated Lineage gems must all sync via str/dex/int split')
+  await h130.sync.apply({ league: 'CoW' })
+  assert.equal(h130.posted[0].body.gems_truncated, false)
+
+  // (b) 100 str gems + 5 attr-less gems = 105 total: str/dex/int yields only 100 < 105 -> must fail safe with gems_truncated=true!
+  const gemsWithAttrless = [
+    ...Array.from({ length: 100 }, (_, i) => mkGem(13400 + i, "Atalui's Bloodletting", { str: 100 }, i)),
+    ...Array.from({ length: 5 }, (_, i) => mkGem(13500 + i, 'Mystery Support', {}, 100 + i)),
+  ]
+  const hSafe = simHarness({ items: [orb, ...gemsWithAttrless], clock })
+  const rSafe = await hSafe.sync.look({ league: 'CoW' })
+  assert.equal(rSafe.ok, true)
+  await hSafe.sync.apply({ league: 'CoW' })
+  assert.equal(hSafe.posted[0].body.gems_truncated, true, 'missing attr-less gems (100 < 105) must trigger gems_truncated=true')
+
+  // (c) Incremental unchanged poll with 130 cached Lineage gems reuses cache in <=2 searches (0 attr searches)
+  clock.t += 10 * 60_000
+  h130.resetCounts()
+  const r130Inc = await h130.sync.look({ league: 'CoW' })
+  assert.equal(r130Inc.ok, true)
+  assert.equal(r130Inc.total, 131)
+  assert.equal(h130.stats().searchCount, 2, 'unchanged 130-gem poll must skip str/dex/int split via mid-range cache reuse')
+
+  // (d) Server-capped total=100 on 115 Lineage gems (60 str + 45 dex + 10 attr-less) must fail safe with gems_truncated=true
+  const gems115 = [
+    ...Array.from({ length: 60 }, (_, i) => mkGem(13600 + i, "Atalui's Bloodletting", { str: 100 }, i)),
+    ...Array.from({ length: 45 }, (_, i) => mkGem(13700 + i, "Rakiata's Flow", { dex: 100 }, 60 + i)),
+    ...Array.from({ length: 10 }, (_, i) => mkGem(13800 + i, 'Mystery Support', {}, 105 + i)),
+  ]
+  const hCapGem = simHarness({ items: [orb, ...gems115], totalCap: 100, capInexact: false, clock })
+  const rCapGem = await hCapGem.sync.look({ league: 'CoW' })
+  assert.equal(rCapGem.ok, true)
+  await hCapGem.sync.apply({ league: 'CoW' })
+  assert.equal(hCapGem.posted[0].body.gems_truncated, true, 'server-capped total=100 must not claim completeness when attr-less gems could be missing')
+})
+
+test('review regressions: capped total=100 peels indexed windows, middle-timestamp waystones stay lossless, and L19-20 gems reuse desc', async () => {
+  const clock = { t: 1700000000000 }
+  const simNow = Date.parse('2026-12-23T22:14:00Z')
+
+  // 1. Server-capped total=100 (inexact:false) on 135 multi-session stack-1 currencies MUST still peel indexed windows -> all 135!
+  const bands = [
+    { count: 30, ageMs: 20 * 60_000 },
+    { count: 35, ageMs: 6 * 3600_000 },
+    { count: 35, ageMs: 2 * 24 * 3600_000 },
+    { count: 35, ageMs: 10 * 24 * 3600_000 },
+  ]
+  let idx = 0
+  const spread135 = bands.flatMap(({ count, ageMs }) => Array.from({ length: count }, (_, j) => rawItem(ID(14000 + idx++), {
+    stash: 'Vault', x: idx % 24, y: 0, frameType: 5, stackSize: 1, maxStackSize: 20,
+    category: 'currency', typeLine: `Orb ${idx}`, baseType: `Orb ${idx}`,
+    indexed: new Date(simNow - ageMs - j * 1000).toISOString(),
+  })))
+  const hCapCur = simHarness({ items: spread135, totalCap: 100, capInexact: false, clock })
+  const rCapCur = await hCapCur.sync.look({ league: 'CoW' })
+  assert.equal(rCapCur.ok, true)
+  assert.equal(rCapCur.total, 135, 'server-capped total=100 on >100 leaf bucket must still peel indexed windows and recover all 135')
+
+  // 2. Middle-timestamp waystones inside >100 stack-1 map bucket must not leave cur.ids < cur.total (INCOMPLETE)
+  const t0 = Date.parse('2026-12-23T20:00:00Z')
+  const midMapItems = [
+    ...Array.from({ length: 60 }, (_, i) => rawItem(ID(14200 + i), {
+      stash: '24', x: i % 12, y: 2, frameType: 0, ilvl: 0, stackSize: null, maxStackSize: null,
+      category: 'map.fragment', typeLine: 'Breachlord Sac', baseType: 'Breachlord Sac',
+      indexed: new Date(t0 + i * 1000).toISOString(),
+    })),
+    ...Array.from({ length: 25 }, (_, i) => rawItem(ID(14300 + i), {
+      stash: 'Maps', x: i % 12, y: 0, frameType: 0, ilvl: 79, stackSize: 1, maxStackSize: null,
+      category: 'map.waystone', typeLine: 'Waystone (Tier 15)', baseType: 'Waystone (Tier 15)',
+      indexed: new Date(t0 + 100_000 + i * 1000).toISOString(),
+    })),
+    ...Array.from({ length: 60 }, (_, i) => rawItem(ID(14400 + i), {
+      stash: '24', x: i % 12, y: 1, frameType: 0, ilvl: 0, stackSize: 1, maxStackSize: 1,
+      category: 'map.bosskey', typeLine: 'Head of the King', baseType: 'Head of the King',
+      indexed: new Date(t0 + 200_000 + i * 1000).toISOString(),
+    })),
+  ]
+  const hMidMap = simHarness({ items: midMapItems, clock })
+  const rMidMap = await hMidMap.sync.look({ league: 'CoW' })
+  assert.equal(rMidMap.ok, true, 'middle-timestamp waystones in >100 map bucket must not cause INCOMPLETE')
+  assert.equal(rMidMap.count, 120)
+
+  // 3. Endgame 140 Uncut Skill Gems at Levels 19-20 (70+70) + 1 currency stack stays well within MAX_SEARCH_CALLS
+  const gem140 = [
+    rawItem(ID(14500), { stash: 'Vault', x: 0, y: 0, stackSize: 50, typeLine: 'Exalted Orb', baseType: 'Exalted Orb' }),
+    ...Array.from({ length: 70 }, (_, i) => rawItem(ID(14600 + i), {
+      stash: 'Skill Gems', x: i % 24, y: 0, frameType: 5, stackSize: null, maxStackSize: null,
+      category: 'gem', gemLevel: 19, typeLine: 'Uncut Skill Gem (Level 19)', baseType: 'Uncut Skill Gem (Level 19)',
+      indexed: new Date(t0 + i * 1000).toISOString(),
+    })),
+    ...Array.from({ length: 70 }, (_, i) => rawItem(ID(14700 + i), {
+      stash: 'Skill Gems', x: i % 24, y: 1, frameType: 5, stackSize: null, maxStackSize: null,
+      category: 'gem', gemLevel: 20, typeLine: 'Uncut Skill Gem (Level 20)', baseType: 'Uncut Skill Gem (Level 20)',
+      indexed: new Date(t0 + 100_000 + i * 1000).toISOString(),
+    })),
+  ]
+  const hGem140 = simHarness({ items: gem140, clock })
+  const rGem140 = await hGem140.sync.look({ league: 'CoW' })
+  assert.equal(rGem140.ok, true)
+  assert.equal(rGem140.total, 141)
+  assert.ok(hGem140.stats().searchCount <= 16, `expected <=16 searches with desc reuse & rootTotalReached, got ${hGem140.stats().searchCount}`)
+
+  // 4. Timestamp-tied >50 items under server-capped total=100 where pDesc & pAsc overlap with <100 unique IDs
+  //    MUST fail closed (INCOMPLETE), NOT silently drop items via peelCappedWindows early return!
+  const tiedSameTime = [
+    ...Array.from({ length: 10 }, (_, i) => rawItem(ID(15000 + i), {
+      stash: 'Vault', x: i, y: 0, frameType: 5, stackSize: 2, maxStackSize: 20,
+      category: 'currency', typeLine: `Pair ${i}`, baseType: `Pair ${i}`,
+      indexed: new Date(simNow - 10_000 - i * 1000).toISOString(),
+    })),
+    ...Array.from({ length: 60 }, (_, i) => rawItem(ID(15100 + i), {
+      stash: 'Vault', x: i % 24, y: 1, frameType: 5, stackSize: 1, maxStackSize: 20,
+      category: 'currency', typeLine: `TiedA ${i}`, baseType: `TiedA ${i}`,
+      indexed: new Date(simNow - 60_000).toISOString(),
+    })),
+    ...Array.from({ length: 45 }, (_, i) => rawItem(ID(15200 + i), {
+      stash: 'Vault', x: i % 24, y: 2, frameType: 5, stackSize: 1, maxStackSize: 20,
+      category: 'currency', typeLine: `TiedB ${i}`, baseType: `TiedB ${i}`,
+      indexed: new Date(simNow - 120_000).toISOString(),
+    })),
+  ]
+  const hTied = simHarness({ items: tiedSameTime, totalCap: 100, capInexact: false, clock })
+  const rTied = await hTied.sync.look({ league: 'CoW' })
+  assert.equal(rTied.ok, false, 'overlapping pDesc/pAsc under capped total=100 with missing tied items must fail closed')
+  assert.equal(rTied.error, 'incomplete')
+
+  // 5. Mid-scan gem growth where pAsc reports >100 with inexact:true must NOT trust fetchSupportGemsByAttr
+  const attrGems = [
+    rawItem(ID(15300), { stash: 'Vault', x: 0, y: 0, stackSize: 10, typeLine: 'Exalted Orb', baseType: 'Exalted Orb' }),
+    ...Array.from({ length: 60 }, (_, i) => rawItem(ID(15400 + i), {
+      stash: 'Gems', x: i % 12, y: Math.floor(i / 12), frameType: 4, support: true, reqLvl: 65,
+      stackSize: null, maxStackSize: null, category: 'gem.supportgem',
+      typeLine: `StrGem ${i}`, baseType: `StrGem ${i}`, reqAttrs: { str: 100 },
+      indexed: new Date(simNow - 60_000 - i * 1000).toISOString(),
+    })),
+    ...Array.from({ length: 50 }, (_, i) => rawItem(ID(15500 + i), {
+      stash: 'Gems', x: i % 12, y: 5 + Math.floor(i / 12), frameType: 4, support: true, reqLvl: 65,
+      stackSize: null, maxStackSize: null, category: 'gem.supportgem',
+      typeLine: `NoAttrGem ${i}`, baseType: `NoAttrGem ${i}`, reqAttrs: {},
+      indexed: new Date(simNow - 300_000 - i * 1000).toISOString(),
+    })),
+  ]
+  let gemSearchCalls = 0
+  const hInexactAsc = simHarness({
+    items: attrGems,
+    clock,
+    onSearchResponse: (payload, body) => {
+      if (body?.query?.filters?.type_filters?.filters?.category?.option === 'gem.supportgem' && !body?.query?.filters?.req_filters?.filters?.str) {
+        gemSearchCalls++
+        if (gemSearchCalls === 1) {
+          payload.total = 80
+          payload.inexact = false
+        } else if (gemSearchCalls === 2) {
+          payload.total = 105
+          payload.inexact = true
+        }
+      }
+    },
+  })
+  const rInexactAsc = await hInexactAsc.sync.look({ league: 'CoW' })
+  assert.equal(rInexactAsc.ok, true)
+  const applyInexact = await hInexactAsc.sync.apply({ league: 'CoW' })
+  assert.equal(applyInexact.ok, true)
+  assert.equal(hInexactAsc.posted.at(-1).body.gems_truncated, true, 'inexact pAsc > 100 must degrade to gems_truncated instead of trusting attr split')
 })

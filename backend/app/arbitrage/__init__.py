@@ -32,6 +32,7 @@ from .graph import cached_graph as cached_graph
 from .graph import counterparts_by_volume as counterparts_by_volume
 from .graph import cycle_unit as cycle_unit
 from .graph import gold_fee as gold_fee
+from .graph import priced_trade_ids as priced_trade_ids
 from .graph import route_cap as route_cap
 from .graph import simulate as simulate
 from .routes import ARBITRAGE_HUBS as ARBITRAGE_HUBS

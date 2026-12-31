@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # backend/
 
-from app import currencies, currencytab
+from app import arbitrage, currencies, currencytab
 
 
 def _cdn_icon(art_path: str) -> str:
@@ -773,3 +773,377 @@ def test_registry_group_meta_resolves_category_and_subcategory_from_same_metadat
     grps, sbs = reg.group_meta(categories=cats, subcategories=subs)
     assert grps == {"dual": "Abyss"}
     assert sbs == {"dual": "Abyssal Bones"}
+
+
+class _StubGraph(arbitrage.Graph):
+    def __init__(self, league: str, vals: dict[str, float], *, market: bool = True):
+        self.s = {"league": league}
+        self._vals = vals
+        self._market = market
+
+    def has_market(self) -> bool:
+        return self._market
+
+    def values(self) -> dict[str, float]:
+        return self._vals
+
+
+def test_single_unit_frame0_breachlord_sac_and_priced_exchange_allowlist():
+    """Single-unit frame=0 boss keys (Breachlord Sac: max=0) count ONLY when priced in
+    `graph.values()`; unpriced items (Waystones, Wombgifts, untraded artifacts) are excluded
+    without polluting `unnamed` or tab geometry."""
+    reg, groups = _make_registry()
+    subgroups = {"head-of-the-king": "Pinnacle Fragments"}
+    _add_items(
+        reg,
+        groups,
+        subgroups,
+        [
+            ("breachlord-sac", "Breachlord Sac", "Breach", "Pinnacle Fragments"),
+            ("waystone-16", "Waystone (Tier 16)", "Waystones", ""),
+            ("banded-wombgift", "Banded Wombgift", "Breach", ""),
+        ],
+    )
+
+    # Priced in live exchange graph -> tradable on Ange; unpriced or px <= 0 -> excluded.
+    g = _StubGraph(
+        "Conquerors of Wraeclast",
+        {
+            "exalted": 1.0,
+            "breachlord-sac": 2771.4,
+            "head-of-the-king": 1272.5,
+            "waystone-16": 0.0,
+        },
+    )
+    allowed = arbitrage.priced_trade_ids(g, "Conquerors of Wraeclast")
+    assert allowed == frozenset({"exalted", "breachlord-sac", "head-of-the-king"})
+    assert allowed is not None
+    assert "waystone-16" not in allowed
+    assert "banded-wombgift" not in allowed
+    assert "black-scythe-artifact" not in allowed
+
+    # Mismatched league or unseeded `{reference: 1.0}` graph returns None (safe fallback)
+    assert arbitrage.priced_trade_ids(g, "Standard") is None
+    assert (
+        arbitrage.priced_trade_ids(
+            _StubGraph("Conquerors of Wraeclast", {"exalted": 1.0}),
+            "Conquerors of Wraeclast",
+        )
+        is None
+    )
+    assert arbitrage.priced_trade_ids(None, "Conquerors of Wraeclast") is None
+
+    rows = [
+        _row("24", "Breachlord Sac", 1, x=0, y=2, max_stack=0, frame=0),
+        _row("24", "Head of the King", 4, x=4, y=2, max_stack=1, frame=0),
+        _row("24", "Waystone (Tier 16)", 5, x=6, y=2, max_stack=0, frame=0),
+        _row("24", "Banded Wombgift", 3, x=7, y=2, max_stack=20, frame=5),
+        _row("24", "Black Scythe Artifact", 12, x=8, y=2, max_stack=1000, frame=5),
+        _row("24", "Lunar Amulet", 1, x=9, y=2, max_stack=0, frame=0),
+        # Tab holding ONLY unpriced non-Ange items must not qualify at all
+        _row("MapsOnly", "Waystone (Tier 16)", 10, x=0, y=0, max_stack=0, frame=0),
+    ]
+    res = currencytab.observe_rows(
+        rows, reg, groups, subgroups=subgroups, exchange_ids=allowed
+    )
+    assert res["state"] == "ok"
+    assert res["tabs"] == ["24"]
+    assert res["auto_tabs"] == ["24"]
+    assert res["counts"]["breachlord-sac"][0] == 1
+    assert res["counts"]["head-of-the-king"][0] == 4
+    assert "waystone-16" not in res["counts"]
+    assert "banded-wombgift" not in res["counts"]
+    assert "black-scythe-artifact" not in res["counts"]
+    assert "breachlord-sac" in res["managed"]
+    assert "waystone-16" not in res["managed"]
+    assert res["unnamed"] == []
+
+    # Ignored non-exchange rows must not taint 1D Currency tab geometry (`y > 0` / `shared`).
+    cur_rows = [
+        _row("Vault", "Exalted Orb", 50, x=0, y=0, max_stack=20, frame=5),
+        _row("Vault", "Divine Orb", 5, x=1, y=0, max_stack=20, frame=5),
+        _row("Vault", "Chaos Orb", 40, x=2, y=0, max_stack=20, frame=5),
+        _row("Vault", "Waystone (Tier 16)", 1, x=0, y=2, max_stack=0, frame=0),
+    ]
+    cur_allowed = frozenset({"exalted", "divine", "chaos"})
+    res_cur = currencytab.observe_rows(
+        cur_rows, reg, groups, subgroups=subgroups, exchange_ids=cur_allowed
+    )
+    assert res_cur["state"] == "ok"
+    assert res_cur["tabs"] == ["Vault"]
+    assert res_cur["counts"]["exalted"][0] == 50
+    assert "waystone-16" not in res_cur["counts"]
+
+
+def test_priced_trade_ids_requires_live_market_strict_league_and_finite_prices():
+    """Review #1 & #9: stale-digest / scout-only graphs (`has_market() == False`) must return
+    None instead of a >=5 ex partial allowlist, and league/price checks must fail closed."""
+    scout_only = _StubGraph(
+        "Conquerors of Wraeclast",
+        {"exalted": 1.0, "divine": 320.0, "breachlord-sac": 2771.4},
+        market=False,
+    )
+    assert arbitrage.priced_trade_ids(scout_only, "Conquerors of Wraeclast") is None
+
+    blank_league = _StubGraph("", {"exalted": 1.0, "divine": 320.0})
+    assert arbitrage.priced_trade_ids(blank_league, "Conquerors of Wraeclast") is None
+
+    live_with_bad_px = _StubGraph(
+        "Conquerors of Wraeclast",
+        {
+            "exalted": 1.0,
+            "divine": 320.0,
+            "inf-item": float("inf"),
+            "bool-item": True,
+            "nan-item": float("nan"),
+        },
+    )
+    allowed = arbitrage.priced_trade_ids(
+        live_with_bad_px, "  Conquerors of Wraeclast  "
+    )
+    assert allowed == frozenset({"exalted", "divine"})
+
+
+def test_unstacked_frame0_rejected_when_exchange_ids_is_none():
+    """Review #5: falling back to `exchange_ids=None` must still drop unstacked `frame=0, max=0`
+    registry items (waystones, reliquary keys) instead of failing open into counts/geometry."""
+    reg, groups = _make_registry()
+    subgroups = {"exalted": "Currency", "divine": "Currency", "chaos": "Currency"}
+    _add_items(
+        reg,
+        groups,
+        subgroups,
+        [
+            ("waystone-16", "Waystone (Tier 16)", "Waystones", ""),
+            ("breachlord-sac", "Breachlord Sac", "Breach", "Pinnacle Fragments"),
+        ],
+    )
+    rows = [
+        _row("MapsOnly", "Waystone (Tier 16)", 5, x=0, y=0, max_stack=0, frame=0),
+        _row("Vault", "Exalted Orb", 50, x=0, y=0, max_stack=20, frame=5),
+        _row("Vault", "Divine Orb", 5, x=1, y=0, max_stack=20, frame=5),
+        _row("Vault", "Chaos Orb", 40, x=2, y=0, max_stack=20, frame=5),
+        _row("Vault", "Waystone (Tier 16)", 1, x=0, y=2, max_stack=0, frame=0),
+        _row("24", "Breachlord Sac", 1, x=0, y=2, max_stack=0, frame=0),
+    ]
+    res = currencytab.observe_rows(rows, reg, groups, subgroups=subgroups)
+    assert res["state"] == "ok"
+    assert res["tabs"] == ["Vault"]
+    assert res["auto_tabs"] == ["Vault"]
+    assert "waystone-16" not in res["counts"]
+    assert "breachlord-sac" not in res["counts"]
+
+
+def test_ignored_frame5_and_frame4_rows_prevent_false_currency_claim_and_preserve_geometry():
+    """Review #3 & #4: excluded frame=5 stackables and frame=4 support gems must stay out of
+    counts/unnamed while still preventing false Currency claims, preserving specialty slot_proof,
+    and failing closed on same-name 2D tab collisions."""
+    reg, groups = _make_registry()
+    subgroups = {"exalted": "Currency", "divine": "Currency", "chaos": "Currency"}
+    _add_items(
+        reg,
+        groups,
+        subgroups,
+        [
+            ("mirror", "Mirror of Kalandra", "Currency", "Currency"),
+            ("verisium", "Verisium", "Expedition", "Verisium"),
+            ("banded-wombgift", "Banded Wombgift", "Breach", ""),
+        ],
+    )
+    allowed = frozenset({"exalted", "divine", "chaos", "mirror", "verisium"})
+
+    # (a) Public non-Currency tab with unpriced frame=5 items / frame=4 support gem + 1 crafting
+    # slot Exalted Orb at (x=25, y=0) MUST NOT claim Currency or manage private Currency items.
+    crafting_only = [
+        _row("BreachTab", "Banded Wombgift", 3, x=2, y=0, max_stack=20, frame=5),
+        _row("BreachTab", "Exalted Orb", 1, x=25, y=0, max_stack=20, frame=5),
+    ]
+    res_a = currencytab.observe_rows(
+        crafting_only, reg, groups, subgroups=subgroups, exchange_ids=allowed
+    )
+    assert res_a["state"] == "ok"
+    assert "divine" not in res_a["managed"]
+    assert "mirror" not in res_a["managed"]
+
+    gem_with_craft = [
+        _row("GemTab", "Heightened Curse", 1, x=1, y=0, max_stack=0, frame=4),
+        _row("GemTab", "Exalted Orb", 1, x=25, y=0, max_stack=20, frame=5),
+    ]
+    res_gem = currencytab.observe_rows(
+        gem_with_craft, reg, groups, subgroups=subgroups, exchange_ids=allowed
+    )
+    assert res_gem["state"] == "ok"
+    assert "divine" not in res_gem["managed"]
+    assert "mirror" not in res_gem["managed"]
+
+    # (b) 2D Expedition tab whose overstack proof (2000/1000) is on unpriced Black Scythe Artifact
+    # must retain slot_proof -> auto_tabs.
+    exp_rows = [
+        _row("Exp", "Verisium", 500, x=0, y=0, max_stack=1000, frame=5),
+        _row("Exp", "Black Scythe Artifact", 2000, x=4, y=1, max_stack=1000, frame=5),
+    ]
+    res_b = currencytab.observe_rows(
+        exp_rows, reg, groups, subgroups=subgroups, exchange_ids=allowed
+    )
+    assert res_b["state"] == "ok"
+    assert res_b["auto_tabs"] == ["Exp"]
+    assert "black-scythe-artifact" not in res_b["counts"]
+
+    # (c) 1D Currency tab sharing a name with a 2D normal tab holding an unpriced frame=5 stackable
+    # or frame=4 support gem at y > 0 must fail closed (`shared=True` -> excluded from auto_tabs).
+    shared_rows = [
+        _row("Vault", "Exalted Orb", 50, x=0, y=0, max_stack=20, frame=5),
+        _row("Vault", "Divine Orb", 5, x=1, y=0, max_stack=20, frame=5),
+        _row("Vault", "Chaos Orb", 40, x=2, y=0, max_stack=20, frame=5),
+        _row("Vault", "Black Scythe Artifact", 12, x=1, y=4, max_stack=1000, frame=5),
+    ]
+    res_c = currencytab.observe_rows(
+        shared_rows, reg, groups, subgroups=subgroups, exchange_ids=allowed
+    )
+    assert res_c["state"] == "ok"
+    assert res_c["auto_tabs"] == []
+
+
+def test_resolve_name_prefers_exchange_id_on_duplicate_display_name_or_base_collision():
+    """Review #8: when duplicate display names or base-vs-name collisions exist, resolve_name
+    must prefer the priced/exchange ID instead of resolving to an unpriced duplicate and dropping."""
+    reg, groups = _make_registry()
+    reg.by_id["dup-unpriced"] = currencies.Currency("dup-unpriced", "Flux Orb")
+    reg.by_id["dup-priced"] = currencies.Currency("dup-priced", "Flux Orb")
+    reg._static_ids.add("dup-unpriced")
+    groups["dup-unpriced"] = "Currency"
+    groups["dup-priced"] = "Currency"
+    reg.by_id["base-unpriced"] = currencies.Currency("base-unpriced", "Uncut Gem")
+    reg.by_id["name-priced"] = currencies.Currency(
+        "name-priced", "Uncut Gem (Level 20)"
+    )
+    groups["base-unpriced"] = "Gems"
+    groups["name-priced"] = "Gems"
+    reg._stems_n = -1
+
+    allowed = frozenset({"exalted", "dup-priced", "name-priced"})
+    rows = [
+        _row("Vault", "Exalted Orb", 50, x=0, y=0, max_stack=20, frame=5),
+        _row("Vault", "Flux Orb", 3, x=1, y=0, max_stack=20, frame=5),
+        {
+            **_row("Gems", "Uncut Gem (Level 20)", 2, x=0, y=1, max_stack=0, frame=5),
+            "base": "Uncut Gem",
+            "name": "Uncut Gem (Level 20)",
+        },
+    ]
+    res = currencytab.observe_rows(rows, reg, groups, exchange_ids=allowed)
+    assert res["counts"]["dup-priced"][0] == 3
+    assert res["counts"]["name-priced"][0] == 2
+
+
+def test_review_regressions_art_first_specialty_majority_shared_1d_and_none_fallback_managed():
+    """Review regressions:
+    1. _pick_id checks exact CDN icon art BEFORE preferred_ids so non-exchange dup-a (TwinA)
+       is never misattributed to exchange dup-b (TwinB).
+    2. Excluded frame=5 items / frame=4 gems count against specialty_majority so a non-specialty
+       tab with 1 stray Essence never claims Essences.
+    3. Excluded 2D-group items in a colliding normal tab never flip has_2d_specialty on a 1D
+       Essence/Delirium/Ritual tab.
+    4. When exchange_ids is None, Pinnacle Fragments / Reliquary Keys are not marked managed
+       (preventing wipe of previously synced Breachlord Sac on cold fallback).
+    """
+    reg, groups = _make_registry()
+    subgroups = {"exalted": "Currency", "divine": "Currency", "chaos": "Currency"}
+    _add_items(
+        reg,
+        groups,
+        subgroups,
+        [
+            ("essence-of-horror", "Essence of Horror", "Essences", "Essences"),
+            ("essence-of-hysteria", "Essence of Hysteria", "Essences", "Essences"),
+            ("bloodstone-of-sevira", "Bloodstone of Sevira", "Forgemarks", ""),
+            ("banded-wombgift", "Banded Wombgift", "Breach", ""),
+            ("breachlord-sac", "Breachlord Sac", "Breach", "Pinnacle Fragments"),
+            (
+                "call-of-the-shadows",
+                "Call of the Shadows",
+                "Fragments",
+                "Pinnacle Fragments",
+            ),
+        ],
+    )
+    reg.by_id["dup-a"] = currencies.Currency(
+        "dup-a", "Twin Orb", icon=_cdn_icon("2DItems/Currency/TwinA")
+    )
+    reg.by_id["dup-b"] = currencies.Currency(
+        "dup-b", "Twin Orb", icon=_cdn_icon("2DItems/Currency/TwinB")
+    )
+    groups["dup-a"] = "Currency"
+    groups["dup-b"] = "Currency"
+    reg._stems_n = -1
+
+    allowed = frozenset(
+        {"exalted", "dup-b", "essence-of-horror", "essence-of-hysteria"}
+    )
+
+    # 1. Non-exchange dup-a with TwinA art must resolve to dup-a (excluded), NOT dup-b!
+    rows_art = [
+        _row("Vault", "Exalted Orb", 50, x=0, y=0, max_stack=20, frame=5),
+        {
+            **_row("Vault", "Twin Orb", 7, x=1, y=0, max_stack=20, frame=5),
+            "icon": _cdn_icon("2DItems/Currency/TwinA"),
+        },
+    ]
+    res_art = currencytab.observe_rows(
+        rows_art, reg, groups, subgroups=subgroups, exchange_ids=allowed
+    )
+    assert "dup-b" not in res_art["counts"]
+
+    # 2. Non-specialty tab with 5 excluded items + 1 stray Essence must NOT claim Essences!
+    rows_stray = [
+        _row("Misc", "Bloodstone of Sevira", 10, x=25, y=0, max_stack=10, frame=5),
+        _row("Misc", "Banded Wombgift", 5, x=26, y=0, max_stack=20, frame=5),
+        _row("Misc", "Black Scythe Artifact", 50, x=27, y=0, max_stack=1000, frame=5),
+        _row("Misc", "Essence of Horror", 1, x=0, y=0, max_stack=20, frame=5),
+    ]
+    res_stray = currencytab.observe_rows(
+        rows_stray, reg, groups, subgroups=subgroups, exchange_ids=allowed
+    )
+    assert res_stray["auto_tabs"] == []
+    assert "essence-of-hysteria" not in res_stray["managed"]
+
+    # 3. 1D Essence tab sharing name with 2D tab holding excluded Black Scythe Artifact (StackableCurrency)
+    #    or Banded Wombgift (Breach) at y=4 must fail closed (shared=True -> auto_tabs == []).
+    rows_ess_shared = [
+        _row("Ess", "Essence of Horror", 50, x=0, y=0, max_stack=20, frame=5),
+        _row("Ess", "Banded Wombgift", 3, x=1, y=4, max_stack=20, frame=5),
+    ]
+    res_ess = currencytab.observe_rows(
+        rows_ess_shared, reg, groups, subgroups=subgroups, exchange_ids=allowed
+    )
+    assert res_ess["auto_tabs"] == []
+    assert "essence-of-hysteria" not in res_ess["managed"]
+
+    # 4. exchange_ids=None fallback: Fragments tab with overstacked Call of the Shadows must NOT
+    #    mark unverified frame=0 Pinnacle Fragments (breachlord-sac) as managed.
+    rows_frag_none = [
+        _row("24", "Call of the Shadows", 5, x=0, y=0, max_stack=1, frame=0),
+        _row("24", "Breachlord Sac", 1, x=1, y=2, max_stack=0, frame=0),
+    ]
+    res_frag = currencytab.observe_rows(
+        rows_frag_none, reg, groups, subgroups=subgroups, exchange_ids=None
+    )
+    assert "breachlord-sac" not in res_frag["counts"]
+    assert "breachlord-sac" not in res_frag["managed"]
+
+    # 5. exchange_ids=None fallback with a tab holding ONLY unstacked frame=0 Breachlord Sac:
+    #    even though that tab has empty `counts` and does not qualify, `unverified_normal` MUST
+    #    still collect `breachlord-sac` so `capital_from_tab` preserves it instead of wiping to 0.
+    rows_boss_only = [
+        _row("Vault", "Exalted Orb", 50, x=0, y=0, max_stack=20, frame=5),
+        _row("Vault", "Divine Orb", 10, x=1, y=0, max_stack=20, frame=5),
+        _row("Vault", "Chaos Orb", 40, x=2, y=0, max_stack=20, frame=5),
+        _row("Vault", "Vaal Orb", 30, x=3, y=0, max_stack=20, frame=5),
+        _row("BossKeys", "Breachlord Sac", 1, x=0, y=0, max_stack=0, frame=0),
+    ]
+    res_boss_only = currencytab.observe_rows(
+        rows_boss_only, reg, groups, subgroups=subgroups, exchange_ids=None
+    )
+    assert res_boss_only["state"] == "ok"
+    assert "breachlord-sac" in res_boss_only["unverified_normal"]
+    assert "breachlord-sac" not in res_boss_only["managed"]

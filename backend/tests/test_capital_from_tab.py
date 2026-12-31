@@ -10,6 +10,7 @@ import sys
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # backend/
@@ -1449,3 +1450,355 @@ def test_untagged_legacy_detached_managed_items_auto_heal_on_next_sync():
     assert r["changed"]["fracturing-orb"] == 0.0
     # Unmanaged essence-of-horror (EssTab still not synced) stays protected
     assert cap["essence-of-horror"] == 3.0
+
+
+def test_http_post_capital_tab_counts_only_priced_exchange_items_including_single_unit_breachlord_sac():
+    t0 = datetime.now(UTC) - timedelta(minutes=5)
+    at = _iso(t0)
+
+    def _row(
+        stash: str, name: str, qty: int, *, x: int, y: int, frame: int, mx: int
+    ) -> dict:
+        return {
+            "stash": stash,
+            "x": x,
+            "y": y,
+            "name": name,
+            "base": name,
+            "frame": frame,
+            "qty": qty,
+            "max": mx,
+            "at": at,
+        }
+
+    priced_graph = SimpleNamespace(
+        s={"league": LEAGUE},
+        has_market=lambda: True,
+        values=lambda: {"exalted": 1.0, "divine": 320.0, "breachlord-sac": 2771.4},
+    )
+
+    with (
+        _patched_registry(
+            [
+                ("exalted", "Exalted Orb"),
+                ("breachlord-sac", "Breachlord Sac"),
+                ("waystone-16", "Waystone (Tier 16)"),
+                ("banded-wombgift", "Banded Wombgift"),
+                ("bloodstone-of-sevira", "Bloodstone of Sevira"),
+            ],
+            {
+                "exalted": "Currency",
+                "breachlord-sac": "Breach",
+                "waystone-16": "Waystones",
+                "banded-wombgift": "Breach",
+                "bloodstone-of-sevira": "Forgemarks & Bloodmarks",
+            },
+            subgroups={
+                "exalted": "Currency",
+                "breachlord-sac": "Pinnacle Fragments",
+            },
+        ),
+        patch.object(arbitrage, "cached_graph", return_value=priced_graph),
+    ):
+        body = {
+            "league": LEAGUE,
+            "server_time": _iso(t0 + timedelta(seconds=30)),
+            "rows": [
+                _row("24", "Breachlord Sac", 1, x=0, y=2, frame=0, mx=0),
+                _row("24", "Waystone (Tier 16)", 5, x=1, y=2, frame=0, mx=0),
+                _row("24", "Banded Wombgift", 3, x=2, y=2, frame=5, mx=20),
+                _row("24", "Bloodstone of Sevira", 4, x=3, y=2, frame=5, mx=10),
+                _row("Vault", "Exalted Orb", 50, x=0, y=0, frame=5, mx=20),
+            ],
+        }
+        r = client.post("/api/capital/tab", json=body)
+        assert r.status_code == 200, r.text
+        d = r.json()
+        assert d["state"] == "ok"
+        cap = db.get_capital()
+        assert cap["breachlord-sac"] == 1.0
+        assert cap["exalted"] == 50.0
+        assert "waystone-16" not in cap
+        assert "banded-wombgift" not in cap
+        assert "bloodstone-of-sevira" not in cap
+
+
+def test_stale_digest_scout_only_graph_does_not_wipe_sub_5ex_holdings():
+    """Review #1: reopening after >6h offline (has_market()==False, scout-only >=5 ex values)
+    must NOT treat <5 ex currencies as non-exchange or wipe them from capital."""
+    t0 = datetime.now(UTC) - timedelta(minutes=5)
+    at = _iso(t0)
+
+    def _row(stash: str, name: str, qty: int, *, x: int) -> dict:
+        return {
+            "stash": stash,
+            "x": x,
+            "y": 0,
+            "name": name,
+            "base": name,
+            "frame": 5,
+            "qty": qty,
+            "max": 20,
+            "at": at,
+        }
+
+    live_graph = SimpleNamespace(
+        s={"league": LEAGUE},
+        has_market=lambda: True,
+        values=lambda: {"exalted": 1.0, "divine": 320.0, "vaal": 0.4, "regal": 0.2},
+    )
+    stale_scout_graph = SimpleNamespace(
+        s={"league": LEAGUE},
+        has_market=lambda: False,
+        values=lambda: {"exalted": 1.0, "divine": 320.0},
+    )
+    rows = [
+        _row("Vault", "Exalted Orb", 50, x=0),
+        _row("Vault", "Divine Orb", 5, x=1),
+        _row("Vault", "Vaal Orb", 120, x=2),
+        _row("Vault", "Regal Orb", 80, x=3),
+    ]
+    with _patched_registry(
+        [
+            ("exalted", "Exalted Orb"),
+            ("divine", "Divine Orb"),
+            ("vaal", "Vaal Orb"),
+            ("regal", "Regal Orb"),
+        ],
+        {
+            "exalted": "Currency",
+            "divine": "Currency",
+            "vaal": "Currency",
+            "regal": "Currency",
+        },
+        subgroups={
+            "exalted": "Currency",
+            "divine": "Currency",
+            "vaal": "Currency",
+            "regal": "Currency",
+        },
+    ):
+        with patch.object(arbitrage, "cached_graph", return_value=live_graph):
+            r1 = client.post(
+                "/api/capital/tab",
+                json={
+                    "league": LEAGUE,
+                    "server_time": _iso(t0 + timedelta(seconds=30)),
+                    "rows": rows,
+                },
+            )
+            assert r1.status_code == 200
+            assert db.get_capital()["vaal"] == 120.0
+            assert db.get_capital()["regal"] == 80.0
+
+        with patch.object(arbitrage, "cached_graph", return_value=stale_scout_graph):
+            r2 = client.post(
+                "/api/capital/tab",
+                json={
+                    "league": LEAGUE,
+                    "server_time": _iso(t0 + timedelta(minutes=10)),
+                    "rows": rows,
+                },
+            )
+            assert r2.status_code == 200
+            cap = db.get_capital()
+            assert cap["vaal"] == 120.0
+            assert cap["regal"] == 80.0
+            assert cap["divine"] == 5.0
+
+
+def test_quiet_market_preserves_ange_holdings_via_gamedata_catalog():
+    """Review #2: in HC/Standard or quiet markets where a legitimate Ange item (e.g. Mirror or
+    Breachlord Sac) drops out of 6h/min-vol Graph.values(), CurrencyExchange.datc64 game data
+    (`gold_fees_meta`) keeps it counted while still excluding non-Ange items."""
+    t0 = datetime.now(UTC) - timedelta(minutes=5)
+    at = _iso(t0)
+    hc_league = "HC Conquerors of Wraeclast"
+
+    def _row(
+        stash: str, name: str, qty: int, *, x: int, y: int, frame: int, mx: int
+    ) -> dict:
+        return {
+            "stash": stash,
+            "x": x,
+            "y": y,
+            "name": name,
+            "base": name,
+            "frame": frame,
+            "qty": qty,
+            "max": mx,
+            "at": at,
+        }
+
+    # Graph has live market for exalted/divine only; mirror & breachlord-sac had no trade in 6h.
+    quiet_graph = SimpleNamespace(
+        s={"league": hc_league},
+        has_market=lambda: True,
+        values=lambda: {"exalted": 1.0, "divine": 200.0},
+    )
+    prev_fees = db.kv_get("gold_fees_meta")
+    db.kv_set(
+        "gold_fees_meta",
+        {
+            "Metadata/Items/Currency/CurrencyAddModToRare": {
+                "fee": 25,
+                "category": "Currency",
+                "subcategory": "Currency",
+                "standard": True,
+                "challenge": True,
+            },
+            "Metadata/Items/Currency/CurrencyDuplicate": {
+                "fee": 10000,
+                "category": "Currency",
+                "subcategory": "Currency",
+                "standard": True,
+                "challenge": True,
+            },
+            "Metadata/Items/Currency/BreachPinnacleKey": {
+                "fee": 2500,
+                "category": "Breach",
+                "subcategory": "Pinnacle Fragments",
+                "standard": False,
+                "challenge": True,
+            },
+        },
+    )
+    try:
+        with (
+            _patched_registry(
+                [
+                    ("exalted", "Exalted Orb"),
+                    ("divine", "Divine Orb"),
+                    ("mirror", "Mirror of Kalandra"),
+                    ("breachlord-sac", "Breachlord Sac"),
+                    ("waystone-16", "Waystone (Tier 16)"),
+                    ("banded-wombgift", "Banded Wombgift"),
+                ],
+                {
+                    "exalted": "Currency",
+                    "divine": "Currency",
+                    "mirror": "Currency",
+                    "breachlord-sac": "Breach",
+                    "waystone-16": "Waystones",
+                    "banded-wombgift": "Breach",
+                },
+                subgroups={
+                    "exalted": "Currency",
+                    "divine": "Currency",
+                    "mirror": "Currency",
+                    "breachlord-sac": "Pinnacle Fragments",
+                },
+            ),
+            patch.object(arbitrage, "cached_graph", return_value=quiet_graph),
+        ):
+            currencies.registry.meta_to_trade.update(
+                {
+                    "Metadata/Items/Currency/CurrencyAddModToRare": "exalted",
+                    "Metadata/Items/Currency/CurrencyDuplicate": "mirror",
+                    "Metadata/Items/Currency/BreachPinnacleKey": "breachlord-sac",
+                }
+            )
+            body = {
+                "league": hc_league,
+                "server_time": _iso(t0 + timedelta(seconds=30)),
+                "rows": [
+                    _row("Vault", "Exalted Orb", 50, x=0, y=0, frame=5, mx=20),
+                    _row("Vault", "Mirror of Kalandra", 1, x=1, y=0, frame=5, mx=10),
+                    _row("24", "Breachlord Sac", 1, x=0, y=2, frame=0, mx=0),
+                    _row("24", "Waystone (Tier 16)", 5, x=1, y=2, frame=0, mx=0),
+                    _row("24", "Banded Wombgift", 3, x=2, y=2, frame=5, mx=20),
+                ],
+            }
+            r = client.post("/api/capital/tab", json=body)
+            assert r.status_code == 200, r.text
+            cap = db.get_capital()
+            assert cap["mirror"] == 1.0
+            assert cap["breachlord-sac"] == 1.0
+            assert "waystone-16" not in cap
+            assert "banded-wombgift" not in cap
+    finally:
+        db.kv_set("gold_fees_meta", prev_fees or {})
+
+
+def test_upfront_graph_failure_retries_and_emits_stashhist_telemetry():
+    """Review #6: if upfront cached_graph() fails, post_capital_tab must still attempt
+    stashhistory.record after invalidate_caches() and emit stashhist telemetry on failure."""
+    from app import devtelemetry
+
+    t0 = datetime.now(UTC) - timedelta(minutes=5)
+    at = _iso(t0)
+    calls = 0
+
+    def _always_fail():
+        nonlocal calls
+        calls += 1
+        raise RuntimeError("transient market db error")
+
+    logged: list[tuple[str, str]] = []
+    with (
+        _patched_registry(
+            [("exalted", "Exalted Orb")],
+            {"exalted": "Currency"},
+            subgroups={"exalted": "Currency"},
+        ),
+        patch.object(arbitrage, "cached_graph", side_effect=_always_fail),
+        patch.object(
+            devtelemetry, "tlog", side_effect=lambda k, m: logged.append((k, m))
+        ),
+    ):
+        r = client.post(
+            "/api/capital/tab",
+            json={
+                "league": LEAGUE,
+                "server_time": _iso(t0 + timedelta(seconds=30)),
+                "rows": [
+                    {
+                        "stash": "Vault",
+                        "x": 0,
+                        "y": 0,
+                        "name": "Exalted Orb",
+                        "base": "Exalted Orb",
+                        "frame": 5,
+                        "qty": 50,
+                        "max": 20,
+                        "at": at,
+                    }
+                ],
+            },
+        )
+        assert r.status_code == 200
+        assert calls == 2
+        assert any(k == "stashhist" and "record-error=" in m for k, m in logged), (
+            f"expected stashhist record-error telemetry, got {logged}"
+        )
+
+
+def test_gamedata_exchange_trade_ids_fails_closed_when_meta_bridge_is_unmapped():
+    """Review C#6: if gold_fees_meta has many enabled items but <50% are mapped in
+    registry.meta_to_trade (cold startup before meta_bridge loads), return None instead
+    of a tiny seed-only allowlist that would wipe non-seed Ange holdings."""
+    from app import gamedata
+
+    prev_fees = db.kv_get("gold_fees_meta")
+    sparse_meta = {
+        f"Metadata/Items/Currency/Unmapped{i}": {
+            "fee": 50,
+            "category": "Currency",
+            "subcategory": "Currency",
+            "standard": True,
+            "challenge": True,
+        }
+        for i in range(10)
+    }
+    sparse_meta["Metadata/Items/Currency/CurrencyAddModToRare"] = {
+        "fee": 25,
+        "category": "Currency",
+        "subcategory": "Currency",
+        "standard": True,
+        "challenge": True,
+    }
+    db.kv_set("gold_fees_meta", sparse_meta)
+    try:
+        assert gamedata.exchange_trade_ids("Conquerors of Wraeclast") is None
+    finally:
+        db.kv_set("gold_fees_meta", prev_fees or {})

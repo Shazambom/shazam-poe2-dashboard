@@ -809,3 +809,28 @@ def anchor_prices() -> dict[str, float]:
         if px:
             out[tid] = float(px)
     return out
+
+
+def priced_trade_ids(
+    graph: Graph | None,
+    league: str,
+) -> frozenset[str] | None:
+    """Trade ids with positive finite prices in `graph.values()` for a live `league` market.
+
+    Requires `graph.has_market()` and strict league equality so stale-digest / scout-only
+    graphs (which omit `<5 ex` items) or league-mismatched graphs fail closed to `None`.
+    """
+    lg = (league or "").strip()
+    if graph is None or not lg or not graph.has_market():
+        return None
+    if str(graph.s.get("league") or "").strip() != lg:
+        return None
+    priced = frozenset(
+        tid
+        for tid, px in graph.values().items()
+        if isinstance(px, (int, float))
+        and not isinstance(px, bool)
+        and math.isfinite(px)
+        and px > 0
+    )
+    return priced if len(priced) > 1 else None
