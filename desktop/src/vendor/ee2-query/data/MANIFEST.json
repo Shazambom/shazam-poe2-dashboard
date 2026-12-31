@@ -1,8 +1,8 @@
 {
- "ee2Tag": "v1.0.105",
- "ee2Commit": "6a883c031b2f",
+ "ee2Tag": "v1.0.106",
+ "ee2Commit": "298f4f71187a",
  "modules": [
-  "../../../../../../../private/tmp/arbiter-deploy-0.3.31/desktop/src/vendor/ee2-query/entry.js",
+  "../../../../../../../private/tmp/arbiter-pub-0332b1/desktop/src/vendor/ee2-query/entry.js",
   "src/assets/data/index.ts",
   "src/assets/data/interfaces.ts",
   "src/parser/ParsedItem.ts",
@@ -39,19 +39,19 @@
   "src/web/price-check/trade/pathofexile-trade.ts",
   "src/web/price-check/trends/getDetailsId.ts"
  ],
- "syncedAt": "2026-12-30T19:04:30.180Z",
+ "syncedAt": "2026-12-31T15:17:05.532Z",
  "files": {
   "vendor/bundle.cjs": {
-   "sha256": "135ec15971f393b677114f38b2b1abe9a3a459859af23bdf446aa380c28059c0",
-   "bytes": 275837
+   "sha256": "8cf7b05b88384e18d39c702838bc1a30ae52088a8068319bf9613dcc7438f1cf",
+   "bytes": 275971
   },
   "vendor/bundle.d.cts": {
    "sha256": "fa29697534a83b39b164f2c1d0940eebe5c959b18a1265684640a8ced0a6e17d",
    "bytes": 1880
   },
   "data/en/app_i18n.json": {
-   "sha256": "243c3aae3d43eb1bea4554905f387e4b200205ee284e74c070262315533711a8",
-   "bytes": 24337
+   "sha256": "09ded21ed1bac1282c1352071dc2dd34651c7078423c627f18f1a5f0cbd5d17f",
+   "bytes": 24418
   },
   "data/en/client_strings.mjs": {
    "sha256": "b2a67cd31d66a9da980da220188ff76258e0bed5452c5e0dadc8d56a1754062a",
@@ -94,8 +94,8 @@
    "bytes": 212552
   },
   "data/trade/stats.json": {
-   "sha256": "939eb6236745c56b878e423dfc933ded026a6a72306d71aafb3f55d0217bf254",
-   "bytes": 998394
+   "sha256": "513157bdf3dbd6719d969ae68bfe52149a665bfbfb3dd0c374327a0b73bc11d5",
+   "bytes": 998759
   }
  }
 }

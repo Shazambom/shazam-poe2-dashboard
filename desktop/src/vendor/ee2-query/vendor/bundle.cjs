@@ -915,7 +915,7 @@ var require_object_hash = __commonJS({
   }
 });
 
-// ../../../../../../../private/tmp/arbiter-deploy-0.3.31/desktop/src/vendor/ee2-query/entry.js
+// ../../../../../../../private/tmp/arbiter-pub-0332b1/desktop/src/vendor/ee2-query/entry.js
 var entry_exports = {};
 __export(entry_exports, {
   ItemCategory: () => ItemCategory,
@@ -4547,6 +4547,7 @@ var RATE_LIMIT_RULES = {
   // WHISPER: shallowReactive(new Set([new RateLimiter(1, 5)])),
   // HISTORY: shallowReactive(new Set([new RateLimiter(1, 5)])),
 };
+var MAX_COMPLEXITY_SEEN = (0, import_vue2.shallowRef)(0);
 
 // src/web/price-check/filters/interfaces.ts
 var _INTERNAL_TRADE_IDS = [
@@ -8395,7 +8396,8 @@ function createMagebloodFilters(item, statsByType, opts) {
         value: duplicates
       },
       sources: legacies.flatMap((s) => s.sources),
-      disabled: false,
+      // only enable by default when builtin browser is enabled
+      disabled: !opts.builtinBrowser,
       hidden: "dont_hide_me"
     },
     ctx
