@@ -915,7 +915,7 @@ var require_object_hash = __commonJS({
   }
 });
 
-// ../../../../../../../private/tmp/arbiter-release-0.3.33-beta.1/desktop/src/vendor/ee2-query/entry.js
+// ../../../../../../../private/tmp/arbiter-release-0.3.33/desktop/src/vendor/ee2-query/entry.js
 var entry_exports = {};
 __export(entry_exports, {
   ItemCategory: () => ItemCategory,
