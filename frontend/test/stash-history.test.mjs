@@ -32,7 +32,7 @@ test('STASH_HISTORY_RANGES covers 24h, 7d, and 60d (2-month TTL)', () => {
   assert.equal(rangeLabel(72), '3d')
   assert.equal(rangeLabel(168), '7d')
   assert.equal(rangeLabel(1440), '60d')
-  assert.equal(BG_TAB_POLL_MS, 60 * 60 * 1000)
+  assert.equal(BG_TAB_POLL_MS, 20 * 60 * 1000)
 })
 
 test('formatSigned and deltaTone treat sub-epsilon residuals as neutral zero', () => {
@@ -78,13 +78,13 @@ test('nextFallbackRange steps up only when active range has fewer than 2 points 
 
 test('bgSyncDelay enforces 1-hour cadence, skips disconnected or never-synced users, and honors terminal/rate checks', () => {
   const freshAt = new Date(NOW - 15 * 60_000).toISOString()
-  const staleAt = new Date(NOW - 75 * 60_000).toISOString()
+  const staleAt = new Date(NOW - 25 * 60_000).toISOString()
 
   assert.equal(bgSyncDelay({ connected: false, tabAt: staleAt }, NOW), null)
   assert.equal(bgSyncDelay({ connected: true, tabAt: null }, NOW), null)
   assert.equal(bgSyncDelay({ connected: true, tabAt: staleAt, prevCheck: { at: NOW - 1000, nextMs: null, status: 'auth' } }, NOW), null)
 
-  assert.equal(bgSyncDelay({ connected: true, tabAt: freshAt }, NOW), 45 * 60_000)
+  assert.equal(bgSyncDelay({ connected: true, tabAt: freshAt }, NOW), 5 * 60_000)
   assert.equal(bgSyncDelay({ connected: true, tabAt: staleAt }, NOW), 5000)
 
   const rateWait = bgSyncDelay({

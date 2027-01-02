@@ -6,8 +6,10 @@ import {
   tabAutoCooldown,
   bgSyncDelay,
   hiddenTabWait,
+  zoneSyncDelay,
   TAB_POLL_MS,
   BG_TAB_POLL_MS,
+  ZONE_SYNC_DELAY_MS,
   DISCOVER_MAX_TRIES,
   STALE_MS,
 } from '../src/lib/currencyTab.js'
@@ -80,6 +82,24 @@ test('tabNotice retires strip once synced and renders fresh or stale chip with t
   assert.equal(rate.kind, 'chip')
   assert.equal(rate.stale, true)
   assert.equal(rate.busy, true)
+  assert.equal(rate.failed, false)
+
+  const syncing = tabNotice({ desktop: true, connected: true, tab: { name: 'Vault', at: RECENT }, status: 'ok', syncing: true }, NOW)
+  assert.equal(syncing.kind, 'chip')
+  assert.equal(syncing.syncing, true)
+  assert.equal(syncing.failed, false)
+
+  const failed = tabNotice({ desktop: true, connected: true, tab: { name: 'Vault', at: RECENT }, status: 'error', syncing: false }, NOW)
+  assert.equal(failed.kind, 'chip')
+  assert.equal(failed.stale, true)
+  assert.equal(failed.failed, true)
+  assert.equal(failed.syncing, false)
+
+  // Retrying after a failure clears the failed dot while syncing is in flight
+  const retrying = tabNotice({ desktop: true, connected: true, tab: { name: 'Vault', at: RECENT }, status: 'error', syncing: true }, NOW)
+  assert.equal(retrying.kind, 'chip')
+  assert.equal(retrying.syncing, true)
+  assert.equal(retrying.failed, false)
 })
 
 test('tabNotice replaces synced chip with private/setup strip when all public tabs disappear', () => {
@@ -119,7 +139,7 @@ test('tabAutoCooldown honors persisted syncedAt across reloads and in-memory pre
   // Reload 3m after last sync -> defers look and schedules remaining 7m
   const threeMinAgo = new Date(NOW - 3 * 60_000).toISOString()
   const recent = tabAutoCooldown({ syncedAt: threeMinAgo }, NOW)
-  assert.deepEqual(recent, { defer: true, status: 'ok', delay: TAB_POLL_MS - 3 * 60_000 })
+  assert.deepEqual(recent, { defer: true, delay: TAB_POLL_MS - 3 * 60_000 })
 
   // Reload 12m after last sync -> expired, allow auto look
   const twelveMinAgo = new Date(NOW - 12 * 60_000).toISOString()
@@ -127,24 +147,56 @@ test('tabAutoCooldown honors persisted syncedAt across reloads and in-memory pre
 
   // In-memory terminal check -> defers without polling again in the same session
   const terminal = tabAutoCooldown({ prevCheck: { at: NOW - 10_000, nextMs: null, status: 'none' } }, NOW)
-  assert.deepEqual(terminal, { defer: true, status: 'none', delay: null })
+  assert.deepEqual(terminal, { defer: true, delay: null })
 })
 
 test('hiddenTabWait falls back to hourly cadence while hidden and bgSyncDelay honors recent prevCheck.at', () => {
-  // 10m since last sync while hidden -> wait remaining 50m until 1h
+  assert.equal(BG_TAB_POLL_MS, 20 * 60_000)
+
+  // 10m since last sync while hidden -> wait remaining 10m until 20m
   const tenMinAgo = new Date(NOW - 10 * 60_000).toISOString()
   assert.equal(hiddenTabWait({ syncedAt: tenMinAgo }, NOW), BG_TAB_POLL_MS - 10 * 60_000)
 
-  // 65m since last sync while hidden -> due immediately (0)
-  const overHourAgo = new Date(NOW - 65 * 60_000).toISOString()
-  assert.equal(hiddenTabWait({ syncedAt: overHourAgo }, NOW), 0)
+  // 25m since last sync while hidden -> due immediately (0)
+  const overBgAgo = new Date(NOW - 25 * 60_000).toISOString()
+  assert.equal(hiddenTabWait({ syncedAt: overBgAgo }, NOW), 0)
 
-  // In-memory prevCheck 20m ago overrides older persisted tabAt (e.g. unchanged bg sync)
+  // In-memory prevCheck 12m ago overrides older persisted tabAt (e.g. unchanged bg sync)
   assert.equal(
     bgSyncDelay(
-      { connected: true, tabAt: overHourAgo, prevCheck: { at: NOW - 20 * 60_000, nextMs: TAB_POLL_MS, status: 'ok' } },
+      { connected: true, tabAt: overBgAgo, prevCheck: { at: NOW - 12 * 60_000, nextMs: TAB_POLL_MS, status: 'ok' } },
       NOW,
     ),
-    BG_TAB_POLL_MS - 20 * 60_000,
+    BG_TAB_POLL_MS - 12 * 60_000,
+  )
+})
+
+test('zoneSyncDelay schedules 90s after a zone transition while strictly enforcing 10m cooldown and rate backoffs', () => {
+  assert.equal(ZONE_SYNC_DELAY_MS, 90_000)
+
+  const staleAt = new Date(NOW - 12 * 60_000).toISOString()
+  const recentAt = new Date(NOW - 4 * 60_000).toISOString()
+
+  // Skips disconnected, never-synced, or terminal-stopped sessions
+  assert.equal(zoneSyncDelay({ connected: false, syncedAt: staleAt }, NOW), null)
+  assert.equal(zoneSyncDelay({ connected: true, syncedAt: null }, NOW), null)
+  assert.equal(
+    zoneSyncDelay({ connected: true, syncedAt: staleAt, prevCheck: { at: NOW - 1000, nextMs: null, status: 'auth' } }, NOW),
+    null,
+  )
+
+  // Cooldown already elapsed (>10m since last sync) -> wait 90s for GGG trade indexer
+  assert.equal(zoneSyncDelay({ connected: true, syncedAt: staleAt }, NOW), ZONE_SYNC_DELAY_MS)
+
+  // Within 10m cooldown (4m ago) -> wait full remaining 6m (never faster than TAB_POLL_MS)
+  assert.equal(zoneSyncDelay({ connected: true, syncedAt: recentAt }, NOW), 6 * 60_000)
+
+  // Active rate-limit backoff > 90s -> honor full remaining backoff
+  assert.equal(
+    zoneSyncDelay(
+      { connected: true, syncedAt: staleAt, prevCheck: { at: NOW - 10_000, nextMs: 120_000, status: 'rate' } },
+      NOW,
+    ),
+    110_000,
   )
 })

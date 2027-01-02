@@ -12,6 +12,11 @@ doc and the code disagree, the code wins — fix the doc.
   (web/desktop-dev/packaged), how to deploy to the web test env (`ops/deploy-web.sh`), the "dev
   runs the compiled backend binary" trap, board cache keys, the settings-feature checklist,
   testing & CDP driving, and a where-things-live map. **Read before touching code.**
+- [`feature-flow.md`](./feature-flow.md) — end-to-end feature pipeline: Dependabot → Plan → TDD →
+  Fuzzy testing → QA → code review → blast radius → linter audit → local owner review.
+- [`fuzzy-testing.md`](./fuzzy-testing.md) — policy and methodology for story-driven, model-based
+  fuzzy testing (stated user stories, seeded start states, oracle expectations, pinned regression
+  seeds + fresh randomized seeds).
 - [`desktop-debugging.md`](./desktop-debugging.md) — drive the real renderer over CDP before
   claiming a UI change works.
 - [`release-runbook.md`](./release-runbook.md) — cutting a desktop release step by step, both

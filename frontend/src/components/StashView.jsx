@@ -12,11 +12,11 @@ import { flatten } from '../lib/tree.js'
 import { salesStats, relativeTime, rarityOf } from '../lib/sales.js'
 import { holdingWorth } from '../lib/capital.js'
 import { CASH, addAmount, recordPendingEdit, countedFromEdits, capitalEntries, reconcileCapital, cleanQty, parseAmount, stashGroups, netWorth, liquidNetWorth, flipGroup, flipFold, isFolded, groupAccent, isCounted, stashMatches, salesToast, UNGROUPED } from '../lib/stash.js'
-import { DISCOVER_MAX_TRIES, DISCOVER_POLL_MS, TAB_POLL_MS, TIP_DISMISS_KEY, hiddenTabWait, nextReadIn, tabAutoCooldown, tabNotice } from '../lib/currencyTab.js'
+import { DISCOVER_MAX_TRIES, DISCOVER_POLL_MS, TAB_POLL_MS, TIP_DISMISS_KEY, hiddenTabWait, nextReadIn, syncedTabs, tabAutoCooldown, tabNotice, zoneSyncDelay } from '../lib/currencyTab.js'
 import { chartPoints, deltaTone, formatSigned, nextFallbackRange, readHistoryHours, shortTime, toneColor, unitIndex, writeHistoryHours } from '../lib/stashHistory.js'
-import { activeTabCheck, didTabSyncChange, enqueueHoldings, forgetTabCheck, lookCurrencyTab, recordTabCheck } from '../lib/stashTabSync.js'
+import { activeTabCheck, cancelOtherLeagueSync, didTabSyncChange, enqueueHoldings, forgetTabCheck, isPlayerAfk, isStashSyncing, recordAppliedTab, recordTabCheck, runCoordinatedTabSync, subscribeStashClientLog, useStashSyncing, useTabStatus } from '../lib/stashTabSync.js'
 import { diag } from '../lib/diag.js'
-import { connectSessionWithToast, hasCurrencyTab, hasTradeEngine as isDesktop } from '../lib/session.js'
+import { connectSessionWithToast, getSessionEpoch, hasCurrencyTab, hasTradeEngine as isDesktop, onSessionEpoch } from '../lib/session.js'
 import { nav } from '../lib/nav.js'
 import { useCurrencies } from '../lib/icons.js'
 import { Spark } from './CardDetail.jsx'
@@ -39,6 +39,13 @@ const tabRemainingWait = (lg, syncedAt) => tabAutoCooldown({
   prevCheck: activeTabCheck(lg),
   syncedAt,
 })
+const newerTab = (a, b) => {
+  if (!a) return b || null
+  if (!b) return a
+  const ta = Date.parse(a.at), tb = Date.parse(b.at)
+  if (Number.isFinite(tb) && (!Number.isFinite(ta) || tb >= ta)) return b
+  return a
+}
 const FOLD_KEY = 'arbiter:stash-folded'
 const readFolds = () => { try { return JSON.parse(localStorage.getItem(FOLD_KEY)) || {} } catch { return {} } }
 const writeFolds = (f) => { try { localStorage.setItem(FOLD_KEY, JSON.stringify(f)) } catch { ignoredError('store folded groups') } }
@@ -253,8 +260,10 @@ export default function StashView({ league }) {
   }
   // ---- currency tab auto-sync state (all hooks stay before early `if (!qty) return`)
   const canTabSync = hasCurrencyTab()
+  const tabSyncing = useStashSyncing(sel)
+  const sharedTabStatus = useTabStatus(sel)
   const [prevSel, setPrevSel] = useState(sel)
-  const [tabStatus, setTabStatus] = useState(() => activeTabCheck(sel)?.status || 'idle')
+  const [discovering, setDiscovering] = useState(false)
   const [tabInfo, setTabInfo] = useState(null)
   const [tipDismissed, setTipDismissed] = useState(readTipDismissed)
   const [connecting, setConnecting] = useState(false)
@@ -263,16 +272,18 @@ export default function StashView({ league }) {
   const [trendOpen, setTrendOpen] = useState(false)
   const historyFallbackRef = useRef('')
   const stashHistoryRev = useStatus(s => s.stashHistoryRev)
-  const tabTimerRef = useRef(null)
+  const tabTimerRef = useRef(null)   // { id, dueAt, bypass } | null
   const discoverTimerRef = useRef(null)
+  const viewSyncLeagueRef = useRef(null)
   if (sel !== prevSel) {
     setPrevSel(sel)
     setTabInfo(null)
-    setTabStatus(activeTabCheck(sel)?.status || 'idle')
+    setDiscovering(false)
     setHistory(null)
     setTrendOpen(false)
   }
-  const effectiveTab = tabInfo || data?.tab || null
+  const tabStatus = discovering ? 'looking' : sharedTabStatus
+  const effectiveTab = newerTab(tabInfo, data?.tab)
   const effectiveTabRef = useRef(effectiveTab)
   useLayoutEffect(() => { effectiveTabRef.current = effectiveTab })
 
@@ -298,14 +309,17 @@ export default function StashView({ league }) {
     return () => { live = false }
   }, [sel, historyHours, stashHistoryRev])
 
-  const clearTabTimers = () => {
-    if (tabTimerRef.current) { clearTimeout(tabTimerRef.current); tabTimerRef.current = null }
+  const clearTabTimer = useCallback(() => {
+    if (tabTimerRef.current) { clearTimeout(tabTimerRef.current.id); tabTimerRef.current = null }
+  }, [])
+  const clearTabTimers = useCallback(() => {
+    clearTabTimer()
     if (discoverTimerRef.current) { clearTimeout(discoverTimerRef.current); discoverTimerRef.current = null }
-  }
+  }, [clearTabTimer])
 
   // ---- shared server-side holdings write critical section (serialized across mounts so Sales and Currency tab never overlap)
   const landHoldings = (work, opts = {}) => enqueueHoldings(() => runLandHoldings(work, opts))
-  const runLandHoldings = async (work, { auto = false, isChanged, reloadSales = false, failMsg, reloadFailMsg, onLanded } = {}) => {
+  const runLandHoldings = async (work, { auto = false, isChanged, reloadSales = false, failMsg, reloadFailMsg, onLanded, handoffOnDetach = false } = {}) => {
     const token = {}
     activeRefresh.current = token
     const isCurrent = () => mountedRef.current && activeRefresh.current === token && selRef.current === sel
@@ -314,7 +328,7 @@ export default function StashView({ league }) {
       if (capitalDirty.size && qtyRef.current) save(qtyRef.current)
       const flushed = await flush()
       const priorOk = await useStatus.getState().waitCapital()
-      if (!flushed || !priorOk || capitalDirty.size || !isCurrent()) return null
+      if (!flushed || !priorOk || capitalDirty.size || !isCurrent()) return (handoffOnDetach && flushed && priorOk && !capitalDirty.size && !mountedRef.current) ? undefined : null
       hold()
       useStatus.setState({ salesFetching: true })
       acquiredFetch = true
@@ -425,28 +439,42 @@ export default function StashView({ league }) {
   }
 
   const syncTabRef = useRef(null)
-  const scheduleTabCheck = (ms) => {
-    if (tabTimerRef.current) { clearTimeout(tabTimerRef.current); tabTimerRef.current = null }
-    if (ms == null || !mountedRef.current) return
-    tabTimerRef.current = setTimeout(() => {
-      if (document.visibilityState !== 'hidden') {
-        syncTabRef.current?.({ auto: true, force: false })
-        return
-      }
-      const waitMs = hiddenTabWait({
-        syncedAt: effectiveTabRef.current?.at || null,
-        prevCheck: activeTabCheck(selRef.current),
-        minDelay: ms,
-      })
-      if (waitMs <= 0) syncTabRef.current?.({ auto: true, force: false })
-      else scheduleTabCheck(waitMs)
-    }, ms)
-  }
+  const scheduleTabCheck = useCallback((ms, { bypassHiddenWait = false, onlyIfSooner = false } = {}) => {
+    if (ms == null || !mountedRef.current) {
+      clearTabTimer()
+      return
+    }
+    if (document.visibilityState === 'hidden' && isPlayerAfk() && !bypassHiddenWait) return
+    const targetAt = Date.now() + ms
+    const cur = tabTimerRef.current
+    if (onlyIfSooner && cur && cur.dueAt <= targetAt && (!bypassHiddenWait || cur.bypass)) return
+    clearTabTimer()
+    const arm = (delayMs, bypass) => {
+      const id = setTimeout(() => {
+        tabTimerRef.current = null
+        if (!mountedRef.current) return
+        if (document.visibilityState === 'hidden' && isPlayerAfk() && !bypass) return
+        if (bypass || document.visibilityState !== 'hidden') {
+          syncTabRef.current?.({ auto: true, force: false })
+          return
+        }
+        const waitMs = hiddenTabWait({
+          syncedAt: effectiveTabRef.current?.at || null,
+          prevCheck: activeTabCheck(selRef.current),
+          minDelay: delayMs,
+        })
+        if (waitMs <= 0) syncTabRef.current?.({ auto: true, force: false })
+        else arm(waitMs, false)
+      }, delayMs)
+      tabTimerRef.current = { id, dueAt: Date.now() + delayMs, bypass }
+    }
+    arm(ms, bypassHiddenWait)
+  }, [clearTabTimer])
 
   const notifyTabApplied = (r, didChange, auto) => {
     if (auto || !didChange || r.state !== 'ok') return
     const n = Object.keys(r.changed || {}).length
-    const tabList = Array.isArray(r.tabs) && r.tabs.length ? r.tabs : [r.tab]
+    const tabList = syncedTabs(r.tabs, r.tab)
     const sourceLabel = tabList.length > 1 ? `${tabList.length} stash tabs` : tabList[0]
     toast(`Synced ${n} ${n === 1 ? 'currency' : 'currencies'} from ${sourceLabel}`)
   }
@@ -456,24 +484,22 @@ export default function StashView({ league }) {
       async () => {
         const res = await window.poe2desktop.currencyTab.apply({ league: sel, force, reuse: false })
         if (!res?.ok && res?.unknownCommit) throw new Error(res.error || 'unknown commit')
+        if (res?.ok) recordAppliedTab(sel, res)
         return res
       },
       {
         auto,
+        handoffOnDetach: true,
         failMsg: 'Stash tab sync failed — reloading holdings…',
         reloadFailMsg: 'Stash tabs synced — reloading holdings…',
         isChanged: didTabSyncChange,
         onLanded: (r, didChange) => {
           if (!r?.ok) return
           const st = r.state || 'none'
-          const nextMs = nextReadIn(r)
-          recordTabCheck(sel, nextMs, st)
-          if (!discover || st === 'ok' || st === 'crowded') setTabStatus(st)
+          if (!discover || st === 'ok' || st === 'crowded') setDiscovering(false)
           if (st === 'ok' && r.tab && r.at) {
-            setTabInfo({ name: r.tab, tabs: r.tabs || [r.tab], at: r.at })
+            setTabInfo({ name: r.tab, tabs: syncedTabs(r.tabs, r.tab), at: r.at })
           }
-          if (!discover) scheduleTabCheck(nextMs)
-          if (r.history) useStatus.setState(s => ({ stashHistoryRev: s.stashHistoryRev + 1 }))
           notifyTabApplied(r, didChange, auto)
         },
       },
@@ -481,48 +507,54 @@ export default function StashView({ league }) {
     return applied
   }
 
-  const syncTab = async ({ auto = false, force = false, discover = false, full = false } = {}) => {
+  const syncTab = async ({ auto = false, force = false, discover = false, full = false, sessionReady = false } = {}) => {
     if (!canTabSync || !sel) return null
     // Never hit /my-account automatically or via ⟳ when the user has never connected a PoE session.
-    if (!discover && !status?.session?.connected && !effectiveTab) return null
+    if (!discover && !sessionReady && !status?.session?.connected && !effectiveTab) return null
     if (auto) {
+      if (document.visibilityState === 'hidden' && isPlayerAfk()) return null
+      // Don't let an automatic visibility/zone trigger bump tabGen or displace an in-flight sync on this mount.
+      if (viewSyncLeagueRef.current === sel && isStashSyncing(sel)) return null
       const wait = tabRemainingWait(sel, effectiveTab?.at || null)
       if (wait?.defer) {
-        if (mountedRef.current) setTabStatus(wait.status)
         if (wait.delay != null) scheduleTabCheck(wait.delay)
         return null
       }
     }
+    if (!discover) setDiscovering(false)
     const gen = ++tabGen
     const isStill = () => mountedRef.current && tabGen === gen && selRef.current === sel
-    // Step 1: slow network read OUTSIDE any editor hold (user edits and quit-flush stay free).
-    const res = await lookCurrencyTab(sel, { full })
-    if (!isStill()) return res.look
-    if (res.kind === 'cancelled') {
-      if (!discover) scheduleTabCheck(60_000)
-      return res.look
+    viewSyncLeagueRef.current = sel
+    let outcome
+    try {
+      // Look + apply run through runCoordinatedTabSync (per league) so remounts and background sync
+      // share one pipeline and unmounts hand off cleanly without cancelling or double-applying.
+      outcome = await runCoordinatedTabSync(sel, {
+        full,
+        force,
+        manual: !auto,
+        applyInView: ({ force: effForce }) => (
+          isStill() ? applyTabSnapshot({ auto, force: effForce, discover }) : undefined
+        ),
+      })
+    } finally {
+      if (tabGen === gen && viewSyncLeagueRef.current === sel) viewSyncLeagueRef.current = null
     }
-    if (res.kind === 'error') {
-      recordTabCheck(sel, res.nextMs, res.status)
-      setTabStatus(res.status)
-      if (!discover) scheduleTabCheck(res.nextMs)
-      if (!auto && !discover && res.status !== 'auth') {
+    if (!isStill()) return outcome.applied ?? outcome.res?.look ?? null
+
+    if (outcome.stage === 'look') {
+      const { res } = outcome
+      if (!discover) scheduleTabCheck(res.kind === 'cancelled' ? 60_000 : res.nextMs)
+      if (res.kind === 'error' && !auto && !discover && res.status !== 'auth') {
         toast(res.status === 'rate' ? `Trade site rate limit — try again in ${res.look.retryAfter || 60}s` : `Stash tab sync failed: ${res.look?.error || 'error'}`, false)
       }
       return res.look
     }
-    if (res.kind === 'not-ready') {
-      recordTabCheck(sel, res.nextMs, res.status)
-      if (!discover) {
-        setTabStatus(res.status)
-        scheduleTabCheck(res.nextMs)
-      }
-      return res.look
-    }
 
-    // Step 2: fast loopback apply inside the serialized landHoldings critical section.
-    const applied = await applyTabSnapshot({ auto, force, discover })
-    if (isStill() && !applied?.ok) {
+    const { applied } = outcome
+    if (applied?.ok) {
+      if (!discover) scheduleTabCheck(nextReadIn(applied))
+    } else {
       if (!discover) scheduleTabCheck(TAB_POLL_MS)
       if (!auto && !discover && applied !== null) toast(`Stash tab sync failed: ${applied?.error || 'error'}`, false)
     }
@@ -533,7 +565,7 @@ export default function StashView({ league }) {
   const startDiscover = () => {
     if (!canTabSync || !sel) return
     clearTabTimers()
-    setTabStatus('looking')
+    setDiscovering(true)
     const leagueAtStart = sel
     let attempt = 0
     const step = async () => {
@@ -542,17 +574,16 @@ export default function StashView({ league }) {
       const res = await syncTab({ auto: false, force: false, discover: true })
       if (!mountedRef.current || selRef.current !== leagueAtStart) return
       if (res?.state === 'ok') {
+        setDiscovering(false)
         scheduleTabCheck(nextReadIn(res))
         return
       }
-      if (res?.state === 'crowded' || res?.error === 'auth') {
-        setTabStatus(res.error === 'auth' ? 'auth' : res.state)
+      if (res?.state !== 'crowded' && res?.error !== 'auth' && attempt < DISCOVER_MAX_TRIES) {
+        discoverTimerRef.current = setTimeout(step, DISCOVER_POLL_MS)
         return
       }
-      if (attempt < DISCOVER_MAX_TRIES) {
-        discoverTimerRef.current = setTimeout(step, DISCOVER_POLL_MS)
-      } else {
-        setTabStatus('not-found')
+      setDiscovering(false)
+      if (res?.state !== 'crowded' && res?.error !== 'auth') {
         recordTabCheck(leagueAtStart, null, 'not-found')
       }
     }
@@ -563,26 +594,40 @@ export default function StashView({ league }) {
     if (connecting) return
     setConnecting(true)
     try {
-      const res = await connectSessionWithToast(async () => {
+      await connectSessionWithToast(async () => {
         await useStatus.getState().refresh()
       })
-      if (res?.ok && mountedRef.current) {
-        forgetTabCheck(sel)
-        await syncTab({ auto: false, force: false })
-      }
     } finally {
       if (mountedRef.current) setConnecting(false)
     }
   }
 
-  // Reconnecting via top bar or Merchant clears any stale auth stop so sync resumes immediately.
+  // Reconnecting via Stash, top bar, Merchant, or Settings advances sessionEpoch (even when
+  // status.session.connected was already true) — clear any stale check and resume sync immediately.
+  const lastEpochSyncRef = useRef(-1)
+  useEffect(() => onSessionEpoch((ep) => {
+    const lg = selRef.current
+    if (!lg || !canTabSync) return
+    lastEpochSyncRef.current = ep
+    forgetTabCheck(lg)
+    setDiscovering(false)
+    syncTabRef.current?.({ auto: false, force: false, sessionReady: true })
+  }), [canTabSync])
+
   const isConnected = Boolean(status?.session?.connected)
   const prevConnectedRef = useRef(isConnected)
   useEffect(() => {
     const wasConnected = prevConnectedRef.current
     prevConnectedRef.current = isConnected
+    if (wasConnected && !isConnected) {
+      lastEpochSyncRef.current = -1
+      return
+    }
     if (!wasConnected && isConnected && sel && canTabSync) {
-      if (activeTabCheck(sel)?.status === 'auth') forgetTabCheck(sel)
+      // Avoid double-syncing when connectSession() already triggered via onSessionEpoch for this epoch.
+      if (isStashSyncing(sel) || lastEpochSyncRef.current === getSessionEpoch()) return
+      forgetTabCheck(sel)
+      setDiscovering(false)
       syncTabRef.current?.({ auto: false, force: false })
     }
   }, [isConnected, sel, canTabSync])
@@ -627,17 +672,33 @@ export default function StashView({ league }) {
     }
   }, [sel])
   // Wait for capital metadata (carrying persisted tab.at) before automatic tab checks so reloads honor cooldown.
+  // Cancel an in-flight look ONLY on league change (including key={league} remounts) — plain tab-switch
+  // unmounts hand off cleanly through runCoordinatedTabSync.
   const hasCapitalData = Boolean(data)
   useEffect(() => {
     if (!isDesktop || !sel || !hasCapitalData) return
+    cancelOtherLeagueSync(sel)
     const runTab = currentSyncTab()
     runTab({ auto: true, force: false })
+    const offClientLog = subscribeStashClientLog({
+      guard: () => document.visibilityState === 'hidden',
+      onAfkOn: clearTabTimer,
+      onAfkOff: () => scheduleTabCheck(0),
+      onZone: () => {
+        const zDelay = zoneSyncDelay({
+          connected: Boolean(useStatus.getState().status?.session?.connected),
+          syncedAt: effectiveTabRef.current?.at || null,
+          prevCheck: activeTabCheck(sel),
+        })
+        if (zDelay != null) scheduleTabCheck(zDelay, { bypassHiddenWait: true, onlyIfSooner: true })
+      },
+    })
     return () => {
       clearTabTimers()
       tabGen++
-      if (hasCurrencyTab()) window.poe2desktop.currencyTab.cancel().catch(() => ignoredError('cancel currency tab sync'))
+      offClientLog?.()
     }
-  }, [sel, hasCapitalData])
+  }, [sel, hasCapitalData, scheduleTabCheck, clearTabTimer, clearTabTimers])
   // Topbar ⟳ = this tab's own refresh (a manual one).
   useEffect(() => { if (tick !== tick0.current) { tick0.current = tick; refreshFromTick() } }, [tick])
   const tabUi = useMemo(
@@ -647,8 +708,9 @@ export default function StashView({ league }) {
       tab: effectiveTab,
       status: tabStatus,
       dismissed: tipDismissed,
+      syncing: tabSyncing,
     }),
-    [canTabSync, status?.session?.connected, effectiveTab, tabStatus, tipDismissed],
+    [canTabSync, status?.session?.connected, effectiveTab, tabStatus, tipDismissed, tabSyncing],
   )
   const prices = sales.prices ?? status?.wealth_prices
   const stats = useMemo(() => salesStats(sales.rows, ref, prices), [sales.rows, ref, prices])
@@ -793,7 +855,7 @@ export default function StashView({ league }) {
 
       <CurrencyTabStrip
         notice={tabUi}
-        busy={connecting || tabStatus === 'looking'}
+        busy={connecting || tabStatus === 'looking' || tabSyncing}
         onConnect={doConnect}
         onDiscover={startDiscover}
         onDismiss={dismissTip}
@@ -845,7 +907,7 @@ export default function StashView({ league }) {
             <span className="ws-chip" title="Sales in the last 24 h / 7 d">{stats.today} today · {stats.week} this week</span>
             <span className="spacer" />
             {lastFetch && <span className="muted sales-last">{lastFetch.ok ? `fetched ${relativeTime(new Date(lastFetch.at).toISOString())}` : lastFetch.error === 'rate' ? 'rate limited' : lastFetch.error === 'auth' ? 'no session' : 'fetch failed'}</span>}
-            {isDesktop && <RefreshButton busy={busy || tabBusy} onClick={refreshAll} title="Refresh sales history and stash tabs" />}
+            {isDesktop && <RefreshButton busy={busy || tabBusy || tabSyncing} onClick={refreshAll} title="Refresh sales history and stash tabs" />}
           </div>
           {stats.totals.length > 0 && (
             <div className="hint stash-sales-total">total {stats.totals.map((t, i) => (

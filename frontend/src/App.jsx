@@ -27,7 +27,7 @@ import { useWorkspace, HISTORY_SYS } from './lib/workspaceStore.js'
 import { addFromClipboard } from './lib/clipboardAdd.js'
 import { useEe2History, clearHistoryWithUndo } from './lib/ee2History.js'
 import { useStratAutoTimer } from './lib/stratStore.js'
-import { useStashBgSync } from './lib/stashTabSync.js'
+import { isStashBgSyncActive, useStashBgSync } from './lib/stashTabSync.js'
 import { flushForQuit, flushOnHide } from './lib/quitFlush.js'
 import { findWhere } from './lib/tree.js'
 import { DESTS, SCREEN_COMMANDS, SUB_DESTS, SNAP, settle } from './lib/dests.js'
@@ -172,7 +172,7 @@ export default function App() {
   useEe2History()                     // ExiledExchange2 History: main's item intents → the workspace store
   useStratAutoTimer()                 // PoE 2 Client.txt → active strat timer + map counter
   useStashBgSync({
-    active: tab !== 'Stash',
+    active: isStashBgSyncActive(tab, subs.Stash),
     league: status?.league ?? '',
     connected: Boolean(status?.session?.connected),
     tabAt: capital?.tab?.at || null,

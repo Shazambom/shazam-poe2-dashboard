@@ -1,6 +1,6 @@
-# Building a feature — the flow (owner, 2026-10-03; updated 2026-12-23)
+# Building a feature — the flow (owner, 2026-10-03; updated 2027-01-01)
 
-**Dependabot check → Plan → TDD → QA → code review → blast radius → linter audit → send to the owner to review locally.** One step at a
+**Dependabot check → Plan → TDD → Fuzzy testing → QA → code review → blast radius → linter audit → send to the owner to review locally.** One step at a
 time: each finishes, and its findings are fixed, before the next begins. The skills hold the method; this
 page holds the order and what each step must produce.
 
@@ -34,15 +34,25 @@ page holds the order and what each step must produce.
    - `ops/run-tests.sh` must be green.
    - Drive the real app over CDP (`desktop-debugging.md`): snapshot the owner's data before, diff it
      after.
-3. **QA.** Use the `/qa-eng` skill: one tester who knows only the behaviour spec drives the running app.
+3. **Fuzzy testing.** Follow `docs/fuzzy-testing.md` for any stateful flow, scheduler, coordinator, cache,
+   persistence loop, or multi-step UI lifecycle:
+   - Write story-driven fuzz cases, each with a stated plain-English user story, a deterministic seeded
+     fuzzed start state, a faithful boundary simulator over the real app modules, and an oracle-generated
+     expected end state plus continuous invariants.
+   - Run an extensive seed campaign (hundreds–thousands of stateful seeds and thousands of pure vectors,
+     bucketing distinct failure signatures) to surface races and state-machine bugs before QA.
+   - Fix every confirmed catch test-first, **permanently pin its exact reproducing seed** in the suite so
+     the bug cannot regress, and keep fresh randomized seeds running on every future `ops/run-tests.sh`
+     execution.
+4. **QA.** Use the `/qa-eng` skill: one tester who knows only the behaviour spec drives the running app.
    Reproduce each defect yourself, fix the confirmed ones test-first, and re-verify in the app.
-4. **Code review.** Use the `/code-review high` skill. Fix what it confirms, test-first, and keep the gate
+5. **Code review.** Use the `/code-review high` skill. Fix what it confirms, test-first, and keep the gate
    green.
-5. **Blast radius.** Use the `/blast-radius` skill on the final diff after review fixes land. Identify the
+6. **Blast radius.** Use the `/blast-radius` skill on the final diff after review fixes land. Identify the
    one or two facts the change's safety depends on, check risks beyond grep (cross-layer callers, wire
    formats, caches, persistence, platform differences), and prove them by running real code rather than
    writing them up. Fix any confirmed risk test-first and keep the gate green.
-6. **Linter audit.** Keep `ops/lint/` current with the code you just wrote and look for ways to make the
+7. **Linter audit.** Keep `ops/lint/` current with the code you just wrote and look for ways to make the
    linters catch the next bug earlier:
    - Check whether the change added blocking `db.*` helpers (`ops/lint/python-steps.sh`
      `async200-blocking-calls`), new paths or file types (`ops/lint/files.mjs`), or new network, IPC,
@@ -52,11 +62,11 @@ page holds the order and what each step must produce.
    - `ops/lint/` is guard-protected on `main` (it fails `guard` until approved and pushed to
      `origin/main`, or reviewed on a branch): get the owner's go before editing lint rules, and run
      `ops/lint/step.sh self-tests` after any linter change.
-7. **Send to the owner to review locally.**
+8. **Send to the owner to review locally.**
    - Build the packaged app: `cd desktop && npm run dist:mac`, then
      `open desktop/release/mac-arm64/Arbiter.app`.
-   - Report plainly: what was built, what QA, the review, blast-radius proofs, and the linter audit found
-     and fixed, what wasn't covered, and any user data the run touched.
+   - Report plainly: what was built, what fuzzy testing, QA, the review, blast-radius proofs, and the
+     linter audit found and fixed, what wasn't covered, and any user data the run touched.
    - Shipping waits for an explicit "ship" (CLAUDE.md → "Web vs desktop"). Never commit unasked.
 
-A request that arrives mid-flow waits until step 7 is handed over.
+A request that arrives mid-flow waits until step 8 is handed over.

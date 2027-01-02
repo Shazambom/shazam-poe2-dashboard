@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { syncedTabs } from '../lib/currencyTab.js'
 import { relativeTime } from '../lib/sales.js'
 
 export function CurrencyTabChip({ notice }) {
@@ -33,11 +34,17 @@ export function CurrencyTabChip({ notice }) {
 
   if (!hasChip) return null
 
-  const rawTabs = Array.isArray(notice.tabs) && notice.tabs.length ? notice.tabs : [notice.name]
-  const syncedTabs = rawTabs.length > 1
+  const rawTabs = syncedTabs(notice.tabs, notice.name)
+  const orderedTabs = rawTabs.length > 1
     ? [rawTabs[0], ...rawTabs.slice(1).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))]
     : rawTabs
-  const chipTitle = `Synced from: ${syncedTabs.join(', ')}`
+  const dotClass = notice.stale ? 'stale' : 'ok'
+  const statusText = notice.syncing
+    ? 'Syncing…'
+    : notice.failed
+      ? 'Sync failed'
+      : relativeTime(notice.at)
+  const chipTitle = `Synced from: ${orderedTabs.join(', ')}`
 
   return (
     <span className="stash-tabs-wrap" ref={wrapRef}>
@@ -51,17 +58,17 @@ export function CurrencyTabChip({ notice }) {
         aria-controls={isOpen ? popId : undefined}
         onClick={() => setOpen((v) => !v)}
       >
-        <i className={`dot ${notice.stale ? 'stale' : 'ok'}`} aria-hidden="true" />
-        {notice.label} · {relativeTime(notice.at)}
+        <i className={`dot ${dotClass}`} aria-hidden="true" />
+        {notice.label} · {statusText}
         <svg className="stash-chev" viewBox="0 0 10 10" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
           <path d="M2 3.5 5 6.5 8 3.5" />
         </svg>
       </button>
       {isOpen && (
         <div id={popId} className="stash-tabs-pop" role="dialog" aria-label="Synced stash tabs">
-          <div className="stash-tabs-head">Synced tabs ({syncedTabs.length})</div>
+          <div className="stash-tabs-head">Synced tabs ({orderedTabs.length})</div>
           <div className="stash-tabs-list">
-            {syncedTabs.map((name) => (
+            {orderedTabs.map((name) => (
               <span key={name} className="stash-tab-pill">
                 <span className="stash-tab-name" title={name}>{name}</span>
               </span>

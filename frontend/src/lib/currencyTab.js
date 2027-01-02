@@ -1,11 +1,16 @@
 // Pure state & schedule logic for automatic public stash tab sync (StashView + background sync).
 export const TAB_POLL_MS = 10 * 60 * 1000
-export const BG_TAB_POLL_MS = 60 * 60 * 1000
+export const BG_TAB_POLL_MS = 20 * 60 * 1000
+export const ZONE_SYNC_DELAY_MS = 90 * 1000
 export const DISCOVER_POLL_MS = 60 * 1000
 export const DISCOVER_MAX_TRIES = 5
 export const STALE_MS = 25 * 60 * 1000
 export const TIP_DISMISS_KEY = 'arbiter:stash-tab-tip'
 const BG_MIN_DELAY_MS = 5000
+
+export function syncedTabs(tabs, fallback) {
+  return Array.isArray(tabs) && tabs.length ? tabs : [fallback]
+}
 
 const STRIP_BY_STATUS = {
   'not-found': {
@@ -33,7 +38,7 @@ function noneStrip(tab) {
 }
 
 // Decide what StashView should show: a header chip, a setup/error strip, or nothing (never both).
-export function tabNotice({ desktop = false, connected = false, tab = null, status = 'idle', dismissed = false } = {}, now = Date.now()) {
+export function tabNotice({ desktop = false, connected = false, tab = null, status = 'idle', dismissed = false, syncing = false } = {}, now = Date.now()) {
   if (!desktop) return null
 
   // Expired session always shows a reconnect strip (bypasses dismissal so the user is never stuck).
@@ -67,8 +72,10 @@ export function tabNotice({ desktop = false, connected = false, tab = null, stat
   // Once at least one tab has synced and is not reported private/broken, show only the header chip.
   if (tab && tab.name && tab.at) {
     const parsed = Date.parse(tab.at)
-    const stale = status === 'rate' || !Number.isFinite(parsed) || (now - parsed) >= STALE_MS
-    const tabs = Array.isArray(tab.tabs) && tab.tabs.length ? tab.tabs : [tab.name]
+    const isSyncing = Boolean(syncing)
+    const failed = !isSyncing && status === 'error'
+    const stale = status === 'rate' || failed || !Number.isFinite(parsed) || (now - parsed) >= STALE_MS
+    const tabs = syncedTabs(tab.tabs, tab.name)
     const label = tabs.length === 1 ? tabs[0] : `${tabs.length} tabs`
     return {
       kind: 'chip',
@@ -77,6 +84,8 @@ export function tabNotice({ desktop = false, connected = false, tab = null, stat
       label,
       at: tab.at,
       stale,
+      failed,
+      syncing: isSyncing,
       busy: status === 'rate',
     }
   }
@@ -105,16 +114,16 @@ export function nextReadIn(result) {
 // cooldown or persisted last sync timestamp (survives reload/restart).
 export function tabAutoCooldown({ prevCheck = null, syncedAt = null } = {}, now = Date.now()) {
   if (prevCheck) {
-    if (prevCheck.nextMs == null) return { defer: true, status: prevCheck.status, delay: null }
+    if (prevCheck.nextMs == null) return { defer: true, delay: null }
     const left = prevCheck.nextMs - (now - prevCheck.at)
-    if (left > 0) return { defer: true, status: prevCheck.status, delay: Math.max(5000, left) }
+    if (left > 0) return { defer: true, delay: Math.max(5000, left) }
     return null
   }
   if (syncedAt) {
     const parsed = Date.parse(syncedAt)
     if (Number.isFinite(parsed)) {
       const left = TAB_POLL_MS - (now - parsed)
-      if (left > 0) return { defer: true, status: 'ok', delay: Math.max(5000, left) }
+      if (left > 0) return { defer: true, delay: Math.max(5000, left) }
     }
     return null
   }
@@ -128,15 +137,14 @@ function latestCheckAt({ syncedAt = null, prevCheck = null } = {}) {
   return Math.max(syncMs, prevMs)
 }
 
-// Delay until the next safe hourly background sync when the user is outside the Stash tab.
-export function bgSyncDelay({ connected = false, tabAt = null, prevCheck = null } = {}, now = Date.now()) {
-  if (!connected || !tabAt) return null
+export function boundedSyncDelay({ connected = false, syncedAt = null, prevCheck = null, minDelay, cadenceMs }, now = Date.now()) {
+  if (!connected || !syncedAt) return null
   if (prevCheck && prevCheck.nextMs == null) return null
 
-  let waitMs = BG_MIN_DELAY_MS
-  const lastAt = latestCheckAt({ syncedAt: tabAt, prevCheck })
+  let waitMs = minDelay
+  const lastAt = latestCheckAt({ syncedAt, prevCheck })
   if (lastAt > 0) {
-    const left = BG_TAB_POLL_MS - (now - lastAt)
+    const left = cadenceMs - (now - lastAt)
     if (left > waitMs) waitMs = left
   }
   if (prevCheck && prevCheck.nextMs != null) {
@@ -146,11 +154,22 @@ export function bgSyncDelay({ connected = false, tabAt = null, prevCheck = null 
   return waitMs
 }
 
-// While the window is hidden/minimized on Stash, fall back from 10m to the safe 1h cadence so
-// overnight and behind-game snapshots keep recording instead of pausing indefinitely.
+// Delay until the next safe background sync when the user is outside the Stash tab.
+export function bgSyncDelay({ connected = false, tabAt = null, prevCheck = null } = {}, now = Date.now()) {
+  return boundedSyncDelay({ connected, syncedAt: tabAt, prevCheck, minDelay: BG_MIN_DELAY_MS, cadenceMs: BG_TAB_POLL_MS }, now)
+}
+
+// While the window is hidden/minimized on Stash, fall back from 10m to the 20m background cadence so
+// overnight and behind-game snapshots keep recording without over-polling.
 export function hiddenTabWait({ syncedAt = null, prevCheck = null, minDelay = 0 } = {}, now = Date.now()) {
   const lastAt = latestCheckAt({ syncedAt, prevCheck })
   if (lastAt <= 0) return 0
   const left = BG_TAB_POLL_MS - (now - lastAt)
   return left <= 0 ? 0 : Math.max(minDelay, left)
+}
+
+// Delay after a PoE 2 zone transition (when GGG re-indexes public tabs): wait ZONE_SYNC_DELAY_MS for
+// the indexer while strictly enforcing the 10m TAB_POLL_MS cooldown and any active rate backoff.
+export function zoneSyncDelay({ connected = false, syncedAt = null, prevCheck = null } = {}, now = Date.now()) {
+  return boundedSyncDelay({ connected, syncedAt, prevCheck, minDelay: ZONE_SYNC_DELAY_MS, cadenceMs: TAB_POLL_MS }, now)
 }
